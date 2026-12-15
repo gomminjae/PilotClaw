@@ -40,6 +40,12 @@ Use a Swift `@main UIApplicationDelegate`. The delegate can show a window direct
 
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-stack 8003
+```
+
+Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
+
 ## Check app compatibility
 
 ```sh

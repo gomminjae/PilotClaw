@@ -11,7 +11,10 @@ struct AutoLayout {
 
     mutating func apply(to root: UIView) throws {
         try collect(root, parent: nil, depth: 0)
-        let constraints = try views.flatMap(\.constraints).map { try encode($0) }
+        let constraints = try views.flatMap { view in
+            let arrangement = (view as? UIStackView)?.arrangementConstraints() ?? []
+            return try (view.constraints + arrangement).map { try encode($0) }
+        }
         guard !constraints.isEmpty else { return }
 
         let data = try JSONEncoder().encode(Input(items: items, constraints: constraints))
@@ -47,7 +50,8 @@ struct AutoLayout {
         let index = views.count
         let offset = view.superview?.bounds.origin ?? .zero
         let frame = view.frame
-        let fixed = parent == nil || view.translatesAutoresizingMaskIntoConstraints
+        let arranged = (view.superview as? UIStackView)?.arrangedSubviews.contains { $0 === view } ?? false
+        let fixed = parent == nil || (view.translatesAutoresizingMaskIntoConstraints && !arranged)
         views.append(view)
         indices[ObjectIdentifier(view)] = index
         items.append(Item(
