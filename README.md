@@ -93,6 +93,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat e
 
 `compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
 
+The [Apple framework compatibility baseline](examples/apple-framework-compat/README.md) compares Apple SDK type-checking with `compat --json` for Foundation, CoreGraphics, and Combine.
+
 ## Browser smoke tests
 
 Run this command from the repository root with the preview toolchain on `PATH`, Node.js 20 or newer, and Google Chrome with WebGPU available in headless mode.
