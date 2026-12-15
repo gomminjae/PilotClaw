@@ -46,6 +46,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
 
+For programmatic button handlers, use `addAction(_:for:)` with a `UIAction`. The selector-based `addTarget(_:action:for:)` fixture passes Apple SDK type-checking and fails at Wasm compilation. See the [target–action fixtures and reproduction steps](examples/uikit-target-action/README.md).
+
 ### Static UIKit storyboard
 
 Generate a Swift app from the standalone storyboard, then pass that file to the preview CLI. Rerun both commands after editing the storyboard.
