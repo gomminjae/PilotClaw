@@ -1,0 +1,14 @@
+{
+  "originHash" : "2327cde5aec60c8db560cbca7b12e499ebfe46619799c0c4b50c428df610d54e",
+  "pins" : [
+    {
+      "identity" : "swiftopenui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/codelynx/SwiftOpenUI.git",
+      "state" : {
+        "revision" : "be517e1c1b5a4e296ac1446ccfe319fe983b5ffe"
+      }
+    }
+  ],
+  "version" : 3
+}

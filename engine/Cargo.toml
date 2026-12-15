@@ -1,0 +1,25 @@
+[package]
+name = "pilotclaw-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["layout"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pilotclaw-layout = { path = "layout" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+skrifa = "0.50"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+glifo = { version = "0.6", default-features = false }
+vello_gpu = { version = "0.5", default-features = false, features = ["std", "text", "wgpu"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wgpu = { version = "30", default-features = false, features = ["std", "webgpu", "wgsl"] }

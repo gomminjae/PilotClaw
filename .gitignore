@@ -1,0 +1,5 @@
+/engine/target/
+/examples/swift-counter/.build/
+/examples/swift-counter/node_modules/
+/ios/.build/
+/web/pkg/

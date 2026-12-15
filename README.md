@@ -1,0 +1,77 @@
+# PilotClaw
+
+PilotClaw compiles SwiftUI and UIKit app source to WebAssembly and previews it in a browser. Rust lays out the view tree, renders it with WebGPU, and maps pointer coordinates to Swift controls.
+
+## Run an iOS preview
+
+Use Swift.org 6.4.3 and its Wasm SDK, Rust, Node.js with npm, Python 3, and a WebGPU-enabled browser. The `wasm-bindgen` CLI version matches the engine dependency. If Cargo is outside your shell's `PATH`, load `. "$HOME/.cargo/env"`.
+
+On macOS, the Swift.org user-level installation can be selected with the following commands. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html)
+
+```sh
+export PATH="$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin:$PATH"
+swift sdk install https://download.swift.org/swift-6.4.3-release/wasm-sdk/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE_wasm.artifactbundle.tar.gz \
+  --checksum 5f24408dc9737ce4cb23b7e3ed4306cabfa02cc02f22ab260b14579b955d4b12
+rustup target add wasm32-unknown-unknown wasm32-wasip1
+cargo install --locked wasm-bindgen-cli --version 0.2.130
+```
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-checklist
+```
+
+Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, toggling, conditional views with retained state, and a scrollable packing list. Pass a different port after the app path to run another preview. Each `run` serves its own build from a temporary directory. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
+
+Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
+
+### SwiftUI
+
+Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, text-labelled `Button`, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and an outermost vertical `ScrollView`. Canvas text uses the bundled Atkinson Hyperlegible font. The checklist's app Wasm is about 52 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
+
+### UIKit
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-guests 8002
+```
+
+Open <http://127.0.0.1:8002/?app=ios>. Enter a name, toggle Confirmed, and click Add guest. Use the width control to change an active constraint. The sample uses `UILabel`, `UITextField`, `UISwitch`, and `UIButton` with Auto Layout and `UIAction` handlers. Its source type-checks against the Apple iOS SDK with an iOS 14 deployment target.
+
+Use a Swift `@main UIApplicationDelegate`. The delegate can show a window directly or supply a `UIWindowSceneDelegate` through `UISceneConfiguration.delegateClass`. The window has one root `UIViewController`. PilotClaw sends its view frames and controls to the same Rust renderer used by SwiftUI. [Apple UIKit scene delegate](https://developer.apple.com/documentation/uikit/uiwindowscenedelegate)
+
+Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
+
+## Check app compatibility
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/ios-checklist --json
+```
+
+`compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
+
+## Engine fixtures
+
+To open the rectangle fixture and the original SwiftUI counter, build the web assets and serve `web/`.
+
+```sh
+cargo test --workspace --locked --manifest-path engine/Cargo.toml
+cargo build --lib --locked --manifest-path engine/Cargo.toml --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir web/pkg engine/target/wasm32-unknown-unknown/release/pilotclaw_engine.wasm
+sh examples/swift-counter/build.sh
+python3 -m http.server --bind 127.0.0.1 --directory web 8000
+```
+
+Open the [rectangle fixture](http://127.0.0.1:8000) or the [SwiftUI counter](http://127.0.0.1:8000/?app=counter).
+
+## Design
+
+- **Rust and WebAssembly.** The scene and hit test run in the browser build and in native Rust tests. The browser bindings live in `engine/src/browser.rs`.
+- **wgpu and Vello GPU.** wgpu creates the browser surface and GPU device. Vello turns the scene's geometry into draw commands. The engine uses wgpu 30 to match Vello GPU 0.5. Vello's own CI builds a WebGPU demo from the Rust Wasm target. [wgpu on the web](https://wgpu.rs/doc/wgpu/documentation/platforms/web/index.html) · [Vello web build](https://github.com/linebender/vello/blob/main/.github/workflows/web-demo.yml)
+- **Swift app integration.** Swift evaluates the app's view tree and publishes it over WASI. Rust returns the accessible control bounds and handles canvas hit testing. The browser dispatches actions and editable values to Swift, which publishes an updated tree with retained state. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html) · [Browser WASI adapter](https://github.com/bjorn3/browser_wasi_shim)
+- **UIKit Auto Layout.** `engine/layout` compiles into a Rust library linked into the Swift Wasm guest. UIKit applies the solved frames before layout callbacks. The browser renderer then uses those frames for drawing and hit testing. [Rust WASIp1 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip1.html)
+
+## Backlog
+
+- UIKit storyboards, Objective-C selectors, and broader layout and view support.
+- Xcode target ingestion and compatibility for other Apple frameworks.
+- Canvas font fallback and text shaping.
+- Android Kotlin/Compose support.

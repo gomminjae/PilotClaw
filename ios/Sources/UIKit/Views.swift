@@ -1,0 +1,256 @@
+#if os(WASI)
+@_exported import Foundation
+
+@MainActor
+open class UIResponder {
+    public required init() {}
+}
+
+public final class UIColor: Sendable {
+    let rgba: [UInt8]
+
+    public init(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        rgba = [red, green, blue, alpha].map { component in
+            UInt8(component.isFinite ? (max(0, min(1, component)) * 255).rounded() : 0)
+        }
+    }
+
+    public static let clear = UIColor(red: 0, green: 0, blue: 0, alpha: 0)
+    public static let white = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
+    public static let black = UIColor(red: 0, green: 0, blue: 0, alpha: 1)
+    public static let systemBackground = UIColor(red: 0.94, green: 0.96, blue: 0.99, alpha: 1)
+    public static let label = UIColor(red: 0.07, green: 0.10, blue: 0.15, alpha: 1)
+}
+
+open class UIView: UIResponder {
+    open var frame: CGRect {
+        didSet {
+            if frame != oldValue { setNeedsLayout() }
+        }
+    }
+    open var bounds: CGRect {
+        get { CGRect(origin: boundsOrigin, size: frame.size) }
+        set {
+            boundsOrigin = newValue.origin
+            frame.size = newValue.size
+            setNeedsLayout()
+        }
+    }
+    open var backgroundColor: UIColor?
+    open var isHidden = false
+    open var isUserInteractionEnabled = true
+    open var accessibilityLabel: String?
+    open var translatesAutoresizingMaskIntoConstraints = true {
+        didSet { if oldValue != translatesAutoresizingMaskIntoConstraints { setNeedsLayout() } }
+    }
+    public private(set) lazy var safeAreaLayoutGuide = UILayoutGuide(owningView: self)
+    public internal(set) var constraints: [NSLayoutConstraint] = []
+    public private(set) weak var superview: UIView?
+    public private(set) var subviews: [UIView] = []
+    private var boundsOrigin = CGPoint.zero
+    private(set) var needsLayout = true
+    private var isPerformingLayout = false
+    private(set) var layoutHugging: [UILayoutPriority] = [.defaultLow, .defaultLow]
+    private(set) var layoutCompression: [UILayoutPriority] = [.defaultHigh, .defaultHigh]
+    var previewContentID: UInt32?
+    var previewBackgroundID: UInt32?
+
+    public required init() {
+        frame = .zero
+        super.init()
+    }
+
+    public init(frame: CGRect) {
+        self.frame = frame
+        super.init()
+    }
+
+    open func addSubview(_ view: UIView) {
+        var ancestor: UIView? = self
+        while let current = ancestor {
+            guard current !== view else { return }
+            ancestor = current.superview
+        }
+        if view.superview === self {
+            subviews.removeAll { $0 === view }
+        } else {
+            view.removeFromSuperview()
+            view.superview = self
+        }
+        subviews.append(view)
+        setNeedsLayout()
+    }
+
+    open func removeFromSuperview() {
+        guard let superview else { return }
+        var ancestor: UIView? = superview
+        while let owner = ancestor {
+            NSLayoutConstraint.deactivate(owner.constraints.filter { $0.references(self) })
+            ancestor = owner.superview
+        }
+        superview.subviews.removeAll { $0 === self }
+        self.superview = nil
+        superview.setNeedsLayout()
+    }
+
+    open func setNeedsLayout() {
+        needsLayout = true
+        superview?.setNeedsLayout()
+    }
+
+    open func layoutIfNeeded() {
+        var root = self
+        while let parent = root.superview { root = parent }
+        // A failed provisional layout stays pending so the preview can report it after the window is mounted.
+        try? root.layoutHierarchy()
+    }
+
+    func layoutHierarchy() throws {
+        guard needsLayout, !isPerformingLayout else { return }
+        isPerformingLayout = true
+        defer { isPerformingLayout = false }
+        var layout = AutoLayout()
+        try layout.apply(to: self)
+        layoutDescendants()
+    }
+
+    private func layoutDescendants() {
+        if needsLayout {
+            needsLayout = false
+            layoutSubviews()
+        }
+        for subview in subviews { subview.layoutDescendants() }
+    }
+
+    open func layoutSubviews() {}
+
+    open func setContentHuggingPriority(_ priority: UILayoutPriority, for axis: NSLayoutConstraint.Axis) {
+        layoutHugging[axis.rawValue] = priority
+        setNeedsLayout()
+    }
+
+    open func contentHuggingPriority(for axis: NSLayoutConstraint.Axis) -> UILayoutPriority {
+        layoutHugging[axis.rawValue]
+    }
+
+    open func setContentCompressionResistancePriority(_ priority: UILayoutPriority, for axis: NSLayoutConstraint.Axis) {
+        layoutCompression[axis.rawValue] = priority
+        setNeedsLayout()
+    }
+
+    open func contentCompressionResistancePriority(for axis: NSLayoutConstraint.Axis) -> UILayoutPriority {
+        layoutCompression[axis.rawValue]
+    }
+}
+
+open class UIViewController: UIResponder {
+    open var title: String?
+    private var loadedView: UIView?
+
+    open var view: UIView {
+        get {
+            if let loadedView { return loadedView }
+            loadView()
+            let root = loadedView ?? UIView()
+            loadedView = root
+            viewDidLoad()
+            return loadedView ?? root
+        }
+        set { loadedView = newValue }
+    }
+
+    open func loadView() { view = UIView() }
+    open func viewDidLoad() {}
+    open func viewWillLayoutSubviews() {}
+    open func viewDidLayoutSubviews() {}
+}
+
+open class UILabel: UIView {
+    open var text: String? { didSet { if oldValue != text { setNeedsLayout() } } }
+    open var textColor: UIColor = .label
+}
+
+open class UIControl: UIView {
+    public struct Event: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+
+        public static let touchUpInside = Event(rawValue: 1 << 6)
+        public static let valueChanged = Event(rawValue: 1 << 12)
+        public static let primaryActionTriggered = Event(rawValue: 1 << 13)
+        public static let editingChanged = Event(rawValue: 1 << 17)
+    }
+
+    public struct State: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+
+        public static let normal: State = []
+        public static let disabled = State(rawValue: 1 << 1)
+    }
+
+    open var isEnabled = true { didSet { if oldValue != isEnabled { setNeedsLayout() } } }
+    private var actions: [(action: UIAction, events: Event)] = []
+
+    open func addAction(_ action: UIAction, for controlEvents: Event) {
+        if let index = actions.firstIndex(where: { $0.action === action }) {
+            actions[index].events.formUnion(controlEvents)
+        } else {
+            actions.append((action, controlEvents))
+        }
+    }
+
+    open func sendActions(for controlEvents: Event) {
+        for entry in actions where !entry.events.isDisjoint(with: controlEvents) {
+            entry.action.perform(sender: self)
+        }
+    }
+}
+
+@MainActor
+public final class UIAction {
+    public var title: String
+    public private(set) weak var sender: AnyObject?
+    private let handler: (UIAction) -> Void
+
+    public init(title: String = "", handler: @escaping (UIAction) -> Void) {
+        self.title = title
+        self.handler = handler
+    }
+
+    fileprivate func perform(sender: UIControl) {
+        let previous = self.sender
+        self.sender = sender
+        defer { self.sender = previous }
+        handler(self)
+    }
+}
+
+open class UIButton: UIControl {
+    public enum ButtonType { case custom, system }
+
+    private var titles: [UInt: String] = [:]
+    open var currentTitle: String? {
+        if !isEnabled, let disabledTitle = title(for: .disabled) { return disabledTitle }
+        return title(for: .normal)
+    }
+
+    public convenience init(type buttonType: ButtonType) { self.init() }
+
+    open func setTitle(_ title: String?, for state: State) {
+        guard title != titles[state.rawValue] else { return }
+        titles[state.rawValue] = title
+        setNeedsLayout()
+    }
+    open func title(for state: State) -> String? { titles[state.rawValue] }
+}
+
+open class UISwitch: UIControl {
+    open var isOn = false
+}
+
+open class UITextField: UIControl {
+    open var text: String?
+    open var placeholder: String? { didSet { if oldValue != placeholder { setNeedsLayout() } } }
+}
+#endif
