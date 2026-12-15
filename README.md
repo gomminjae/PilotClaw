@@ -93,6 +93,16 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat e
 
 `compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
 
+## Browser smoke tests
+
+Run this command from the repository root with the preview toolchain on `PATH`, Node.js 20 or newer, and Google Chrome with WebGPU available in headless mode.
+
+```sh
+npm --prefix tests/browser ci && npm --prefix tests/browser test
+```
+
+The suite starts the SwiftUI checklist and UIKit guest list with `pilotclaw run` on ports 8010 and 8011, which must be free. It checks summary visibility and retained checklist state, guest form submission, and the Add guest button's width change. Startup failures, timeouts, and failed assertions exit nonzero and report the example and failing step.
+
 ## Engine fixtures
 
 To open the rectangle fixture and the original SwiftUI counter, build the web assets and serve `web/`.
