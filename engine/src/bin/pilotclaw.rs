@@ -573,6 +573,9 @@ let package = Package(
         let assets = preview.join("pkg");
         let ios = assets.join("ios");
         fs::create_dir_all(&ios)?;
+        for notice in ["OFL-AtkinsonHyperlegible.txt", "OFL-NotoSansKR.txt"] {
+            fs::copy(engine.join("assets").join(notice), assets.join(notice))?;
+        }
         checked(
             cargo_command()
                 .args(["build", "--lib", "--locked", "--manifest-path"])

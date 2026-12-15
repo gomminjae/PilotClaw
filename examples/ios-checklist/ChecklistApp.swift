@@ -17,6 +17,7 @@ struct ChecklistView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Trip Checklist")
+                Text("PilotClaw 한글 a\u{0308}\u{0301}")
                 TextField("Destination", text: $destination)
                 Toggle("Tickets ready", isOn: $ticketsReady)
                 HStack(spacing: 10) {

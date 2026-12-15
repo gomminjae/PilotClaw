@@ -27,6 +27,7 @@ final class GuestScene: UIResponder, UIWindowSceneDelegate {
 
 final class GuestViewController: UIViewController {
     private let heading = UILabel()
+    private let shapingSample = UILabel()
     private let nameField = UITextField()
     private let confirmationLabel = UILabel()
     private let confirmation = UISwitch()
@@ -43,6 +44,7 @@ final class GuestViewController: UIViewController {
         title = "UIKit Guest List"
         view.backgroundColor = .systemBackground
         heading.text = "Guest List"
+        shapingSample.text = "PilotClaw 한글 a\u{0308}\u{0301}"
         nameField.placeholder = "Guest name"
         confirmationLabel.text = "Confirmed"
         confirmation.accessibilityLabel = "Confirmed"
@@ -71,7 +73,7 @@ final class GuestViewController: UIViewController {
             widthMode.setTitle(compact ? "Use full width" : "Use compact width", for: .normal)
         }, for: .touchUpInside)
 
-        let controls: [UIView] = [heading, nameField, confirmationLabel, confirmation, add, reset, countLabel, widthMode]
+        let controls: [UIView] = [heading, shapingSample, nameField, confirmationLabel, confirmation, add, reset, countLabel, widthMode]
         for control in controls {
             control.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(control)
@@ -89,7 +91,9 @@ final class GuestViewController: UIViewController {
         NSLayoutConstraint.activate([
             heading.topAnchor.constraint(equalTo: guide.topAnchor, constant: 24),
             heading.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
-            nameField.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
+            shapingSample.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 4),
+            shapingSample.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            nameField.topAnchor.constraint(equalTo: shapingSample.bottomAnchor, constant: 14),
             nameField.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
             nameField.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
             nameField.heightAnchor.constraint(equalToConstant: 44),

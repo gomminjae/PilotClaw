@@ -41,7 +41,7 @@ Use an application target with a programmatic first screen and explicit Swift fi
 
 ### SwiftUI
 
-Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, text-labelled `Button`, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and an outermost vertical `ScrollView`. Canvas text uses the bundled Atkinson Hyperlegible font. The checklist's app Wasm is about 52 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
+Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, text-labelled `Button`, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and an outermost vertical `ScrollView`. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
 
 ### UIKit
 
@@ -74,7 +74,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view containing **Open studio** and **Today at 10:00**. In the 320 × 420 preview, the blue view starts at (24, 72) and measures 272 × 104.
 
-The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames and sRGB colors, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. The preview uses its built-in label font. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
+The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames and sRGB colors, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
 
 ## Embed a UIKit preview
 
@@ -85,7 +85,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
   export examples/uikit-guests ./dist/guest-list
 ```
 
-Upload the directory to your static host, keeping `index.html`, the JavaScript and CSS, and the `pkg/` tree together. The preview loads the app automatically. Relative asset URLs let you serve it at a nested path such as `/demos/uikit/guest-list/`.
+Upload the directory to your static host, keeping `index.html`, the JavaScript and CSS, and the `pkg/` tree together. The `pkg/` tree includes the OFL notices for fonts embedded in Wasm. The preview loads the app automatically. Relative asset URLs let you serve it at a nested path such as `/demos/uikit/guest-list/`.
 
 ```html
 <iframe
@@ -140,10 +140,10 @@ Open the [rectangle fixture](http://127.0.0.1:8000) or the [SwiftUI counter](htt
 - **wgpu and Vello GPU.** wgpu creates the browser surface and GPU device. Vello turns the scene's geometry into draw commands. The engine uses wgpu 30 to match Vello GPU 0.5. Vello's own CI builds a WebGPU demo from the Rust Wasm target. [wgpu on the web](https://wgpu.rs/doc/wgpu/documentation/platforms/web/index.html) · [Vello web build](https://github.com/linebender/vello/blob/main/.github/workflows/web-demo.yml)
 - **Swift app integration.** Swift evaluates the app's view tree and publishes it over WASI. Rust returns the accessible control bounds and handles canvas hit testing. The browser dispatches actions and editable values to Swift, which publishes an updated tree with retained state. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html) · [Browser WASI adapter](https://github.com/bjorn3/browser_wasi_shim)
 - **UIKit Auto Layout.** `engine/layout` compiles into a Rust library linked into the Swift Wasm guest. UIKit applies the solved frames before layout callbacks. The browser renderer then uses those frames for drawing and hit testing. [Rust WASIp1 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip1.html)
+- **Text.** Single-line labels and controls share Rustybuzz shaping across canvas rendering, SwiftUI measurement, and UIKit intrinsic sizing. Atkinson Hyperlegible is the primary face and a Noto Sans KR subset covers Hangul. Both iOS examples include the same mixed-script label with a combining mark. [Bundled fonts](engine/assets/README.md)
 
 ## Backlog
 
 - Broader UIKit storyboard, Objective-C selector, layout, and view support.
 - Broader Xcode project support and compatibility for other Apple frameworks.
-- Canvas font fallback and text shaping.
 - Android Kotlin/Compose support.
