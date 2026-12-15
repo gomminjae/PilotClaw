@@ -1,8 +1,6 @@
-use pilotclaw_layout::label_width;
 use serde::Deserialize;
-use skrifa::FontRef;
 
-use crate::{Bounds, LABEL_FONT, Node, Role, Scene};
+use crate::{Bounds, Node, Role, Scene};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -100,10 +98,9 @@ pub(super) fn layout(json: &str, width: u16, height: u16) -> Result<Scene, Strin
         Element::Scroll { child } => (*child, true),
         other => (other, false),
     };
-    let font = FontRef::new(LABEL_FONT).map_err(|error| error.to_string())?;
     let full_width = f64::from(width);
     let full_height = f64::from(height);
-    let layout = root.measure(full_width, &font)?;
+    let layout = root.measure(full_width)?;
     let mut nodes = Vec::new();
     let left = ((full_width - layout.width) / 2.0).max(0.0);
     let top = if scrolls {
@@ -124,14 +121,12 @@ pub(super) fn layout(json: &str, width: u16, height: u16) -> Result<Scene, Strin
 }
 
 impl Element {
-    fn measure(self, available: f64, font: &FontRef<'_>) -> Result<Layout, String> {
+    fn measure(self, available: f64) -> Result<Layout, String> {
         Ok(match self {
             Self::Text { id, label, ink } => {
-                let mut layout = leaf(id, label, Role::Text, false, available, font);
-                if let Content::Leaf(node) = &mut layout.content {
-                    node.ink = ink;
-                }
-                layout
+                let mut node = Node::new(id, label, Role::Text, false);
+                node.ink = ink;
+                leaf(node, available)
             }
             Self::Button {
                 id,
@@ -139,11 +134,9 @@ impl Element {
                 enabled,
                 accessibility_label,
             } => {
-                let mut layout = leaf(id, label, Role::Button, enabled, available, font);
-                if let Content::Leaf(node) = &mut layout.content {
-                    node.accessibility_label = accessibility_label;
-                }
-                layout
+                let mut node = Node::new(id, label, Role::Button, enabled);
+                node.accessibility_label = accessibility_label;
+                leaf(node, available)
             }
             Self::Toggle {
                 id,
@@ -152,13 +145,10 @@ impl Element {
                 enabled,
                 accessibility_label,
             } => {
-                let mut layout = leaf(id, label, Role::Toggle, enabled, available, font);
-                layout.width = available;
-                if let Content::Leaf(node) = &mut layout.content {
-                    node.checked = Some(checked);
-                    node.accessibility_label = accessibility_label;
-                }
-                layout
+                let mut node = Node::new(id, label, Role::Toggle, enabled);
+                node.checked = Some(checked);
+                node.accessibility_label = accessibility_label;
+                leaf(node, available)
             }
             Self::TextField {
                 id,
@@ -167,13 +157,10 @@ impl Element {
                 enabled,
                 accessibility_label,
             } => {
-                let mut layout = leaf(id, label, Role::TextField, enabled, available, font);
-                layout.width = available;
-                if let Content::Leaf(node) = &mut layout.content {
-                    node.value = Some(value);
-                    node.accessibility_label = accessibility_label;
-                }
-                layout
+                let mut node = Node::new(id, label, Role::TextField, enabled);
+                node.value = Some(value);
+                node.accessibility_label = accessibility_label;
+                leaf(node, available)
             }
             Self::Padding {
                 top,
@@ -184,7 +171,7 @@ impl Element {
             } => {
                 let [top, bottom, leading, trailing] =
                     [top, bottom, leading, trailing].map(f64::from);
-                let child = child.measure((available - leading - trailing).max(0.0), font)?;
+                let child = child.measure((available - leading - trailing).max(0.0))?;
                 Layout {
                     width: (child.width + leading + trailing).max(0.0).min(available),
                     height: (child.height + top + bottom).max(0.0),
@@ -204,7 +191,7 @@ impl Element {
                 } else {
                     available
                 };
-                let children = children.into_iter().map(|child| child.measure(limit, font));
+                let children = children.into_iter().map(|child| child.measure(limit));
                 stack(children.collect::<Result<_, _>>()?, axis, alignment, gap)
             }
             Self::Scroll { .. } => {
@@ -214,13 +201,11 @@ impl Element {
                 id,
                 rgba: [r, g, b, alpha],
             } => {
-                let mut layout = leaf(id, String::new(), Role::Decoration, false, available, font);
-                if let Content::Leaf(node) = &mut layout.content {
-                    node.rgb = [r, g, b];
-                    node.alpha = Some(alpha);
-                    node.label = None;
-                }
-                layout
+                let mut node = Node::new(id, String::new(), Role::Decoration, false);
+                node.rgb = [r, g, b];
+                node.alpha = Some(alpha);
+                node.label = None;
+                leaf(node, available)
             }
             Self::Positioned {
                 width,
@@ -229,7 +214,7 @@ impl Element {
             } => {
                 let mut placed = Vec::with_capacity(children.len());
                 for child in children {
-                    let mut layout = child.element.measure(child.width, font)?;
+                    let mut layout = child.element.measure(child.width)?;
                     layout.width = child.width;
                     layout.height = child.height;
                     placed.push((child.x, child.y, layout));
@@ -244,46 +229,18 @@ impl Element {
     }
 }
 
-fn leaf(
-    id: u32,
-    label: String,
-    role: Role,
-    enabled: bool,
-    available: f64,
-    font: &FontRef<'_>,
-) -> Layout {
-    let text_width = label_width(font, &label);
-    let (width, height, rgb) = if role == Role::Text {
-        (text_width.max(1.0), 30.0, [0, 0, 0])
-    } else {
-        let rgb = match role {
-            Role::TextField => [228, 235, 251],
-            _ if enabled => [114, 232, 180],
-            _ => [132, 146, 164],
-        };
-        ((text_width + 24.0).max(44.0), 44.0, rgb)
+fn leaf(mut node: Node, available: f64) -> Layout {
+    node.shape_label();
+    let advance = node.shaped_label.advance;
+    let (width, height) = match node.role {
+        Role::Text => (advance.max(1.0), 30.0),
+        Role::Toggle | Role::TextField => (available, 44.0),
+        _ => ((advance + 24.0).max(44.0), 44.0),
     };
     Layout {
         width: width.min(available),
         height,
-        content: Content::Leaf(Node {
-            id,
-            label: Some(label),
-            accessibility_label: None,
-            role,
-            enabled,
-            rgb,
-            alpha: None,
-            ink: None,
-            checked: None,
-            value: None,
-            bounds: Bounds {
-                left: 0.0,
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-            },
-        }),
+        content: Content::Leaf(node),
     }
 }
 

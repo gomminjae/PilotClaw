@@ -1,12 +1,10 @@
+use crate::text::shape_label;
 use cassowary::{
     AddConstraintError, Expression, Solver, Variable,
     WeightedRelation::{EQ, GE, LE},
     strength::{REQUIRED, WEAK},
 };
 use serde::Deserialize;
-use skrifa::FontRef;
-
-use crate::{LABEL_FONT, label_width};
 
 #[derive(Deserialize)]
 pub struct Layout {
@@ -79,7 +77,6 @@ struct SoftConstraint {
 
 impl Layout {
     pub fn solve(&self) -> Result<Vec<[f64; 4]>, String> {
-        let font = FontRef::new(LABEL_FONT).map_err(|error| error.to_string())?;
         let mut solver = Solver::new();
         let mut base = Vec::new();
         let mut required = Vec::new();
@@ -123,7 +120,7 @@ impl Layout {
                     });
                 }
                 if let Some(intrinsic) = &item.intrinsic {
-                    let content_width = (label_width(&font, &intrinsic.label) + intrinsic.padding)
+                    let content_width = (shape_label(&intrinsic.label).advance + intrinsic.padding)
                         .max(intrinsic.minimum_width);
                     for (axis, (size, content)) in
                         [(width, content_width), (height, intrinsic.height)]

@@ -1,6 +1,7 @@
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
 use glifo::Glyph;
+use pilotclaw_layout::text::{LABEL_SIZE, LabelFont, ShapedLabel};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, Size},
@@ -9,12 +10,12 @@ use vello_gpu::{
     RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources, Scene as DrawScene,
     TextureBindings,
     kurbo::{Rect, Shape},
-    peniko::{Color, FontData},
+    peniko::{Blob, Color, FontData},
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{LABEL_FONT, LABEL_SIZE, Role, Scene};
+use crate::{Role, Scene};
 
 #[wasm_bindgen]
 pub struct BrowserEngine {
@@ -23,7 +24,8 @@ pub struct BrowserEngine {
     queue: wgpu::Queue,
     renderer: Renderer,
     resources: Resources,
-    label_font: FontData,
+    label_fonts: [FontData; 2],
+    label_baseline_offset: f64,
     scene: Scene,
     scroll_offset: f64,
     width: u16,
@@ -67,6 +69,8 @@ impl BrowserEngine {
                 height,
             },
         );
+        let primary_font = FontRef::new(LabelFont::Atkinson.data()).map_err(js_error)?;
+        let metrics = primary_font.metrics(Size::new(LABEL_SIZE), LocationRef::default());
 
         Ok(Self {
             surface,
@@ -74,7 +78,9 @@ impl BrowserEngine {
             queue,
             renderer,
             resources,
-            label_font: FontData::new(LABEL_FONT.to_vec().into(), 0),
+            label_fonts: LabelFont::ALL
+                .map(|font| FontData::new(Blob::new(Arc::new(font.data())), 0)),
+            label_baseline_offset: f64::from((metrics.ascent + metrics.descent) / 2.0),
             scene: Scene::default(),
             scroll_offset: 0.0,
             width,
@@ -174,40 +180,14 @@ impl BrowserEngine {
                     ));
                     drawing.fill_rect(&clip);
                 }
-                if let Some(label) = node.label.as_deref() {
+                if !node.shaped_label.runs.is_empty() {
                     let [red, green, blue] = node.ink.unwrap_or(if node.role == Role::Text {
                         [238, 242, 255]
                     } else {
                         [10, 16, 26]
                     });
                     let ink = Color::from_rgb8(red, green, blue);
-                    match node.role {
-                        Role::Toggle => {
-                            let suffix = if node.checked == Some(true) {
-                                "On"
-                            } else {
-                                "Off"
-                            };
-                            let text = if label.is_empty() {
-                                suffix.to_owned()
-                            } else {
-                                format!("{label}  ·  {suffix}")
-                            };
-                            self.draw_label(&mut drawing, rect, clip, &text, ink)?;
-                        }
-                        Role::TextField => {
-                            let text = node
-                                .value
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(label);
-                            self.draw_label(&mut drawing, rect, clip, text, ink)?;
-                        }
-                        _ if !label.is_empty() => {
-                            self.draw_label(&mut drawing, rect, clip, label, ink)?
-                        }
-                        _ => {}
-                    }
+                    self.draw_label(&mut drawing, rect, clip, &node.shaped_label, ink)?;
                 }
             }
         }
@@ -246,46 +226,30 @@ impl BrowserEngine {
         drawing: &mut DrawScene,
         rect: Rect,
         clip: Rect,
-        label: &str,
+        label: &ShapedLabel,
         ink: Color,
     ) -> Result<(), JsValue> {
-        let font = FontRef::new(LABEL_FONT).map_err(js_error)?;
-        let size = Size::new(LABEL_SIZE);
-        let location = LocationRef::default();
-        let metrics = font.metrics(size, location);
-        let advances = font.glyph_metrics(size, location);
-        let charmap = font.charmap();
-        let mut width = 0.0;
-        let mut glyphs: Vec<_> = label
-            .chars()
-            .map(|character| {
-                let id = charmap.map(character).unwrap_or_default();
-                let glyph = Glyph {
-                    id: id.to_u32(),
-                    x: width,
-                    y: 0.0,
-                };
-                width += advances.advance_width(id).unwrap_or(0.0);
-                glyph
-            })
-            .collect();
-
         let center = rect.center();
-        let left = (center.x as f32 - width / 2.0).max(rect.x0 as f32);
-        let baseline = center.y as f32 + (metrics.ascent + metrics.descent) / 2.0;
-        for glyph in &mut glyphs {
-            glyph.x += left;
-            glyph.y = baseline;
-        }
+        let left = (center.x - label.advance / 2.0).max(rect.x0);
+        let baseline = center.y + self.label_baseline_offset;
 
         drawing.push_clip_layer(&clip.to_path(0.1));
         drawing.set_paint(ink);
-        let result = drawing
-            .glyph_run(&mut self.resources, &self.label_font)
-            .font_size(LABEL_SIZE)
-            .fill_glyphs(glyphs.into_iter());
+        for run in &label.runs {
+            let font = &self.label_fonts[run.font as usize];
+            let glyphs = run.glyphs.iter().map(|glyph| Glyph {
+                id: glyph.id,
+                x: (left + glyph.x) as f32,
+                y: (baseline + glyph.y) as f32,
+            });
+            drawing
+                .glyph_run(&mut self.resources, font)
+                .font_size(LABEL_SIZE)
+                .fill_glyphs(glyphs)
+                .map_err(js_error)?;
+        }
         drawing.pop_layer();
-        result.map_err(js_error)
+        Ok(())
     }
 }
 

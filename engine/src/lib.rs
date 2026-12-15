@@ -1,8 +1,6 @@
-use pilotclaw_layout::LABEL_FONT;
-#[cfg(target_arch = "wasm32")]
-use pilotclaw_layout::LABEL_SIZE;
+use pilotclaw_layout::text::{ShapedLabel, shape_label};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
@@ -44,13 +42,15 @@ pub struct Node {
     pub enabled: bool,
     pub checked: Option<bool>,
     pub value: Option<String>,
+    #[serde(skip)]
+    shaped_label: ShapedLabel,
 }
 
 fn enabled_by_default() -> bool {
     true
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub left: f64,
@@ -62,7 +62,11 @@ pub struct Bounds {
 impl Scene {
     pub fn from_json(json: &str) -> Result<Self, String> {
         let scene: Self = serde_json::from_str(json).map_err(|error| error.to_string())?;
-        scene.validate()
+        let mut scene = scene.validate()?;
+        for node in &mut scene.nodes {
+            node.shape_label();
+        }
+        Ok(scene)
     }
 
     pub fn from_tree(json: &str, width: u16, height: u16) -> Result<Self, String> {
@@ -102,6 +106,59 @@ impl Scene {
     }
 }
 
+impl Node {
+    fn new(id: u32, label: String, role: Role, enabled: bool) -> Self {
+        let rgb = match role {
+            Role::Text => [0, 0, 0],
+            Role::TextField => [228, 235, 251],
+            _ if enabled => [114, 232, 180],
+            _ => [132, 146, 164],
+        };
+        Self {
+            id,
+            label: Some(label),
+            accessibility_label: None,
+            role,
+            enabled,
+            rgb,
+            alpha: None,
+            ink: None,
+            checked: None,
+            value: None,
+            bounds: Bounds::default(),
+            shaped_label: ShapedLabel::default(),
+        }
+    }
+
+    fn shape_label(&mut self) {
+        let Some(label) = self.label.as_deref() else {
+            return;
+        };
+        let display = match self.role {
+            Role::Toggle => {
+                let suffix = if self.checked == Some(true) {
+                    "On"
+                } else {
+                    "Off"
+                };
+                if label.is_empty() {
+                    Cow::Borrowed(suffix)
+                } else {
+                    Cow::Owned(format!("{label}  ·  {suffix}"))
+                }
+            }
+            Role::TextField => Cow::Borrowed(
+                self.value
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(label),
+            ),
+            _ => Cow::Borrowed(label),
+        };
+        self.shaped_label = shape_label(&display);
+    }
+}
+
 impl Bounds {
     fn is_valid(&self) -> bool {
         [self.left, self.top, self.right, self.bottom]
@@ -119,6 +176,72 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::Scene;
+    use pilotclaw_layout::{constraints, text::LabelFont};
+    use serde_json::json;
+
+    #[test]
+    fn mixed_text_uses_the_canvas_advance_for_swiftui_and_uikit() {
+        let label = "PilotClaw 한글 a\u{0308}\u{0301}";
+        let tree = json!({"text": {"id": 1, "label": label}});
+        let scene = Scene::from_tree(&tree.to_string(), 320, 420).unwrap();
+        let node = &scene.nodes()[0];
+        let shaped = &node.shaped_label;
+        assert!(shaped.runs.iter().map(|run| run.font).eq([
+            LabelFont::Atkinson,
+            LabelFont::Hangul,
+            LabelFont::Atkinson,
+        ]));
+        assert!(
+            shaped
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .all(|glyph| glyph.id != 0)
+        );
+        assert_eq!(shaped.runs[1].glyphs.len(), 2);
+
+        // HarfBuzz reports a zero-advance acute at (-310, 201) after ä in Atkinson.
+        let tail = &shaped.runs[2].glyphs;
+        assert_eq!(tail.len(), 3);
+        assert!((tail[2].x - tail[1].x - (526.0 - 310.0) * 0.022).abs() < 1e-9);
+        assert!((tail[2].y + 201.0 * 0.022).abs() < 1e-9);
+        assert!((shaped.advance - 153.89).abs() < 1e-9);
+        assert!((node.bounds.right - node.bounds.left - shaped.advance).abs() < 1e-9);
+
+        let layout: constraints::Layout = serde_json::from_value(json!({
+            "items": [
+                {"fixed": true, "frame": [0, 0, 320, 420]},
+                {"parent": 0, "fixed": false, "frame": [0, 0, 0, 0], "intrinsic": {
+                    "label": label, "padding": 0, "minimumWidth": 1, "height": 30,
+                    "hugging": [250, 250], "compression": [750, 750]
+                }}
+            ],
+            "constraints": [{
+                "first": {"item": 1, "attribute": "top"},
+                "relation": "equal", "priority": 1000, "multiplier": 1, "constant": 24
+            }]
+        }))
+        .unwrap();
+        let frames = layout.solve().unwrap();
+        assert!((frames[1][2] - shaped.advance).abs() < 1e-9);
+    }
+
+    #[test]
+    fn english_label_uses_atkinson_with_kerning() {
+        let tree = json!({"text": {"id": 1, "label": "Trip Checklist"}});
+        let scene = Scene::from_tree(&tree.to_string(), 320, 420).unwrap();
+        let shaped = &scene.nodes()[0].shaped_label;
+        assert_eq!(shaped.runs.len(), 1);
+        let run = &shaped.runs[0];
+        assert!(run.font == LabelFont::Atkinson);
+        assert_eq!(run.glyphs.len(), 14);
+        assert!(
+            run.glyphs
+                .iter()
+                .all(|glyph| glyph.id != 0 && glyph.y == 0.0)
+        );
+        assert!((shaped.advance - 131.516).abs() < 1e-9);
+    }
 
     #[test]
     fn hit_test_uses_paint_order_and_the_full_bounds() {
