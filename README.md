@@ -61,6 +61,30 @@ Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view
 
 The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames and sRGB colors, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. The preview uses its built-in label font. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
 
+## Embed a UIKit preview
+
+With the same toolchain as `run`, export the guest list to a new or empty directory of your choice.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  export examples/uikit-guests ./dist/guest-list
+```
+
+Upload the directory to your static host, keeping `index.html`, the JavaScript and CSS, and the `pkg/` tree together. The preview loads the app automatically. Relative asset URLs let you serve it at a nested path such as `/demos/uikit/guest-list/`.
+
+```html
+<iframe
+  src="https://previews.example.com/demos/uikit/guest-list/index.html"
+  title="Interactive UIKit guest list"
+  loading="lazy"
+  style="display: block; width: 100%; max-width: 336px; height: 440px; margin-inline: auto; border: 0;"
+></iframe>
+```
+
+- Serve the article and preview over HTTPS in production. The reader's browser needs WebGPU enabled and a usable device. The frame displays a message if it cannot initialize WebGPU. Loopback URLs such as `http://127.0.0.1` work for local testing. [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API) · [Secure contexts](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts)
+- Allow the article origin to frame the preview. On the preview response, avoid a blocking `X-Frame-Options` header and allow the article origin in any CSP `frame-ancestors` directive. If the article uses CSP `frame-src`, allow the preview origin there. [CSP frame embedding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors)
+- Serve both `.wasm` files with `Content-Type: application/wasm`. The iframe loads the assets from the preview host. [Streaming WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/instantiateStreaming_static)
+
 ## Check app compatibility
 
 ```sh

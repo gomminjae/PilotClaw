@@ -28,7 +28,7 @@ mod cli {
 
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: pilotclaw <run|build> <Swift file or app directory> [port]\n       pilotclaw compat <Swift file or app directory> [--json]";
+    const USAGE: &str = "Usage: pilotclaw <run|build> <Swift file or app directory> [port]\n       pilotclaw compat <Swift file or app directory> [--json]\n       pilotclaw export <Swift file or app directory> <output directory>";
     const PROBE: &str = r#"
 const { readFileSync } = require('node:fs');
 const { WASI } = require('node:wasi');
@@ -64,14 +64,23 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         paths: Vec<PathBuf>,
     }
 
+    enum Operation {
+        Run(u16),
+        Build(u16),
+        Compat { json: bool },
+        Export(PathBuf),
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new() -> Result<Self> {
+            Self::in_directory(&env::temp_dir().canonicalize()?)
+        }
+
+        fn in_directory(directory: &Path) -> Result<Self> {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let path = env::temp_dir()
-                .canonicalize()?
-                .join(format!("pilotclaw-{}-{stamp}", process::id()));
+            let path = directory.join(format!("pilotclaw-{}-{stamp}", process::id()));
             fs::create_dir(&path)?;
             Ok(Self(path))
         }
@@ -90,24 +99,36 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
         }
-        if operation != "run" && operation != "build" && operation != "compat" {
-            return Err(USAGE.into());
-        }
         let source = PathBuf::from(arguments.next().ok_or(USAGE)?);
         let option = arguments.next();
-        let json_output =
-            operation == "compat" && option.as_deref().is_some_and(|value| value == "--json");
-        let port = match option {
-            Some(value) if operation != "compat" => value
-                .to_str()
-                .ok_or("Port must be a number")?
-                .parse::<u16>()?,
-            Some(_) if !json_output => return Err(USAGE.into()),
-            _ => 8000,
-        };
-        if port == 0 || arguments.next().is_some() {
+        if arguments.next().is_some() {
             return Err(USAGE.into());
         }
+        let parse_port = || -> Result<u16> {
+            let port = match option.as_deref() {
+                Some(value) => value.to_str().ok_or("Port must be a number")?.parse()?,
+                None => 8000,
+            };
+            if port == 0 {
+                return Err(USAGE.into());
+            }
+            Ok(port)
+        };
+        let operation = if operation == "run" {
+            Operation::Run(parse_port()?)
+        } else if operation == "build" {
+            Operation::Build(parse_port()?)
+        } else if operation == "compat" {
+            match option.as_deref() {
+                None => Operation::Compat { json: false },
+                Some(value) if value == "--json" => Operation::Compat { json: true },
+                Some(_) => return Err(USAGE.into()),
+            }
+        } else if operation == "export" {
+            Operation::Export(export_destination(Path::new(&option.ok_or(USAGE)?))?)
+        } else {
+            return Err(USAGE.into());
+        };
 
         let mut phase = "source";
         let check = (|| -> Result<_> {
@@ -122,7 +143,7 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             let nodes = probe_guest(&app)?;
             Ok((workspace, scratch, app, sources.paths.len(), nodes))
         })();
-        if json_output {
+        if matches!(operation, Operation::Compat { json: true }) {
             let report = match &check {
                 Ok((_, _, _, files, nodes)) => json!({
                     "source": source.to_string_lossy(),
@@ -150,27 +171,33 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             "{files} Swift file(s): Wasm build and initial iOS render passed ({nodes} nodes)."
         );
 
-        if operation == "compat" {
-            return Ok(ExitCode::SUCCESS);
-        }
-
         let web = workspace.join("web");
-        let preview = if operation == "run" {
-            let isolated = scratch.0.join("preview");
-            fs::create_dir(&isolated)?;
-            for entry in fs::read_dir(&web)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    fs::copy(entry.path(), isolated.join(entry.file_name()))?;
-                }
+        let (preview, port, serve) = match operation {
+            Operation::Compat { .. } => return Ok(ExitCode::SUCCESS),
+            Operation::Export(output) => {
+                let size = export_preview(&workspace, &app, &scratch.0, &output)?;
+                println!(
+                    "Exported preview to {} ({size} bytes of app Wasm).",
+                    output.display()
+                );
+                return Ok(ExitCode::SUCCESS);
             }
-            isolated
-        } else {
-            web
+            Operation::Run(port) => {
+                let isolated = scratch.0.join("preview");
+                fs::create_dir(&isolated)?;
+                for entry in fs::read_dir(&web)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file() {
+                        fs::copy(entry.path(), isolated.join(entry.file_name()))?;
+                    }
+                }
+                (isolated, port, true)
+            }
+            Operation::Build(port) => (web, port, false),
         };
-        let staged_artifact = publish(&workspace, &preview, &app, &scratch.0)?;
+        let staged_artifact = build_browser_assets(&workspace, &preview, &app, &scratch.0)?;
         println!("Preview: http://127.0.0.1:{port}/?app=ios ({staged_artifact} bytes of app Wasm)");
-        if operation == "run" {
+        if serve {
             let status = Command::new("python3")
                 .args([
                     "-u",
@@ -188,6 +215,48 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn export_destination(path: &Path) -> Result<PathBuf> {
+        let destination = env::current_dir()?.join(path);
+        match fs::symlink_metadata(&destination) {
+            Ok(info) if info.is_dir() && fs::read_dir(&destination)?.next().is_none() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            _ => {
+                return Err(format!(
+                    "Choose a new or empty export directory. {} already contains files or is not a directory.",
+                    destination.display()
+                )
+                .into());
+            }
+        }
+        Ok(destination)
+    }
+
+    fn export_preview(workspace: &Path, app: &Path, scratch: &Path, output: &Path) -> Result<u64> {
+        let parent = output
+            .parent()
+            .ok_or("The export directory needs a parent")?;
+        fs::create_dir_all(parent)?;
+        let staging = Scratch::in_directory(parent)?;
+        let preview = staging.0.join("preview");
+        fs::create_dir(&preview)?;
+        let web = workspace.join("web");
+        fs::copy(web.join("embed.html"), preview.join("index.html"))?;
+        for file in [
+            "embed.js",
+            "preview.js",
+            "preview.css",
+            "ios-app.js",
+            "guest.js",
+        ] {
+            fs::copy(web.join(file), preview.join(file))?;
+        }
+        let size = build_browser_assets(workspace, &preview, app, scratch)?;
+        fs::rename(&preview, output)
+            .map_err(|error| format!("Could not export to {}. {error}", output.display()))?;
+        Ok(size)
     }
 
     fn sources(input: &Path) -> Result<Sources> {
@@ -453,7 +522,12 @@ let package = Package(
         .into())
     }
 
-    fn publish(workspace: &Path, preview: &Path, app: &Path, scratch: &Path) -> Result<u64> {
+    fn build_browser_assets(
+        workspace: &Path,
+        preview: &Path,
+        app: &Path,
+        scratch: &Path,
+    ) -> Result<u64> {
         let engine = workspace.join("engine");
         let target = engine.join("target");
         let assets = preview.join("pkg");
