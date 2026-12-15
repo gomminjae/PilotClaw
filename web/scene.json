@@ -1,0 +1,14 @@
+{
+  "nodes": [
+    {
+      "id": 1,
+      "bounds": { "left": 32, "top": 76, "right": 224, "bottom": 260 },
+      "rgb": [89, 111, 255]
+    },
+    {
+      "id": 2,
+      "bounds": { "left": 128, "top": 184, "right": 288, "bottom": 344 },
+      "rgb": [114, 232, 180]
+    }
+  ]
+}
