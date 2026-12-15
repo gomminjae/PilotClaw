@@ -46,6 +46,19 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
 
+### Static UIKit storyboard
+
+Generate a Swift app from the standalone storyboard, then pass that file to the preview CLI. Rerun both commands after editing the storyboard.
+
+```sh
+python3 scripts/prepare_storyboard.py examples/uikit-storyboard/Main.storyboard examples/uikit-storyboard/.build/StoryboardApp.swift
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-storyboard/.build/StoryboardApp.swift 8004
+```
+
+Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view containing **Open studio** and **Today at 10:00**. In the 320 × 420 preview, the blue view starts at (24, 72) and measures 272 × 104.
+
+The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames and sRGB colors, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. The preview uses its built-in label font. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
+
 ## Check app compatibility
 
 ```sh
@@ -77,7 +90,7 @@ Open the [rectangle fixture](http://127.0.0.1:8000) or the [SwiftUI counter](htt
 
 ## Backlog
 
-- UIKit storyboards, Objective-C selectors, and broader layout and view support.
+- Broader UIKit storyboard, Objective-C selector, layout, and view support.
 - Xcode target ingestion and compatibility for other Apple frameworks.
 - Canvas font fallback and text shaping.
 - Android Kotlin/Compose support.
