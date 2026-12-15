@@ -24,6 +24,21 @@ Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, to
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
+### Xcode projects
+
+On macOS, pass an `.xcodeproj` and the application target's name with `--target`.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  run examples/xcode-preview/TargetPreview.xcodeproj 8012 --target TargetPreview
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  compat examples/xcode-preview/TargetPreview.xcodeproj --target TargetPreview --json
+```
+
+Open <http://127.0.0.1:8012/?app=ios> to see **Xcode target preview**. Both app targets share the same source folder. Each preview uses the Swift files in its target's Compile Sources phase.
+
+Use an application target with a programmatic first screen and explicit Swift file references in Xcode groups. Convert file system synchronized folders to groups to expose their Compile Sources entries. Targets with resources, target or package product dependencies, explicit link items, or custom build steps stop at source discovery. PilotClaw uses its existing Wasm build settings for the selected sources.
+
 ### SwiftUI
 
 Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, text-labelled `Button`, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and an outermost vertical `ScrollView`. Canvas text uses the bundled Atkinson Hyperlegible font. The checklist's app Wasm is about 52 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
@@ -129,6 +144,6 @@ Open the [rectangle fixture](http://127.0.0.1:8000) or the [SwiftUI counter](htt
 ## Backlog
 
 - Broader UIKit storyboard, Objective-C selector, layout, and view support.
-- Xcode target ingestion and compatibility for other Apple frameworks.
+- Broader Xcode project support and compatibility for other Apple frameworks.
 - Canvas font fallback and text shaping.
 - Android Kotlin/Compose support.

@@ -14,6 +14,9 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
+    #[cfg(target_os = "macos")]
+    mod xcode;
+
     use pilotclaw_engine::Scene;
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -28,7 +31,7 @@ mod cli {
 
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: pilotclaw <run|build> <Swift file or app directory> [port]\n       pilotclaw compat <Swift file or app directory> [--json]\n       pilotclaw export <Swift file or app directory> <output directory>";
+    const USAGE: &str = "Usage: pilotclaw <run|build> <source> [port] [--target <name>]\n       pilotclaw compat <source> [--json] [--target <name>]\n       pilotclaw export <source> <output directory> [--target <name>]\n\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj (macOS, requires --target).";
     const PROBE: &str = r#"
 const { readFileSync } = require('node:fs');
 const { WASI } = require('node:wasi');
@@ -100,9 +103,27 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             return Ok(ExitCode::SUCCESS);
         }
         let source = PathBuf::from(arguments.next().ok_or(USAGE)?);
-        let option = arguments.next();
-        if arguments.next().is_some() {
-            return Err(USAGE.into());
+        let mut option = if operation == "export" {
+            Some(arguments.next().ok_or(USAGE)?)
+        } else {
+            None
+        };
+        let mut target = None;
+        while let Some(argument) = arguments.next() {
+            if argument == "--target" {
+                if target.is_some() {
+                    return Err("Pass only one --target per invocation.".into());
+                }
+                target = Some(
+                    arguments
+                        .next()
+                        .and_then(|name| name.into_string().ok())
+                        .filter(|name| !name.is_empty() && name != "--json" && name != "--target")
+                        .ok_or("Pass the Xcode target name after --target.")?,
+                );
+            } else if option.replace(argument).is_some() {
+                return Err(USAGE.into());
+            }
         }
         let parse_port = || -> Result<u16> {
             let port = match option.as_deref() {
@@ -132,7 +153,7 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 
         let mut phase = "source";
         let check = (|| -> Result<_> {
-            let sources = sources(&source.canonicalize()?)?;
+            let sources = sources(&source.canonicalize()?, target.as_deref())?;
             phase = "swift-build";
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
@@ -259,7 +280,26 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         Ok(size)
     }
 
-    fn sources(input: &Path) -> Result<Sources> {
+    fn sources(input: &Path, target: Option<&str>) -> Result<Sources> {
+        if input
+            .extension()
+            .is_some_and(|extension| extension == "xcodeproj")
+        {
+            let target = target.ok_or(
+                "Pass --target <name> to select an application target in the Xcode project.",
+            )?;
+            #[cfg(target_os = "macos")]
+            return xcode::sources(input, target);
+            #[cfg(not(target_os = "macos"))]
+            return Err(
+                format!("Open the Xcode project on macOS to preview target {target:?}.").into(),
+            );
+        }
+        if target.is_some() {
+            return Err(
+                "--target requires an .xcodeproj input. Pass the Xcode project path.".into(),
+            );
+        }
         if input.is_file() {
             if !is_swift(input) {
                 return Err("Choose a Swift source file or the directory of an app target.".into());
