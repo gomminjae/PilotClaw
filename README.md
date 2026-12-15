@@ -2,31 +2,52 @@
 
 PilotClaw compiles SwiftUI and UIKit app source to WebAssembly and previews it in a browser. Rust lays out the view tree, renders it with WebGPU, and maps pointer coordinates to Swift controls.
 
-## Run an iOS preview
+## UIKit guest list quickstart
 
-Use Swift.org 6.4.3 and its Wasm SDK, Rust, Node.js with npm, Python 3, and a WebGPU-enabled browser. The `wasm-bindgen` CLI version matches the engine dependency. If Cargo is outside your shell's `PATH`, load `. "$HOME/.cargo/env"`.
+### Prerequisites
 
-On macOS, the Swift.org user-level installation can be selected with the following commands. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html)
+Install the Swift.org 6.4.3 toolchain, Rust and Cargo through `rustup`, Node.js with npm, and Python 3. Use a browser with WebGPU enabled. If Cargo is outside your shell's `PATH`, load `. "$HOME/.cargo/env"`.
+
+Make sure `swift` resolves to the Swift.org toolchain. On macOS, if you installed it under your home directory, select it in your current shell.
 
 ```sh
 export PATH="$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin:$PATH"
+```
+
+Install the matching Swift Wasm SDK, both Rust Wasm targets, and the `wasm-bindgen` CLI version pinned by the engine. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html)
+
+```sh
 swift sdk install https://download.swift.org/swift-6.4.3-release/wasm-sdk/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE_wasm.artifactbundle.tar.gz \
   --checksum 5f24408dc9737ce4cb23b7e3ed4306cabfa02cc02f22ab260b14579b955d4b12
 rustup target add wasm32-unknown-unknown wasm32-wasip1
 cargo install --locked wasm-bindgen-cli --version 0.2.130
 ```
 
+### Open the preview
+
+Run this command from the root of your checkout.
+
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-checklist
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-guests
 ```
 
-Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, toggling, conditional views with retained state, and a scrollable packing list. Pass a different port after the app path to run another preview. Each `run` serves its own build from a temporary directory. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
+Leave the command running and open <http://127.0.0.1:8000/?app=ios>. Enter **Ada** in **Guest name**, turn on **Confirmed**, and click **Add guest**. The counter changes from **Guests: 0** to **Guests: 1**, and the name and confirmation fields reset. Press Ctrl+C in the terminal to stop the server.
+
+## Run an iOS preview
+
+| Command | When to use it |
+| --- | --- |
+| `run <source> [port]` | Build and serve an interactive preview on `127.0.0.1`. |
+| `compat <source> --json` | Compile for Wasm, mount the first screen, and check its layout. See [Check app compatibility](#check-app-compatibility). |
+| `export <source> <output-directory>` | Package a static preview for hosting and embedding in a blog. See [Embed a UIKit preview](#embed-a-uikit-preview). |
+
+Each `run` serves its own build from a temporary directory. It defaults to port `8000`. Pass a different port after the source path to run another preview. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
 ### Xcode projects
 
-On macOS, pass an `.xcodeproj` or `.xcworkspace` and the application target's name with `--target`.
+On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
@@ -56,6 +77,12 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
 Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. PilotClaw honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
 
 ### SwiftUI
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-checklist
+```
+
+Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, toggling, conditional views with retained state, and a scrollable packing list.
 
 Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, `Button` with text or a view label, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and vertical, horizontal, and two-axis `ScrollView`. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
 
@@ -179,11 +206,7 @@ Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the K
 
 `UIImage(named:)` loads a bundled image for `UIImageView`. Image views use the image's intrinsic size in Auto Layout and honor `contentMode` and `clipsToBounds`. See [the UIKit image preview](examples/uikit-images/ImagesApp.swift).
 
-```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-guests 8002
-```
-
-Open <http://127.0.0.1:8002/?app=ios>. Enter a name, toggle Confirmed, and click Add guest. Use the width control to change an active constraint. The sample uses `UILabel`, `UITextField`, `UISwitch`, and `UIButton` with Auto Layout and `UIAction` handlers. Its source type-checks against the Apple iOS SDK with an iOS 14 deployment target.
+In the [guest list quickstart](#uikit-guest-list-quickstart), click **Use compact width** to change the width constraint on **Add guest**. The sample uses `UILabel`, `UITextField`, `UISwitch`, and `UIButton` with Auto Layout and `UIAction` handlers. Its source type-checks against the Apple iOS SDK with an iOS 14 deployment target.
 
 Use a Swift `@main UIApplicationDelegate`. The delegate can show a window directly or supply a `UIWindowSceneDelegate` through `UISceneConfiguration.delegateClass`. The window has one root `UIViewController`. PilotClaw sends its view frames and controls to the same Rust renderer used by SwiftUI. [Apple UIKit scene delegate](https://developer.apple.com/documentation/uikit/uiwindowscenedelegate)
 
@@ -225,7 +248,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
   export examples/uikit-guests ./dist/guest-list
 ```
 
-Upload the directory to your static host, keeping `index.html`, the JavaScript and CSS, and the `pkg/` tree together. The `pkg/` tree includes the OFL notices for fonts embedded in Wasm. The preview loads the app automatically. Relative asset URLs let you serve it at a nested path such as `/demos/uikit/guest-list/`.
+Upload the entire export directory to your static host and point the blog's iframe at its hosted `index.html`. Keep the JavaScript, CSS, and `pkg/` tree together with that page. The `pkg/` tree includes the OFL notices for fonts embedded in Wasm. The preview loads the app automatically. Relative asset URLs let you serve it at a nested path such as `/demos/uikit/guest-list/`.
 
 ```html
 <iframe
@@ -249,7 +272,7 @@ Local Rust builds keep source line information for stack traces and disable incr
 ## Check app compatibility
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/ios-checklist --json
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/uikit-guests --json
 ```
 
 `compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
