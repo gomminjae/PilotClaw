@@ -88,6 +88,7 @@ open class UIView: UIResponder {
             NSLayoutConstraint.deactivate(owner.constraints.filter { $0.references(self) })
             ancestor = owner.superview
         }
+        (superview as? UIStackView)?.removeArrangedSubview(self)
         superview.subviews.removeAll { $0 === self }
         self.superview = nil
         superview.setNeedsLayout()
