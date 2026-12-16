@@ -155,6 +155,8 @@ Pass a bundled `UIImage(named:)` to SwiftUI with `Image(uiImage:)`. The image re
 
 Use `UIViewRepresentable` to embed a supported UIKit view hierarchy in SwiftUI. The preview keeps its view and coordinator across updates, passes SwiftUI size proposals to `sizeThatFits`, and calls `dismantleUIView` when the view leaves the hierarchy. UIKit controls can update SwiftUI bindings through their `UIAction` handlers. See [the representable preview](examples/ios-representable/RepresentableApp.swift).
 
+Use `UIViewControllerRepresentable` to host a programmatic controller whose view uses the supported UIKit APIs. The controller and its coordinator persist across updates. The preview applies the SwiftUI frame, calls the controller's layout callbacks, and calls `dismantleUIViewController` when the controller leaves the hierarchy. See [the controller preview](examples/ios-controller-representable/ControllerApp.swift).
+
 A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document JavaScript disabled. PilotClaw renders the document in a sandboxed iframe and supports app-provided document-end scripts, script messages, and link delegate callbacks. The app can use a script message to size the web view inside a SwiftUI scroll view. See [the WebKit preview](examples/ios-webkit/WebKitApp.swift).
 
 SwiftUI `AsyncImage` loads PNG and JPEG images from HTTP and HTTPS URLs through the browser and passes the loading, success, or failure phase to the view. Browser HTTP permissions apply to cross-origin requests. The image can use the same sizing and clipping modifiers as bundled images.
