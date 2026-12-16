@@ -183,8 +183,14 @@ package protocol PreviewWebView: AnyObject {
 }
 
 extension UIView {
-    package func previewTree(size: CGSize, enabled: Bool) throws -> (Element, [UInt32: Control]) {
-        try layoutHierarchy()
+    package func previewTree(
+        size: CGSize, enabled: Bool, controller: UIViewController? = nil
+    ) throws -> (Element, [UInt32: Control]) {
+        if needsLayout {
+            controller?.viewWillLayoutSubviews()
+            try layoutHierarchy()
+            controller?.viewDidLayoutSubviews()
+        }
         var snapshot = WindowSnapshot()
         var elements: [PositionedElement] = []
         try snapshot.collect(self, at: .zero, enabled: enabled, into: &elements)
