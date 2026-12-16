@@ -9,6 +9,9 @@
 		A10000000000000000000001 /* PreviewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* PreviewApp.swift */; };
 		A10000000000000000000002 /* PreviewTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* PreviewTitle.swift */; };
 		A10000000000000000000003 /* OtherApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* OtherApp.swift */; };
+		A10000000000000000000006 /* PreviewAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* PreviewAssets.xcassets */; };
+		A10000000000000000000007 /* OtherAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* OtherAssets.xcassets */; };
+		A10000000000000000000008 /* Button Label.txt in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* Button Label.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -17,6 +20,9 @@
 		A20000000000000000000003 /* OtherApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OtherApp.swift; sourceTree = "<group>"; };
 		A20000000000000000000004 /* TargetPreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TargetPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000005 /* OtherPreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = OtherPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000006 /* PreviewAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = PreviewAssets.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000007 /* OtherAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = OtherAssets.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000008 /* Button Label.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Button Label.txt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +42,9 @@
 				A20000000000000000000001 /* PreviewApp.swift */,
 				A20000000000000000000002 /* PreviewTitle.swift */,
 				A20000000000000000000003 /* OtherApp.swift */,
+				A20000000000000000000006 /* PreviewAssets.xcassets */,
+				A20000000000000000000007 /* OtherAssets.xcassets */,
+				A20000000000000000000008 /* Button Label.txt */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -98,8 +107,8 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		A70000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		A70000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A70000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000006 /* PreviewAssets.xcassets in Resources */, A10000000000000000000008 /* Button Label.txt in Resources */); runOnlyForDeploymentPostprocessing = 0; };
+		A70000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007 /* OtherAssets.xcassets in Resources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */

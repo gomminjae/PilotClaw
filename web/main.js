@@ -1,10 +1,10 @@
 import { startPreview } from "./preview.js";
 
-async function loadApp(width, height) {
+async function loadApp(width, height, engine) {
   const selected = new URLSearchParams(location.search).get("app");
   if (selected === "ios") {
     const { loadIOSApp } = await import("./ios-app.js");
-    return loadIOSApp(width, height);
+    return loadIOSApp(width, height, engine);
   }
   if (selected === "counter") {
     const { loadSwiftCounter } = await import("./swift-counter.js");

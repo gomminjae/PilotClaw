@@ -1,0 +1,246 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		D00000000000000000000005 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.application";
+			path = "DependencyPreview.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		D00000000000000000000006 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.framework";
+			path = "PreviewWidgets.framework";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		D00000000000000000000007 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.framework";
+			path = "ScoreValues.framework";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		D00000000000000000000008 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "App/DependencyApp.swift";
+			sourceTree = "<group>";
+		};
+		D00000000000000000000009 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "Libraries/Widgets/ScoreCaption.swift";
+			sourceTree = "<group>";
+		};
+		D0000000000000000000000A = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "Libraries/Text/ScoreText.swift";
+			sourceTree = "<group>";
+		};
+		D0000000000000000000000B = {
+			isa = "PBXGroup";
+			children = ("D00000000000000000000005", "D00000000000000000000006", "D00000000000000000000007");
+			name = "Products";
+			sourceTree = "<group>";
+		};
+		D0000000000000000000000C = {
+			isa = "PBXGroup";
+			children = ("D00000000000000000000008", "D00000000000000000000009", "D0000000000000000000000A", "D0000000000000000000000B");
+			sourceTree = "<group>";
+		};
+		D0000000000000000000000E = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = "YES";
+				IPHONEOS_DEPLOYMENT_TARGET = "16.0";
+				SDKROOT = "iphoneos";
+				SWIFT_VERSION = "5.0";
+			};
+		};
+		D0000000000000000000000F = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("D0000000000000000000000E");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		D00000000000000000000010 = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "org.pilotclaw.DependencyPreview";
+			};
+		};
+		D00000000000000000000011 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("D00000000000000000000010");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		D00000000000000000000012 = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_NAME = "PreviewWidgets";
+				PRODUCT_MODULE_NAME = "PreviewWidgets";
+				DEFINES_MODULE = "YES";
+				PRODUCT_BUNDLE_IDENTIFIER = "org.pilotclaw.PreviewWidgets";
+			};
+		};
+		D00000000000000000000013 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("D00000000000000000000012");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		D00000000000000000000014 = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_NAME = "ScoreValues";
+				MACH_O_TYPE = "staticlib";
+				PRODUCT_MODULE_NAME = "ScoreValues";
+				DEFINES_MODULE = "YES";
+				PRODUCT_BUNDLE_IDENTIFIER = "org.pilotclaw.ScoreText";
+			};
+		};
+		D00000000000000000000015 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("D00000000000000000000014");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		D00000000000000000000017 = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000008";
+		};
+		D00000000000000000000016 = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D00000000000000000000017");
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00000000000000000000019 = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000006";
+		};
+		D00000000000000000000018 = {
+			isa = "PBXFrameworksBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D00000000000000000000019");
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0000000000000000000001B = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000006";
+			settings = {
+				ATTRIBUTES = ("CodeSignOnCopy", "RemoveHeadersOnCopy");
+			};
+		};
+		D0000000000000000000001A = {
+			isa = "PBXCopyFilesBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D0000000000000000000001B");
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Embed Frameworks";
+			dstPath = "";
+			dstSubfolderSpec = 10;
+		};
+		D0000000000000000000001D = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000009";
+		};
+		D0000000000000000000001C = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D0000000000000000000001D");
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0000000000000000000001F = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000007";
+		};
+		D0000000000000000000001E = {
+			isa = "PBXFrameworksBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D0000000000000000000001F");
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00000000000000000000021 = {
+			isa = "PBXBuildFile";
+			fileRef = "D0000000000000000000000A";
+		};
+		D00000000000000000000020 = {
+			isa = "PBXSourcesBuildPhase";
+			buildActionMask = 2147483647;
+			files = ("D00000000000000000000021");
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00000000000000000000022 = {
+			isa = "PBXFrameworksBuildPhase";
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00000000000000000000023 = {
+			isa = "PBXContainerItemProxy";
+			containerPortal = "D00000000000000000000001";
+			proxyType = 1;
+			remoteGlobalIDString = "D00000000000000000000003";
+			remoteInfo = "Widgets";
+		};
+		D00000000000000000000024 = {
+			isa = "PBXTargetDependency";
+			target = "D00000000000000000000003";
+			targetProxy = "D00000000000000000000023";
+		};
+		D00000000000000000000002 = {
+			isa = "PBXNativeTarget";
+			name = "DependencyPreview";
+			buildPhases = ("D00000000000000000000016", "D00000000000000000000018", "D0000000000000000000001A");
+			buildRules = ();
+			buildConfigurationList = "D00000000000000000000011";
+			dependencies = ("D00000000000000000000024");
+			productReference = "D00000000000000000000005";
+			productType = "com.apple.product-type.application";
+		};
+		D00000000000000000000003 = {
+			isa = "PBXNativeTarget";
+			name = "Widgets";
+			buildPhases = ("D0000000000000000000001C", "D0000000000000000000001E");
+			buildRules = ();
+			buildConfigurationList = "D00000000000000000000013";
+			dependencies = ();
+			productReference = "D00000000000000000000006";
+			productType = "com.apple.product-type.framework";
+		};
+		D00000000000000000000004 = {
+			isa = "PBXNativeTarget";
+			name = "Score Text";
+			buildPhases = ("D00000000000000000000020", "D00000000000000000000022");
+			buildRules = ();
+			buildConfigurationList = "D00000000000000000000015";
+			dependencies = ();
+			productReference = "D00000000000000000000007";
+			productType = "com.apple.product-type.framework";
+		};
+		D00000000000000000000001 = {
+			isa = "PBXProject";
+			mainGroup = "D0000000000000000000000C";
+			projectDirPath = "";
+			projectRoot = "";
+			productRefGroup = "D0000000000000000000000B";
+			targets = ("D00000000000000000000002", "D00000000000000000000003", "D00000000000000000000004");
+			buildConfigurationList = "D0000000000000000000000F";
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "en";
+			knownRegions = ("en", "Base");
+		};
+	};
+	rootObject = "D00000000000000000000001";
+}

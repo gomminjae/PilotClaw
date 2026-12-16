@@ -1,14 +1,217 @@
 import { loadGuest } from "./guest.js";
+import { createDownloads } from "./downloads.js";
+import { createTaskScheduler } from "./swift-tasks.mjs";
 
-export async function loadIOSApp(width, height) {
-  const guest = await loadGuest("./pkg/ios", "App.wasm", "PILOTCLAW_FRAME ");
-  const appFrame = (result) => {
-    const frame = result.frame === undefined ? {} : JSON.parse(result.frame);
-    if (result.status !== 0 || frame.error || !frame.root) {
-      throw new Error(frame.error ?? "The iOS app did not publish its view tree.");
+const directory = "./pkg/ios";
+
+async function fetchImage(name, file) {
+  const path = file.split("/").map(encodeURIComponent).join("/");
+  const response = await fetch(`${directory}/${path}`);
+  if (!response.ok) throw new Error(`Could not load image "${name}" (${response.status}).`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+async function readImageIndex() {
+  const index = await fetch(`${directory}/images.json`);
+  if (index.status === 404) return { files: [] };
+  if (!index.ok) throw new Error(`Could not load the image resource index (${index.status}).`);
+  const indexData = await index.json();
+  return Array.isArray(indexData) ? { files: indexData } : indexData;
+}
+
+async function prepareImages(engine, { files, names, fonts = [], fontNames, colors }) {
+  for (const file of fonts) {
+    const response = await fetch(`${directory}/${file}`);
+    if (!response.ok) throw new Error(`Could not load font "${file}" (${response.status}).`);
+    engine.registerFont(new Uint8Array(await response.arrayBuffer()));
+  }
+  const catalog = new Map();
+  for (const entry of files) {
+    if (typeof entry === "string") {
+      engine.registerImage(entry, await fetchImage(entry, entry));
+    } else if (entry.error) {
+      engine.registerUnavailableImage(entry.name, entry.error);
+    } else {
+      catalog.set(entry.resource ?? entry.name, entry);
     }
-    return { tree: frame.root, message: frame.title || "iOS app ready" };
+  }
+  if (!catalog.size) return { names, fontNames, colors, load: () => {} };
+
+  // Read named image references from the tree Swift emitted for this render.
+  const load = (tree) => {
+    const pending = new Set();
+    const nodes = [tree];
+    while (nodes.length) {
+      const node = nodes.pop();
+      if (!node || typeof node !== "object") continue;
+      const resource = node.image?.path;
+      const entry = catalog.get(resource);
+      if (entry) {
+        entry.load ??= fetchImage(entry.name, entry.path).then((bytes) => {
+          const [width, height] = entry.pointSize ?? [];
+          engine.registerCatalogImage(resource, entry.path, bytes, entry.scale, width, height);
+        }).catch((error) => {
+          entry.load = undefined;
+          throw error;
+        });
+        pending.add(entry.load);
+      }
+      for (const child of Object.values(node)) {
+        if (child && typeof child === "object") nodes.push(child);
+      }
+    }
+    return Promise.all(pending);
   };
+  return { names, fontNames, colors, load };
+}
+
+export async function loadIOSApp(width, height, engine) {
+  let guest;
+  let listener;
+  let needsRefresh = false;
+  let refreshQueued = false;
+  let taskError;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const darkAppearance = matchMedia("(prefers-color-scheme: dark)");
+  let lastReduceMotion;
+  let lastDarkAppearance;
+  let lastDisplayScale;
+  let lastScenePhase;
+  const scenePhase = () => {
+    // SwiftUI ScenePhase raw values in background, inactive, active order.
+    if (document.visibilityState === "hidden") return 0;
+    return document.hasFocus() ? 2 : 1;
+  };
+  const preferencesChanged = () =>
+    lastReduceMotion !== reducedMotion.matches || lastDarkAppearance !== darkAppearance.matches ||
+    lastDisplayScale !== devicePixelRatio || lastScenePhase !== scenePhase();
+  const syncPreferences = () => {
+    if (!preferencesChanged()) return;
+    const reduce = reducedMotion.matches;
+    const dark = darkAppearance.matches;
+    const phase = scenePhase();
+    const result = guest.run("pilotclaw_app_set_preferences", Number(reduce), Number(dark), devicePixelRatio, phase);
+    if (result.status !== 0) throw new Error("Could not configure the iOS preview preferences.");
+    lastReduceMotion = reduce;
+    lastDarkAppearance = dark;
+    lastDisplayScale = devicePixelRatio;
+    lastScenePhase = phase;
+  };
+  const requestRefresh = () => {
+    needsRefresh = true;
+    if (!listener || refreshQueued) return;
+    refreshQueued = true;
+    listener(() => {
+      refreshQueued = false;
+      needsRefresh = false;
+      if (taskError) throw taskError;
+      syncPreferences();
+      remoteImages.flush(({ id, scale }, { status, bytes }) => {
+        if (status === 0) {
+          try {
+            engine.registerRemoteImage(id, bytes, scale);
+          } catch {
+            status = 2;
+          }
+        }
+        guest.run("pilotclaw_app_resolve_image", id, status);
+      });
+      httpRequests.flush(({ id }, { status, bytes }) => {
+        const length = status === 0 ? guest.sendInput(bytes) : 0;
+        guest.run("pilotclaw_app_resolve_http", id, status, length);
+      });
+      return appFrame(guest.run("pilotclaw_app_refresh"), true);
+    });
+  };
+  const remoteImages = createDownloads(requestRefresh);
+  const httpRequests = createDownloads(requestRefresh);
+  const tasks = createTaskScheduler((tokens) => {
+    try {
+      for (const token of tokens) {
+        if (guest.run("pilotclaw_app_run_task", token).status !== 0) {
+          throw new Error("The iOS app could not resume a Swift task.");
+        }
+      }
+    } catch (error) {
+      tasks.dispose();
+      taskError = error;
+    }
+    requestRefresh();
+  });
+
+  const index = readImageIndex();
+  const [instance, images] = await Promise.all([
+    loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", { pilotclaw_tasks: tasks.imports },
+      index.then(({ bundleFiles = [] }) => bundleFiles)),
+    index.then((manifest) => prepareImages(engine, manifest)),
+  ]);
+  guest = instance;
+  let activeBitmaps = new Set();
+  let uiViewProposals = "[]";
+  const appFrame = async (result, allowUnchanged = false) => {
+    if (allowUnchanged && result.status === 0 && result.frame === undefined) return;
+    const readFrame = (response) => {
+      const frame = response.frame === undefined ? {} : JSON.parse(response.frame);
+      if (response.status !== 0 || frame.error || !frame.root) {
+        throw new Error(frame.error ?? "The iOS app did not publish its view tree.");
+      }
+      return frame;
+    };
+    let frame = readFrame(result);
+    let animation = frame.animation;
+    const openURLs = [...frame.openURLs ?? []];
+    const previousBitmaps = new Set(activeBitmaps);
+    for (let pass = 0; ; pass++) {
+      await images.load(frame.root);
+      for (const { id, png, scale } of frame.bitmapUploads ?? []) {
+        const bytes = Uint8Array.from(atob(png), (character) => character.charCodeAt(0));
+        engine.registerBitmap(id, bytes, scale);
+        previousBitmaps.add(id);
+      }
+      if (!frame.hasUIViews) break;
+      const proposals = engine.measureUIViews(JSON.stringify(frame.root));
+      if (proposals === uiViewProposals) break;
+      if (pass >= 4) throw new Error("UIKit view layout did not settle.");
+      frame = readFrame(guest.run("pilotclaw_app_layout_views", guest.sendInput(proposals)));
+      openURLs.push(...frame.openURLs ?? []);
+      animation = frame.animation ?? animation;
+      uiViewProposals = proposals;
+    }
+    const nextBitmaps = new Set(frame.bitmapIDs ?? []);
+    activeBitmaps = nextBitmaps;
+    const released = remoteImages.sync(frame.remoteImages ?? []);
+    httpRequests.sync(frame.httpRequests ?? []);
+    return {
+      tree: frame.root,
+      message: frame.title || "iOS app ready",
+      navigationPages: frame.navigationPages,
+      animation,
+      didRender: () => {
+        for (const url of openURLs) {
+          const parsed = new URL(url);
+          if (["http:", "https:", "mailto:", "tel:"].includes(parsed.protocol)) {
+            window.open(parsed.href, "_blank", "noopener,noreferrer");
+          }
+        }
+        for (const id of released) engine.releaseRemoteImage(id);
+        for (const id of previousBitmaps) {
+          if (!nextBitmaps.has(id)) engine.releaseBitmap(id);
+        }
+      },
+    };
+  };
+
+  guest.run("pilotclaw_app_install_executors");
+  syncPreferences();
+  if (images.names) {
+    const length = guest.sendInput(JSON.stringify({
+      names: images.names, fontNames: images.fontNames, colors: images.colors,
+    }));
+    const configured = guest.run("pilotclaw_app_set_images", length);
+    if (configured.status !== 0) {
+      throw new Error(JSON.parse(configured.frame ?? "{}").error ?? "Could not configure bundled images.");
+    }
+  }
 
   const entry = guest.run("__main_argc_argv", 0, 0);
   if (entry.frame) {
@@ -16,8 +219,24 @@ export async function loadIOSApp(width, height) {
     if (frame.error) throw new Error(frame.error);
   }
   return {
-    ...appFrame(guest.run("pilotclaw_app_mount", width, height)),
+    ...await appFrame(guest.run("pilotclaw_app_mount", width, height)),
     tap: (id) => appFrame(guest.run("pilotclaw_app_tap", id)),
     edit: (id, value) => appFrame(guest.run("pilotclaw_app_edit", id, guest.sendInput(value))),
+    drag: (id, value) => appFrame(guest.run("pilotclaw_app_drag", id,
+      guest.sendInput(JSON.stringify(value))), true),
+    webEvent: (id, event) => appFrame(guest.run("pilotclaw_app_web_event", id,
+      guest.sendInput(JSON.stringify(event))), true),
+    onDisplayScaleChange() {
+      if (preferencesChanged()) requestRefresh();
+    },
+    onUpdate(callback) {
+      listener = callback;
+      reducedMotion.addEventListener("change", requestRefresh);
+      darkAppearance.addEventListener("change", requestRefresh);
+      document.addEventListener("visibilitychange", requestRefresh);
+      window.addEventListener("focus", requestRefresh);
+      window.addEventListener("blur", requestRefresh);
+      if (needsRefresh || preferencesChanged()) requestRefresh();
+    },
   };
 }

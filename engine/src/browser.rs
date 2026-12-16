@@ -1,32 +1,37 @@
-use std::{fmt::Display, sync::Arc};
+use std::{collections::BTreeMap, fmt::Display, io::Cursor, sync::Arc};
 
 use glifo::Glyph;
-use pilotclaw_layout::text::{LABEL_SIZE, LabelFont, ShapedLabel};
-use skrifa::{
-    FontRef, MetadataProvider,
-    instance::{LocationRef, Size},
-};
+use pilotclaw_layout::text::{FontResources, LabelFont, ShapedLabel};
 use vello_gpu::{
-    RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources, Scene as DrawScene,
-    TextureBindings,
-    kurbo::{Rect, Shape},
-    peniko::{Blob, Color, FontData},
+    Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources,
+    Scene as DrawScene, TextureBindings, TextureId, TextureRegion,
+    kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Shape, Stroke},
+    peniko::{Blob, Color, FontData, ImageSampler},
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::{Role, Scene};
+use crate::motion::{AnimationSpec, SceneMotion};
+use crate::{
+    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeCap, StrokeJoin, raster,
+};
 
 #[wasm_bindgen]
 pub struct BrowserEngine {
     surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
     resources: Resources,
-    label_fonts: [FontData; 2],
-    label_baseline_offset: f64,
+    images: raster::ImageResources,
+    image_ids: BTreeMap<String, TextureId>,
+    next_image_id: u64,
+    image_textures: TextureBindings,
+    fonts: FontResources,
+    label_fonts: BTreeMap<LabelFont, FontData>,
     scene: Scene,
+    motion: SceneMotion,
     scroll_offset: f64,
     width: u16,
     height: u16,
@@ -34,7 +39,10 @@ pub struct BrowserEngine {
 
 #[wasm_bindgen]
 impl BrowserEngine {
-    pub async fn create(canvas: HtmlCanvasElement) -> Result<BrowserEngine, JsValue> {
+    pub async fn create(
+        canvas: HtmlCanvasElement,
+        display_scale: Option<f64>,
+    ) -> Result<BrowserEngine, JsValue> {
         let width = u16::try_from(canvas.width()).map_err(js_error)?;
         let height = u16::try_from(canvas.height()).map_err(js_error)?;
         let instance = wgpu::Instance::default();
@@ -56,48 +64,306 @@ impl BrowserEngine {
         if width == 0 || height == 0 || u32::from(width.max(height)) > limit {
             return Err(js_error("Canvas dimensions are outside the device limits"));
         }
-        let config = surface
-            .get_default_config(&adapter, width.into(), height.into())
+        let (pixel_width, pixel_height) =
+            backing_size(width, height, display_scale.unwrap_or(1.0), limit);
+        let surface_config = surface
+            .get_default_config(&adapter, pixel_width.into(), pixel_height.into())
             .ok_or_else(|| js_error("No supported WebGPU surface format"))?;
-        surface.configure(&device, &config);
+        surface.configure(&device, &surface_config);
         let (renderer, resources) = Renderer::new(
             &device,
             &queue,
             &RenderTargetConfig {
-                format: config.format,
-                width,
-                height,
+                format: surface_config.format,
+                width: pixel_width,
+                height: pixel_height,
             },
         );
-        let primary_font = FontRef::new(LabelFont::Atkinson.data()).map_err(js_error)?;
-        let metrics = primary_font.metrics(Size::new(LABEL_SIZE), LocationRef::default());
-
         Ok(Self {
             surface,
+            surface_config,
             device,
             queue,
             renderer,
             resources,
-            label_fonts: LabelFont::ALL
-                .map(|font| FontData::new(Blob::new(Arc::new(font.data())), 0)),
-            label_baseline_offset: f64::from((metrics.ascent + metrics.descent) / 2.0),
+            images: BTreeMap::new(),
+            image_ids: BTreeMap::new(),
+            next_image_id: 0,
+            image_textures: TextureBindings::new(),
+            fonts: FontResources::default(),
+            label_fonts: LabelFont::BUILT_IN
+                .into_iter()
+                .filter_map(|font| {
+                    Some((
+                        font,
+                        FontData::new(Blob::new(Arc::new(font.built_in_data()?)), 0),
+                    ))
+                })
+                .collect(),
             scene: Scene::default(),
+            motion: SceneMotion::default(),
             scroll_offset: 0.0,
             width,
             height,
         })
     }
 
+    #[wasm_bindgen(js_name = setDisplayScale)]
+    pub fn set_display_scale(&mut self, scale: f64) -> Result<(), JsValue> {
+        let (width, height) = backing_size(
+            self.width,
+            self.height,
+            scale,
+            self.device.limits().max_texture_dimension_2d,
+        );
+        if u32::from(width) == self.surface_config.width
+            && u32::from(height) == self.surface_config.height
+        {
+            return Ok(());
+        }
+
+        self.surface_config.width = width.into();
+        self.surface_config.height = height.into();
+        self.surface.configure(&self.device, &self.surface_config);
+        let scene = std::mem::take(&mut self.scene);
+        let result = self.draw(&scene, self.scroll_offset);
+        self.scene = scene;
+        result
+    }
+
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, json: &str) -> Result<(), JsValue> {
         let scene = Scene::from_json(json).map_err(js_error)?;
-        self.commit(scene)
+        self.commit(scene)?;
+        self.motion = SceneMotion::default();
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = setTree)]
-    pub fn set_tree(&mut self, json: &str) -> Result<(), JsValue> {
-        let scene = Scene::from_tree(json, self.width, self.height).map_err(js_error)?;
-        self.commit(scene)
+    pub fn set_tree(
+        &mut self,
+        json: &str,
+        animation: Option<String>,
+        timestamp: f64,
+        page_changed: bool,
+    ) -> Result<bool, JsValue> {
+        let mut scene = Scene::from_tree_with_resources(
+            json,
+            self.width,
+            self.height,
+            &self.images,
+            &self.fonts,
+        )
+        .map_err(js_error)?;
+        let motion = if page_changed {
+            SceneMotion::default()
+        } else {
+            let animation = animation
+                .as_deref()
+                .map(serde_json::from_str::<AnimationSpec>)
+                .transpose()
+                .map_err(js_error)?;
+            self.motion
+                .update(&mut self.scene, &mut scene, animation, timestamp)
+        };
+        self.commit(scene)?;
+        self.motion = motion;
+        Ok(self.motion.is_active())
+    }
+
+    #[wasm_bindgen(js_name = measureUIViews)]
+    pub fn measure_ui_views(&self, json: &str) -> Result<String, JsValue> {
+        let scene = Scene::from_tree_with_resources(
+            json,
+            self.width,
+            self.height,
+            &self.images,
+            &self.fonts,
+        )
+        .map_err(js_error)?;
+        serde_json::to_string(&scene.ui_view_proposals).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = advanceAnimation)]
+    pub fn advance_animation(&mut self, timestamp: f64) -> Result<bool, JsValue> {
+        if self.motion.is_active() {
+            let mut scene = std::mem::take(&mut self.scene);
+            self.motion.advance(&mut scene, timestamp);
+            let result = self.draw(&scene, self.scroll_offset);
+            self.scene = scene;
+            result?;
+        }
+        Ok(self.motion.is_active())
+    }
+
+    #[wasm_bindgen(js_name = registerFont)]
+    pub fn register_font(&mut self, encoded: Vec<u8>) -> Result<(), JsValue> {
+        let key = self.fonts.register(encoded).map_err(js_error)?;
+        let data = self
+            .fonts
+            .data(key)
+            .ok_or_else(|| js_error("Registered font is missing"))?;
+        self.label_fonts
+            .insert(key, FontData::new(Blob::new(data), 0));
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = registerImage)]
+    pub fn register_image(&mut self, name: &str, encoded: &[u8]) -> Result<(), JsValue> {
+        self.insert_image(name, name, encoded, None, None)
+    }
+
+    #[wasm_bindgen(js_name = registerRemoteImage)]
+    pub fn register_remote_image(
+        &mut self,
+        id: u32,
+        encoded: &[u8],
+        scale: f64,
+    ) -> Result<(), JsValue> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(js_error("Remote image scale must be finite and positive."));
+        }
+        let path = match image::guess_format(encoded) {
+            Ok(image::ImageFormat::Png) => "remote.png",
+            Ok(image::ImageFormat::Jpeg) => "remote.jpg",
+            _ => return Err(js_error("Remote images must be PNG or JPEG.")),
+        };
+        self.insert_image(&remote_image_name(id), path, encoded, Some(scale), None)
+    }
+
+    #[wasm_bindgen(js_name = releaseRemoteImage)]
+    pub fn release_remote_image(&mut self, id: u32) {
+        self.remove_image(&remote_image_name(id));
+    }
+
+    #[wasm_bindgen(js_name = registerBitmap)]
+    pub fn register_bitmap(&mut self, id: u32, encoded: &[u8], scale: f64) -> Result<(), JsValue> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(js_error("Bitmap scale must be finite and positive."));
+        }
+        self.insert_image(
+            &raster::bitmap_name(id),
+            "bitmap.png",
+            encoded,
+            Some(scale),
+            None,
+        )
+    }
+
+    #[wasm_bindgen(js_name = releaseBitmap)]
+    pub fn release_bitmap(&mut self, id: u32) {
+        self.remove_image(&raster::bitmap_name(id));
+    }
+
+    fn remove_image(&mut self, name: &str) {
+        if let Some(texture) = self.image_ids.remove(name) {
+            self.image_textures.remove(texture);
+            self.images.remove(name);
+        }
+    }
+
+    #[wasm_bindgen(js_name = registerCatalogImage)]
+    pub fn register_catalog_image(
+        &mut self,
+        name: &str,
+        path: &str,
+        encoded: &[u8],
+        scale: u8,
+        point_width: Option<f64>,
+        point_height: Option<f64>,
+    ) -> Result<(), JsValue> {
+        if !(1..=3).contains(&scale) {
+            return Err(js_error("Asset catalog image scale must be 1, 2, or 3."));
+        }
+        let point_size = match (point_width, point_height) {
+            (None, None) => None,
+            (Some(w), Some(h)) if w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0 => {
+                Some((w, h))
+            }
+            _ => {
+                return Err(js_error(
+                    "Asset catalog image point size must be finite and positive.",
+                ));
+            }
+        };
+        self.insert_image(name, path, encoded, Some(f64::from(scale)), point_size)
+    }
+
+    #[wasm_bindgen(js_name = registerUnavailableImage)]
+    pub fn register_unavailable_image(&mut self, name: String, error: String) {
+        self.images
+            .entry(name)
+            .or_insert(raster::ImageResource::Unavailable(error));
+    }
+
+    fn insert_image(
+        &mut self,
+        name: &str,
+        path: &str,
+        encoded: &[u8],
+        scale: Option<f64>,
+        point_size: Option<(f64, f64)>,
+    ) -> Result<(), JsValue> {
+        if self.image_ids.contains_key(name) {
+            return Ok(());
+        }
+        let mut pixels = raster::decode(path, Cursor::new(encoded))
+            .map_err(|error| js_error(format!("Image {name:?}: {error}")))?
+            .into_rgba8();
+        let (width, height) = pixels.dimensions();
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width.max(height) > limit {
+            return Err(js_error(format!(
+                "Image {name:?} exceeds the device texture limits."
+            )));
+        }
+        // Vello's texture bindings sample premultiplied RGBA.
+        for pixel in pixels.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel.0[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(name),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels.as_raw(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        let id = TextureId(self.next_image_id);
+        self.next_image_id += 1;
+        self.image_textures
+            .insert(id, texture.create_view(&Default::default()));
+        self.image_ids.insert(name.to_owned(), id);
+        self.images.insert(
+            name.to_owned(),
+            raster::ImageResource::Raster(raster::Raster {
+                pixels: (width, height),
+                catalog_size: point_size.or_else(|| {
+                    scale.map(|scale| (f64::from(width) / scale, f64::from(height) / scale))
+                }),
+            }),
+        );
+        Ok(())
     }
 
     pub fn inspect(&self) -> Result<String, JsValue> {
@@ -105,14 +371,83 @@ impl BrowserEngine {
             .scene
             .nodes()
             .iter()
-            .filter(|node| node.role != Role::Decoration)
+            .filter(|node| {
+                (node.role != Role::Decoration || node.web_view.is_some())
+                    && !node.merged_button_label
+            })
             .collect();
         serde_json::to_string(&nodes).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = contentHeight)]
-    pub fn content_height(&self) -> f64 {
-        f64::from(self.height) + self.scene.scroll_limit()
+    #[wasm_bindgen(js_name = hasDragRegions)]
+    pub fn has_drag_regions(&self) -> bool {
+        self.scene
+            .nodes()
+            .iter()
+            .any(|node| node.minimum_drag_distance.is_some() && !node.hit_testing_disabled)
+    }
+
+    #[wasm_bindgen(js_name = dragRegion)]
+    pub fn drag_region(&self, x: f64, y: f64) -> Result<String, JsValue> {
+        let point = Point::new(x, y);
+        let mut clips = Vec::new();
+        let mut events = self.scene.clip_events.iter().peekable();
+        let mut hit = None;
+        if x >= 0.0 && x < f64::from(self.width) && y >= 0.0 && y < f64::from(self.height) {
+            for (index, node) in self.scene.nodes().iter().enumerate() {
+                while let Some((_, event)) = events.next_if(|(position, _)| *position == index) {
+                    match event {
+                        ClipEvent::Begin {
+                            bounds,
+                            shape,
+                            scrolls,
+                            ..
+                        } => {
+                            let offset = if *scrolls { self.scroll_offset } else { 0.0 };
+                            let path = shape_path(scrolled_rect(bounds, offset), *shape, 0.0);
+                            clips.push(path.contains(point));
+                        }
+                        ClipEvent::End => {
+                            clips.pop();
+                        }
+                    }
+                }
+                if let Some(minimum_distance) = node.minimum_drag_distance
+                    && !node.hit_testing_disabled
+                    && clips.iter().all(|visible| *visible)
+                {
+                    let offset = if node.scrolls {
+                        self.scroll_offset
+                    } else {
+                        0.0
+                    };
+                    let rect = scrolled_rect(&node.bounds, offset);
+                    if rect.contains(point) {
+                        hit = Some(serde_json::json!({
+                            "id": node.id, "minimumDistance": minimum_distance,
+                            "left": rect.x0, "top": rect.y0,
+                        }));
+                    }
+                }
+            }
+        }
+        serde_json::to_string(&hit).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = scrollViewport)]
+    pub fn scroll_viewport(&self) -> Result<String, JsValue> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ScrollViewport {
+            bounds: Bounds,
+            content_height: f64,
+        }
+
+        let viewport = self.scene.scroll_bounds.map(|bounds| ScrollViewport {
+            bounds,
+            content_height: bounds.bottom - bounds.top + self.scene.scroll_limit(),
+        });
+        serde_json::to_string(&viewport).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = setScrollOffset)]
@@ -142,7 +477,7 @@ impl BrowserEngine {
     #[wasm_bindgen(js_name = hitTest)]
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
         if (0.0..f64::from(self.width)).contains(&x) && (0.0..f64::from(self.height)).contains(&y) {
-            self.scene.hit_test(x, y + self.scroll_offset)
+            self.scene.hit_test_at_offset(x, y, self.scroll_offset)
         } else {
             None
         }
@@ -151,44 +486,39 @@ impl BrowserEngine {
 
 impl BrowserEngine {
     fn draw(&mut self, scene: &Scene, offset: f64) -> Result<(), JsValue> {
-        let mut drawing = DrawScene::new(self.width, self.height);
-        let width = f64::from(self.width);
-        let height = f64::from(self.height);
+        let pixel_width = self.surface_config.width as u16;
+        let pixel_height = self.surface_config.height as u16;
+        let mut drawing = DrawScene::new(pixel_width, pixel_height);
+        drawing.set_transform(Affine::scale_non_uniform(
+            f64::from(pixel_width) / f64::from(self.width),
+            f64::from(pixel_height) / f64::from(self.height),
+        ));
+        let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
+        let mut clip_events = scene.clip_events.iter().peekable();
 
-        for node in scene.nodes() {
-            let bounds = &node.bounds;
-            let rect = Rect::new(
-                bounds.left,
-                bounds.top - offset,
-                bounds.right,
-                bounds.bottom - offset,
-            );
-            let clip = Rect::new(
-                bounds.left.clamp(0.0, width),
-                (bounds.top - offset).clamp(0.0, height),
-                bounds.right.clamp(0.0, width),
-                (bounds.bottom - offset).clamp(0.0, height),
-            );
-            if !clip.is_zero_area() {
-                if node.role != Role::Text {
-                    let [red, green, blue] = node.rgb;
-                    drawing.set_paint(Color::from_rgba8(
-                        red,
-                        green,
-                        blue,
-                        node.alpha.unwrap_or(255),
-                    ));
-                    drawing.fill_rect(&clip);
+        for index in 0..=scene.nodes().len() {
+            while let Some((_, event)) = clip_events.next_if(|(at, _)| *at == index) {
+                match event {
+                    ClipEvent::Begin {
+                        bounds,
+                        shape,
+                        scrolls,
+                        ..
+                    } => {
+                        let scroll = if *scrolls { offset } else { 0.0 };
+                        let path = shape_path(scrolled_rect(bounds, scroll), *shape, 0.0);
+                        drawing.push_clip_layer(&path);
+                    }
+                    ClipEvent::End => drawing.pop_layer(),
                 }
-                if !node.shaped_label.runs.is_empty() {
-                    let [red, green, blue] = node.ink.unwrap_or(if node.role == Role::Text {
-                        [238, 242, 255]
-                    } else {
-                        [10, 16, 26]
-                    });
-                    let ink = Color::from_rgb8(red, green, blue);
-                    self.draw_label(&mut drawing, rect, clip, &node.shaped_label, ink)?;
-                }
+            }
+            if let Some(node) = scene.nodes().get(index) {
+                self.draw_node(
+                    &mut drawing,
+                    node,
+                    if node.scrolls { offset } else { 0.0 },
+                    viewport,
+                )?;
             }
         }
 
@@ -212,12 +542,83 @@ impl BrowserEngine {
                     view: &view,
                     depth_view: None,
                 },
-                &TextureBindings::new(),
+                &self.image_textures,
                 RenderOptions::default(),
             )
             .map_err(js_error)?;
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        Ok(())
+    }
+
+    fn draw_node(
+        &mut self,
+        drawing: &mut DrawScene,
+        node: &Node,
+        offset: f64,
+        viewport: Rect,
+    ) -> Result<(), JsValue> {
+        let rect = scrolled_rect(&node.bounds, offset);
+        let color = Color::from_rgba8(
+            node.rgb[0],
+            node.rgb[1],
+            node.rgb[2],
+            node.alpha.unwrap_or(255),
+        );
+        if let Some(shape) = &node.shape {
+            drawing.set_paint(color);
+            draw_shape(drawing, rect, shape);
+            return Ok(());
+        }
+
+        let clip = rect.intersect(viewport);
+        if clip.is_zero_area() {
+            return Ok(());
+        }
+        if let Some(name) = &node.image {
+            let Some((raster::ImageResource::Raster(image), id)) =
+                self.images.get(name).zip(self.image_ids.get(name))
+            else {
+                return Err(js_error(format!("Image {name:?} was not loaded.")));
+            };
+            let (width, height) = image.pixels;
+            drawing.set_paint(Image {
+                image: ImageSource::external_texture(*id, TextureRegion::Full, true),
+                sampler: ImageSampler::default(),
+            });
+            drawing.set_paint_transform(
+                Affine::translate((rect.x0, rect.y0))
+                    * Affine::scale_non_uniform(
+                        rect.width() / f64::from(width),
+                        rect.height() / f64::from(height),
+                    ),
+            );
+            drawing.fill_rect(&clip);
+            drawing.reset_paint_transform();
+            return Ok(());
+        }
+        if node.role != Role::Text {
+            drawing.set_paint(color);
+            drawing.fill_rect(&clip);
+        }
+        if !node.shaped_label.runs.is_empty() {
+            let ink = match node.foreground {
+                Some([red, green, blue, alpha]) => Color::from_rgba8(red, green, blue, alpha),
+                None => {
+                    let [red, green, blue] = node.ink.unwrap_or(if node.role == Role::Text {
+                        [238, 242, 255]
+                    } else {
+                        [10, 16, 26]
+                    });
+                    Color::from_rgb8(red, green, blue)
+                }
+            };
+            let label = node
+                .label_bounds
+                .as_ref()
+                .map_or(rect, |bounds| scrolled_rect(bounds, offset));
+            self.draw_label(drawing, label, clip, &node.shaped_label, ink)?;
+        }
         Ok(())
     }
 
@@ -231,12 +632,15 @@ impl BrowserEngine {
     ) -> Result<(), JsValue> {
         let center = rect.center();
         let left = (center.x - label.advance / 2.0).max(rect.x0);
-        let baseline = center.y + self.label_baseline_offset;
+        let baseline = center.y + label.baseline_offset;
 
         drawing.push_clip_layer(&clip.to_path(0.1));
         drawing.set_paint(ink);
         for run in &label.runs {
-            let font = &self.label_fonts[run.font as usize];
+            let font = self
+                .label_fonts
+                .get(&run.font)
+                .ok_or_else(|| js_error("Shaped font is missing"))?;
             let glyphs = run.glyphs.iter().map(|glyph| Glyph {
                 id: glyph.id,
                 x: (left + glyph.x) as f32,
@@ -244,13 +648,136 @@ impl BrowserEngine {
             });
             drawing
                 .glyph_run(&mut self.resources, font)
-                .font_size(LABEL_SIZE)
+                .font_size(run.size)
+                .normalized_coords(&run.coordinates)
                 .fill_glyphs(glyphs)
                 .map_err(js_error)?;
         }
         drawing.pop_layer();
         Ok(())
     }
+}
+
+fn backing_size(width: u16, height: u16, scale: f64, device_limit: u32) -> (u16, u16) {
+    let limit = f64::from(device_limit.min(u32::from(u16::MAX)));
+    let max_scale = limit / f64::from(width.max(height));
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+    .min(max_scale);
+    let pixels = |points| (f64::from(points) * scale).round().clamp(1.0, limit) as u16;
+    (pixels(width), pixels(height))
+}
+
+fn remote_image_name(id: u32) -> String {
+    format!("pilotclaw:remote-image/{id}")
+}
+
+fn scrolled_rect(bounds: &Bounds, offset: f64) -> Rect {
+    Rect::new(
+        bounds.left,
+        bounds.top - offset,
+        bounds.right,
+        bounds.bottom - offset,
+    )
+}
+
+fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {
+    let Some(stroke) = &shape.stroke else {
+        drawing.fill_path(&shape_path(bounds, shape.spec, 0.0));
+        return;
+    };
+    if stroke.width == 0.0 {
+        return;
+    }
+    let inset = if stroke.inset {
+        stroke.width / 2.0
+    } else {
+        0.0
+    };
+    if 2.0 * inset >= bounds.width().min(bounds.height()) {
+        return;
+    }
+    let cap = match stroke.cap {
+        StrokeCap::Butt => Cap::Butt,
+        StrokeCap::Round => Cap::Round,
+        StrokeCap::Square => Cap::Square,
+    };
+    let join = match stroke.join {
+        StrokeJoin::Miter => Join::Miter,
+        StrokeJoin::Round => Join::Round,
+        StrokeJoin::Bevel => Join::Bevel,
+    };
+    drawing.set_stroke(
+        Stroke::new(stroke.width)
+            .with_caps(cap)
+            .with_join(join)
+            .with_dashes(stroke.phase, stroke.dash.iter().copied()),
+    );
+    drawing.stroke_path(&shape_path(bounds, shape.spec, inset));
+}
+
+fn shape_path(bounds: Rect, shape: ShapeSpec, inset: f64) -> BezPath {
+    let rect = bounds.inset(-inset);
+    if shape.is_circle {
+        return Circle::new(rect.center(), rect.width().min(rect.height()) / 2.0).to_path(0.05);
+    }
+    let radius = (shape.radius - inset).clamp(0.0, rect.width().min(rect.height()) / 2.0);
+    if radius == 0.0 {
+        return rect.to_path(0.1);
+    }
+    // SwiftUI's continuous corners use three cubic segments. For short edges,
+    // shorten the outer tangents so adjacent corners meet without overlapping.
+    let tangent = |length: f64| {
+        let reach = (length / 2.0 / radius).min(1.52866495);
+        [
+            reach * radius,
+            (0.96 + (reach - 1.0) * 0.24304621) * radius,
+            (0.82 + (reach - 1.0) * 0.09156463) * radius,
+        ]
+    };
+    let x = tangent(rect.width());
+    let y = tangent(rect.height());
+    let near = 0.07491140 * radius;
+    let far = 0.63149399 * radius;
+    let inner = 0.16906001 * radius;
+    let outer = 0.37282401 * radius;
+
+    let corners = [
+        (Affine::new([0.0, -1.0, -1.0, 0.0, rect.x1, rect.y1]), y, x),
+        (Affine::new([1.0, 0.0, 0.0, -1.0, rect.x0, rect.y1]), x, y),
+        (Affine::new([0.0, 1.0, 1.0, 0.0, rect.x0, rect.y0]), y, x),
+        (Affine::new([-1.0, 0.0, 0.0, 1.0, rect.x1, rect.y0]), x, y),
+    ];
+    let mut path = BezPath::new();
+    // The right edge midpoint anchors the dashes in SwiftUI.
+    path.move_to((rect.x1, rect.center().y));
+    for (transform, [start, start_handle, start_tangent], [end, end_handle, end_tangent]) in corners
+    {
+        let point = |x, y| transform * Point::new(x, y);
+        if !shape.continuous {
+            let handle = radius * 0.4477152502;
+            path.line_to(point(radius, 0.0));
+            path.curve_to(point(handle, 0.0), point(0.0, handle), point(0.0, radius));
+            continue;
+        }
+        path.line_to(point(start, 0.0));
+        path.curve_to(
+            point(start_handle, 0.0),
+            point(start_tangent, 0.0),
+            point(far, near),
+        );
+        path.curve_to(point(outer, inner), point(inner, outer), point(near, far));
+        path.curve_to(
+            point(0.0, end_tangent),
+            point(0.0, end_handle),
+            point(0.0, end),
+        );
+    }
+    path.close_path();
+    path
 }
 
 fn js_error(error: impl Display) -> JsValue {

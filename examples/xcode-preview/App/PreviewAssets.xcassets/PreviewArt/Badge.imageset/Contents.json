@@ -1,0 +1,34 @@
+{
+  "images": [
+    {
+      "filename": "large.png",
+      "idiom": "iphone",
+      "scale": "3x"
+    },
+    {
+      "filename": "fallback.png",
+      "idiom": "universal",
+      "scale": "1x"
+    },
+    {
+      "filename": "hero.png",
+      "idiom": "iphone",
+      "scale": "2x"
+    },
+    {
+      "filename": "dark.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

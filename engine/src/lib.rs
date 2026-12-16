@@ -1,10 +1,13 @@
-use pilotclaw_layout::text::{ShapedLabel, shape_label};
+use pilotclaw_layout::text::{FontResources, LabelStyle, ShapedLabel, shape_with_style};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::HashSet};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod layout;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod motion;
+pub mod raster;
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +26,66 @@ pub struct Scene {
     nodes: Vec<Node>,
     #[serde(skip)]
     scroll_limit: f64,
+    #[serde(skip)]
+    scroll_bounds: Option<Bounds>,
+    #[serde(skip)]
+    clip_events: Vec<(usize, ClipEvent)>,
+    #[serde(skip)]
+    ui_view_proposals: Vec<UIViewProposal>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+enum ClipEvent {
+    Begin {
+        id: Option<u32>,
+        bounds: Bounds,
+        shape: ShapeSpec,
+        scrolls: bool,
+    },
+    End,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct ShapeSpec {
+    radius: f64,
+    continuous: bool,
+    #[serde(default)]
+    is_circle: bool,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct PaintShape {
+    spec: ShapeSpec,
+    stroke: Option<StrokeSpec>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct StrokeSpec {
+    width: f64,
+    inset: bool,
+    cap: StrokeCap,
+    join: StrokeJoin,
+    dash: Vec<f64>,
+    phase: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StrokeCap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StrokeJoin {
+    Miter,
+    Round,
+    Bevel,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -30,9 +93,13 @@ pub struct Scene {
 pub struct Node {
     pub id: u32,
     pub bounds: Bounds,
+    #[serde(skip)]
+    label_bounds: Option<Bounds>,
     pub rgb: [u8; 3],
     pub alpha: Option<u8>,
     pub ink: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreground: Option<[u8; 4]>,
     pub label: Option<String>,
     #[serde(rename = "accessibilityLabel")]
     pub accessibility_label: Option<String>,
@@ -40,17 +107,52 @@ pub struct Node {
     pub role: Role,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    scrolls: bool,
+    #[serde(
+        rename = "accessibilityHidden",
+        default,
+        skip_serializing_if = "is_false"
+    )]
+    accessibility_hidden: bool,
+    #[serde(
+        default,
+        rename = "hitTestingDisabled",
+        skip_serializing_if = "is_false"
+    )]
+    hit_testing_disabled: bool,
+    #[serde(skip)]
+    minimum_drag_distance: Option<f64>,
+    #[serde(skip)]
+    merged_button_label: bool,
     pub checked: Option<bool>,
     pub value: Option<String>,
+    #[serde(rename = "webView", default, skip_serializing_if = "Option::is_none")]
+    web_view: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
     #[serde(skip)]
     shaped_label: ShapedLabel,
+    #[serde(skip)]
+    shape: Option<PaintShape>,
+}
+
+#[derive(Serialize)]
+struct UIViewProposal {
+    id: u32,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn enabled_by_default() -> bool {
     true
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub left: f64,
@@ -64,13 +166,32 @@ impl Scene {
         let scene: Self = serde_json::from_str(json).map_err(|error| error.to_string())?;
         let mut scene = scene.validate()?;
         for node in &mut scene.nodes {
-            node.shape_label();
+            node.shape_label(None, None);
         }
         Ok(scene)
     }
 
     pub fn from_tree(json: &str, width: u16, height: u16) -> Result<Self, String> {
-        layout::layout(json, width, height)?.validate()
+        Self::from_tree_with_images(json, width, height, &raster::ImageResources::new())
+    }
+
+    pub fn from_tree_with_images(
+        json: &str,
+        width: u16,
+        height: u16,
+        images: &raster::ImageResources,
+    ) -> Result<Self, String> {
+        Self::from_tree_with_resources(json, width, height, images, &FontResources::default())
+    }
+
+    pub fn from_tree_with_resources(
+        json: &str,
+        width: u16,
+        height: u16,
+        images: &raster::ImageResources,
+        fonts: &FontResources,
+    ) -> Result<Self, String> {
+        layout::layout(json, width, height, images, fonts)?.validate()
     }
 
     fn validate(self) -> Result<Self, String> {
@@ -95,12 +216,30 @@ impl Scene {
     }
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
+        self.find_hit(x, y, None)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn hit_test_at_offset(&self, x: f64, y: f64, offset: f64) -> Option<u32> {
+        self.find_hit(x, y, Some(offset))
+    }
+
+    fn find_hit(&self, x: f64, y: f64, offset: Option<f64>) -> Option<u32> {
         // The last painted node is on top.
         self.nodes
             .iter()
             .rev()
             .find(|node| {
-                !matches!(node.role, Role::Text | Role::Decoration) && node.bounds.contains(x, y)
+                if matches!(node.role, Role::Text | Role::Decoration) || node.hit_testing_disabled {
+                    return false;
+                }
+                if let Some(offset) = offset.filter(|_| node.scrolls) {
+                    self.scroll_bounds
+                        .is_some_and(|bounds| bounds.contains(x, y))
+                        && node.bounds.contains(x, y + offset)
+                } else {
+                    node.bounds.contains(x, y)
+                }
             })
             .and_then(|node| node.enabled.then_some(node.id))
     }
@@ -120,17 +259,27 @@ impl Node {
             accessibility_label: None,
             role,
             enabled,
+            scrolls: false,
+            accessibility_hidden: false,
+            hit_testing_disabled: false,
+            minimum_drag_distance: None,
+            merged_button_label: false,
             rgb,
             alpha: None,
             ink: None,
+            foreground: None,
             checked: None,
             value: None,
+            web_view: None,
+            image: None,
             bounds: Bounds::default(),
+            label_bounds: None,
             shaped_label: ShapedLabel::default(),
+            shape: None,
         }
     }
 
-    fn shape_label(&mut self) {
+    fn shape_label(&mut self, style: Option<&LabelStyle>, fonts: Option<&FontResources>) {
         let Some(label) = self.label.as_deref() else {
             return;
         };
@@ -155,7 +304,7 @@ impl Node {
             ),
             _ => Cow::Borrowed(label),
         };
-        self.shaped_label = shape_label(&display);
+        self.shaped_label = shape_with_style(&display, style, fonts);
     }
 }
 
@@ -176,7 +325,10 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::Scene;
-    use pilotclaw_layout::{constraints, text::LabelFont};
+    use pilotclaw_layout::{
+        constraints,
+        text::{FontResources, LabelFont},
+    };
     use serde_json::json;
 
     #[test]
@@ -244,6 +396,244 @@ mod tests {
     }
 
     #[test]
+    fn sized_bundled_text_preserves_the_mixed_script_advance() {
+        let mut fonts = FontResources::default();
+        let custom = fonts
+            .register(include_bytes!("../assets/AtkinsonHyperlegible-Regular.ttf").to_vec())
+            .unwrap();
+        let tree = json!({"stack": {
+            "axis": "vertical", "alignment": "start", "spacing": 0,
+            "children": [
+                {"text": {"id": 1, "label": "Latin 한글", "font": {"size": 15, "name": "AtkinsonHyperlegible-Regular"}}},
+                {"text": {"id": 2, "label": "Latin 한글", "font": {"size": 30, "name": "AtkinsonHyperlegible-Regular"}}}
+            ]
+        }});
+        let scene = Scene::from_tree_with_resources(
+            &tree.to_string(),
+            320,
+            420,
+            &Default::default(),
+            &fonts,
+        )
+        .unwrap();
+        let [small, large] = scene.nodes() else {
+            panic!("Expected two labels")
+        };
+        for node in [small, large] {
+            let label = &node.shaped_label;
+            assert!(
+                label
+                    .runs
+                    .iter()
+                    .map(|run| run.font)
+                    .eq([custom, LabelFont::Hangul])
+            );
+            assert!(
+                label
+                    .runs
+                    .iter()
+                    .flat_map(|run| &run.glyphs)
+                    .all(|glyph| glyph.id != 0)
+            );
+            assert!((node.bounds.right - node.bounds.left - label.advance).abs() < 1e-9);
+        }
+        assert!((large.shaped_label.advance - 2.0 * small.shaped_label.advance).abs() < 1e-9);
+        assert!((large.shaped_label.height - 2.0 * small.shaped_label.height).abs() <= 1.0);
+    }
+
+    #[test]
+    fn weight_changes_the_system_face_advances_and_outline_coordinates() {
+        fn shape(weight: u16) -> Scene {
+            let tree = json!({"text": {"id": 1, "label": "Wide text", "font": {"size": 24, "weight": weight}}});
+            Scene::from_tree(&tree.to_string(), 320, 420).unwrap()
+        }
+        let light = shape(300);
+        let bold = shape(700);
+        let light = &light.nodes()[0];
+        let bold = &bold.nodes()[0];
+        assert!(
+            (bold.bounds.right - bold.bounds.left - (light.bounds.right - light.bounds.left)).abs()
+                > 0.1
+        );
+        assert_ne!(
+            light.shaped_label.runs[0].coordinates,
+            bold.shaped_label.runs[0].coordinates
+        );
+    }
+
+    #[test]
+    fn flexible_frames_keep_spacer_minimums_and_place_visible_controls() {
+        let tree = json!({
+            "frame": {
+                "spec": {
+                    "horizontal": { "minimum": 0, "unbounded": true },
+                    "vertical": {}, "horizontalAlignment": "center", "verticalAlignment": "center"
+                },
+                "child": {
+                    "stack": {"axis": "horizontal", "alignment": "end", "spacing": 6, "children": [
+                        {"button": {"id": 1, "label": "Back", "enabled": true, "labelFrame": {
+                            "horizontal": {"fixed": 72}, "vertical": {"fixed": 44},
+                            "horizontalAlignment": "center", "verticalAlignment": "center"
+                        }}},
+                        {"spacer": {"minLength": 12}},
+                        {"button": {"id": 2, "label": "Save", "enabled": true, "labelFrame": {
+                            "horizontal": {"fixed": 104}, "vertical": {"fixed": 56},
+                            "horizontalAlignment": "start", "verticalAlignment": "end"
+                        }}}
+                    ]}
+                }
+            }
+        });
+        for width in [320_u16, 560_u16] {
+            let scene = Scene::from_tree(&tree.to_string(), width, 240).unwrap();
+            let back = &scene.nodes()[0].bounds;
+            let save = &scene.nodes()[1].bounds;
+            let save_label = scene.nodes()[1].label_bounds.as_ref().unwrap();
+            assert_eq!(
+                (back.left, back.top, back.right, back.bottom),
+                (0.0, 104.0, 72.0, 148.0)
+            );
+            assert_eq!(
+                (save.left, save.top, save.right, save.bottom),
+                (f64::from(width) - 104.0, 92.0, f64::from(width), 148.0)
+            );
+            assert_eq!(
+                (save_label.left, save_label.bottom),
+                (save.left, save.bottom)
+            );
+            assert_eq!(scene.hit_test(save.left + 1.0, save.top + 1.0), Some(2));
+            assert_eq!(scene.hit_test(save.left - 1.0, save.top + 1.0), None);
+        }
+        let tight = Scene::from_tree(&tree.to_string(), 150, 240).unwrap();
+        assert_eq!(tight.nodes()[0].bounds.left, -25.0);
+        assert_eq!(
+            tight.nodes()[1].bounds.left - tight.nodes()[0].bounds.left,
+            96.0
+        );
+    }
+
+    #[test]
+    fn scroll_proposes_intrinsic_height_to_a_flexible_frame() {
+        let tree = json!({
+            "scroll": {"child": {"frame": {
+                "spec": {
+                    "horizontal": {}, "vertical": {"unbounded": true},
+                    "horizontalAlignment": "center", "verticalAlignment": "center"
+                },
+                "child": {"stack": {"axis": "vertical", "alignment": "start", "spacing": 0, "children": [
+                    {"button": {"id": 1, "label": "First", "enabled": true}},
+                    {"spacer": {"minLength": 16}},
+                    {"button": {"id": 2, "label": "Second", "enabled": true}}
+                ]}}
+            }}}
+        });
+        let scene = Scene::from_tree(&tree.to_string(), 320, 80).unwrap();
+        assert_eq!(scene.scroll_limit(), 24.0);
+        assert_eq!(scene.nodes()[1].bounds.top, 60.0);
+    }
+
+    #[test]
+    fn a_clip_on_the_scroll_view_is_stationary_and_uses_the_viewport_height() {
+        let tree = json!({
+            "clip": { "spec": { "radius": 16, "continuous": true }, "child": {
+                "scroll": { "child": { "clip": {
+                    "spec": { "radius": 0, "continuous": false },
+                    "child": { "stack": {
+                        "axis": "vertical", "alignment": "center", "spacing": 8, "children": [
+                            { "button": { "id": 1, "label": "One", "enabled": true } },
+                            { "button": { "id": 2, "label": "Two", "enabled": true } }
+                        ]
+                    }}
+                }}}
+            }}
+        });
+        let scene = Scene::from_tree(&tree.to_string(), 200, 70).unwrap();
+        let [
+            (
+                0,
+                super::ClipEvent::Begin {
+                    bounds: outer,
+                    scrolls: false,
+                    ..
+                },
+            ),
+            (0, super::ClipEvent::Begin { scrolls: false, .. }),
+            (
+                0,
+                super::ClipEvent::Begin {
+                    bounds: inner,
+                    scrolls: true,
+                    ..
+                },
+            ),
+            (2, super::ClipEvent::End),
+            (2, super::ClipEvent::End),
+            (2, super::ClipEvent::End),
+        ] = scene.clip_events.as_slice()
+        else {
+            panic!("expected a stationary clip around the two scrolling controls");
+        };
+        assert_eq!(
+            (outer.left, outer.top, outer.right, outer.bottom),
+            (0.0, 0.0, 200.0, 70.0)
+        );
+        assert_eq!((inner.top, inner.bottom), (0.0, 96.0));
+        assert_eq!(scene.scroll_limit(), 26.0);
+    }
+
+    #[test]
+    fn image_uses_its_dimensions_and_does_not_capture_input() {
+        let tree = json!({"image": {"id": 1, "path": "Resources/cover", "resizable": false}});
+        let images = crate::raster::ImageResources::from([(
+            "Resources/cover.PNG".into(),
+            crate::raster::ImageResource::Raster(crate::raster::Raster {
+                pixels: (200, 100),
+                catalog_size: None,
+            }),
+        )]);
+        let scene = Scene::from_tree_with_images(&tree.to_string(), 250, 160, &images).unwrap();
+        let node = &scene.nodes()[0];
+        assert_eq!(node.image.as_deref(), Some("Resources/cover.PNG"));
+        assert_eq!((node.bounds.left, node.bounds.right), (25.0, 225.0));
+        assert_eq!((node.bounds.top, node.bounds.bottom), (30.0, 130.0));
+        assert_eq!(scene.hit_test(50.0, 50.0), None);
+    }
+
+    #[test]
+    fn missing_image_reports_the_requested_asset() {
+        let tree = json!({"image": {"id": 1, "path": "Resources/missing.png", "resizable": false}});
+        let error = match Scene::from_tree(&tree.to_string(), 320, 420) {
+            Ok(_) => panic!("expected missing image to fail"),
+            Err(error) => error,
+        };
+        assert!(error.contains("Resources/missing.png"));
+    }
+
+    #[test]
+    fn colors_preserve_scroll_bounds_and_innermost_foreground() {
+        let tree = json!({
+            "background": {"id": 1, "rgba": [31, 10, 64, 128], "child": {
+                "scroll": {"child": {"foreground": {"rgba": [0, 255, 0, 255], "child": {
+                    "foreground": {"rgba": [255, 0, 0, 200], "child": {
+                        "button": {"id": 2, "label": "Test", "enabled": true}
+                    }}
+                }}}}
+            }}
+        });
+        let scene = Scene::from_tree(&tree.to_string(), 320, 420).unwrap();
+        let background = &scene.nodes()[0];
+        let button = &scene.nodes()[1];
+        assert_eq!(
+            (background.bounds.right, background.bounds.bottom),
+            (320.0, 420.0)
+        );
+        assert_eq!(background.alpha, Some(128));
+        assert_eq!(button.foreground, Some([255, 0, 0, 200]));
+        assert_eq!(scene.hit_test(button.bounds.left + 1.0, 1.0), Some(2));
+        assert_eq!(scene.hit_test(1.0, 419.0), None);
+    }
+
+    #[test]
     fn hit_test_uses_paint_order_and_the_full_bounds() {
         let scene = Scene::from_json(include_str!("../../web/scene.json"))
             .expect("the browser scene should load");
@@ -279,6 +669,76 @@ mod tests {
         assert_eq!(scene.hit_test(191.0, 139.0), Some(3));
         assert_eq!(scene.hit_test(192.0, 139.0), None);
         assert_eq!(scene.nodes()[2].value.as_deref(), Some("Seoul"));
+    }
+
+    #[test]
+    fn only_controls_in_the_scroll_viewport_move_and_receive_pointer_input() {
+        let tree = json!({"stack": {
+            "axis": "vertical", "alignment": "center", "spacing": 0, "children": [
+                {"button": {"id": 1, "label": "Pinned", "enabled": true}},
+                {"scroll": {"child": {"stack": {
+                    "axis": "vertical", "alignment": "center", "spacing": 0, "children": [
+                        {"button": {"id": 2, "label": "First", "enabled": true}},
+                        {"button": {"id": 3, "label": "Second", "enabled": true}},
+                        {"button": {"id": 4, "label": "Third", "enabled": true}}
+                    ]
+                }}}}
+            ]
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 320, 100).unwrap();
+        let viewport = scene.scroll_bounds.unwrap();
+        assert_eq!((viewport.top, viewport.bottom), (44.0, 100.0));
+        assert_eq!(scene.hit_test_at_offset(160.0, 23.0, 44.0), Some(1));
+        assert_eq!(scene.hit_test_at_offset(160.0, 53.0, 44.0), Some(3));
+        assert_eq!(scene.hit_test_at_offset(160.0, 104.0, 44.0), None);
+    }
+
+    #[test]
+    fn offsets_move_scroll_content_hits_without_changing_scroll_extent() {
+        let tree = json!({"scroll": {"child": {"stack": {
+            "axis": "vertical", "alignment": "center", "spacing": 0, "children": [
+                {"button": {"id": 1, "label": "First", "enabled": true}},
+                {"offset": {"x": 20.0, "y": 8.0, "child": {
+                    "toggle": {"id": 2, "label": "Second", "checked": false, "enabled": true}
+                }}},
+                {"button": {"id": 3, "label": "Third", "enabled": true}}
+            ]
+        }}}});
+        let scene = Scene::from_tree(&tree.to_string(), 200, 92).unwrap();
+        assert_eq!(scene.scroll_limit(), 40.0);
+        assert_eq!(scene.nodes()[2].bounds.top, 88.0);
+        assert_eq!(scene.hit_test_at_offset(10.0, 20.0, 40.0), None);
+        assert_eq!(scene.hit_test_at_offset(25.0, 10.0, 40.0), None);
+        assert_eq!(scene.hit_test_at_offset(25.0, 12.0, 40.0), Some(2));
+        assert_eq!(scene.hit_test_at_offset(205.0, 20.0, 40.0), None);
+    }
+
+    #[test]
+    fn accessibility_hidden_preserves_drawing_and_hits_but_excludes_hidden_label_content() {
+        let tree = json!({"stack": {
+            "axis": "vertical", "alignment": "center", "spacing": 0, "children": [
+                {"buttonContent": {"id": 1, "enabled": true, "plain": true, "child": {
+                    "stack": {"axis": "horizontal", "alignment": "center", "spacing": 0, "children": [
+                        {"text": {"id": 2, "label": "Export"}},
+                        {"accessibilityHidden": {"child": {"text": {"id": 3, "label": "Decorative"}}}}
+                    ]}
+                }}},
+                {"accessibilityHidden": {"child": {"button": {"id": 4, "label": "Hidden", "enabled": true}}}}
+            ]
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 320, 420).unwrap();
+        let [button, label, decoration, hidden] = scene.nodes() else {
+            panic!("The canvas should retain every node");
+        };
+        assert_eq!(button.label.as_deref(), Some("Export"));
+        assert!(label.merged_button_label);
+        assert!(decoration.merged_button_label && decoration.accessibility_hidden);
+        assert_eq!(decoration.label.as_deref(), Some("Decorative"));
+        assert!(hidden.accessibility_hidden && !hidden.merged_button_label);
+        assert_eq!(
+            scene.hit_test(hidden.bounds.left + 1.0, hidden.bounds.top + 1.0),
+            Some(4)
+        );
     }
 
     #[test]

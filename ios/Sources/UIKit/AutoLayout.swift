@@ -84,6 +84,9 @@ struct AutoLayout {
         case let button as UIButton: size = (button.currentTitle ?? "", 24, 44, 44)
         case let field as UITextField: size = (field.placeholder ?? "", 24, 44, 44)
         case is UISwitch: size = ("", 0, 51, 32)
+        case let imageView as UIImageView:
+            guard let image = imageView.image else { return nil }
+            size = ("", 0, image.size.width, image.size.height)
         default: return nil
         }
         return Intrinsic(
