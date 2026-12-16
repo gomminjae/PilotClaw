@@ -1,25 +1,121 @@
 #if os(WASI)
 @_exported import Foundation
+@_exported import QuartzCore
+import CoreGraphics
+import PilotClawRuntime
 
 @MainActor
 open class UIResponder {
     public required init() {}
 }
 
+public enum UIUserInterfaceStyle: Sendable {
+    case unspecified, light, dark
+}
+
+public struct UITraitCollection: Sendable {
+    public let userInterfaceStyle: UIUserInterfaceStyle
+
+    public init(userInterfaceStyle: UIUserInterfaceStyle) {
+        self.userInterfaceStyle = userInterfaceStyle
+    }
+
+    public static var current: Self {
+        Self(userInterfaceStyle: PreviewPreferences.darkAppearance ? .dark : .light)
+    }
+}
+
 public final class UIColor: Sendable {
-    let rgba: [UInt8]
+    private enum Storage: Sendable {
+        case components(SIMD4<UInt8>)
+        case provider(@Sendable (UITraitCollection) -> UIColor)
+    }
+
+    private let storage: Storage
+
+    package var rgbaComponents: SIMD4<UInt8> {
+        let color = resolvedColor(with: .current)
+        guard case .components(let components) = color.storage else { return .zero }
+        return components
+    }
+
+    var rgba: [UInt8] {
+        let components = rgbaComponents
+        return [components.x, components.y, components.z, components.w]
+    }
 
     public init(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
-        rgba = [red, green, blue, alpha].map { component in
-            UInt8(component.isFinite ? (max(0, min(1, component)) * 255).rounded() : 0)
+        storage = .components(CGColor(red: red, green: green, blue: blue, alpha: alpha).rgbaComponents)
+    }
+
+    public convenience init() {
+        self.init(components: .zero)
+    }
+
+    public init(cgColor: CGColor) {
+        storage = .components(cgColor.rgbaComponents)
+    }
+
+    public var cgColor: CGColor { CGColor(rgbaComponents: rgbaComponents) }
+
+    public convenience init?(named name: String) {
+        self.init(named: name, in: nil, compatibleWith: nil)
+    }
+
+    public convenience init?(named name: String, in bundle: Bundle?, compatibleWith _: UITraitCollection?) {
+        guard bundle == nil || bundle == Bundle.main,
+              let color = PreviewColors.color(named: name),
+              let light = color.rgba(darkAppearance: false),
+              let dark = color.rgba(darkAppearance: true) else { return nil }
+        self.init(light: light, dark: dark)
+    }
+
+    public init(dynamicProvider: @escaping @Sendable (UITraitCollection) -> UIColor) {
+        storage = .provider(dynamicProvider)
+    }
+
+    public func resolvedColor(with traits: UITraitCollection) -> UIColor {
+        var color = self
+        var visited: [UIColor] = []
+        while case .provider(let provider) = color.storage {
+            guard !visited.contains(where: { $0 === color }) else { return .clear }
+            visited.append(color)
+            color = provider(traits)
         }
+        return color
+    }
+
+    public func withAlphaComponent(_ alpha: CGFloat) -> UIColor {
+        switch storage {
+        case .components(var components):
+            components.w = CGColor.byte(alpha)
+            return UIColor(components: components)
+        case .provider:
+            return UIColor { self.resolvedColor(with: $0).withAlphaComponent(alpha) }
+        }
+    }
+
+    private init(components: SIMD4<UInt8>) {
+        storage = .components(components)
+    }
+
+    private convenience init(light: SIMD4<UInt8>, dark: SIMD4<UInt8>) {
+        self.init { UIColor(components: $0.userInterfaceStyle == .dark ? dark : light) }
     }
 
     public static let clear = UIColor(red: 0, green: 0, blue: 0, alpha: 0)
     public static let white = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
     public static let black = UIColor(red: 0, green: 0, blue: 0, alpha: 1)
-    public static let systemBackground = UIColor(red: 0.94, green: 0.96, blue: 0.99, alpha: 1)
-    public static let label = UIColor(red: 0.07, green: 0.10, blue: 0.15, alpha: 1)
+    // Standard-contrast colors resolved in UIKit on iOS 26.
+    public static let systemBackground = UIColor(light: .init(255, 255, 255, 255), dark: .init(0, 0, 0, 255))
+    public static let label = UIColor(light: .init(0, 0, 0, 255), dark: .init(255, 255, 255, 255))
+    public static let systemRed = UIColor(light: .init(255, 56, 60, 255), dark: .init(255, 66, 69, 255))
+    public static let systemGreen = UIColor(light: .init(52, 199, 89, 255), dark: .init(48, 209, 88, 255))
+    public static let systemPink = UIColor(light: .init(255, 45, 85, 255), dark: .init(255, 55, 95, 255))
+    public static let systemGray4 = UIColor(light: .init(209, 209, 214, 255), dark: .init(58, 58, 60, 255))
+    public static let tertiarySystemGroupedBackground = UIColor(
+        light: .init(242, 242, 247, 255), dark: .init(44, 44, 46, 255)
+    )
 }
 
 open class UIView: UIResponder {
@@ -37,7 +133,19 @@ open class UIView: UIResponder {
         }
     }
     open var backgroundColor: UIColor?
+    public enum ContentMode {
+        case scaleToFill, scaleAspectFit, scaleAspectFill, redraw
+        case center, top, bottom, left, right, topLeft, topRight, bottomLeft, bottomRight
+    }
+
+    open var contentMode: ContentMode = .scaleToFill
+    public let layer = CALayer()
+    open var clipsToBounds: Bool {
+        get { layer.masksToBounds }
+        set { layer.masksToBounds = newValue }
+    }
     open var isHidden = false
+    open var isOpaque = true
     open var isUserInteractionEnabled = true
     open var accessibilityLabel: String?
     open var translatesAutoresizingMaskIntoConstraints = true {
@@ -46,6 +154,8 @@ open class UIView: UIResponder {
     public private(set) lazy var safeAreaLayoutGuide = UILayoutGuide(owningView: self)
     public internal(set) var constraints: [NSLayoutConstraint] = []
     public private(set) weak var superview: UIView?
+    package weak var previewHostWindow: UIWindow?
+    open var window: UIWindow? { (self as? UIWindow) ?? superview?.window ?? previewHostWindow }
     public private(set) var subviews: [UIView] = []
     private var boundsOrigin = CGPoint.zero
     private(set) var needsLayout = true
@@ -54,6 +164,7 @@ open class UIView: UIResponder {
     private(set) var layoutCompression: [UILayoutPriority] = [.defaultHigh, .defaultHigh]
     var previewContentID: UInt32?
     var previewBackgroundID: UInt32?
+    var previewBorderID: UInt32?
 
     public required init() {
         frame = .zero
@@ -142,6 +253,10 @@ open class UIView: UIResponder {
     open func contentCompressionResistancePriority(for axis: NSLayoutConstraint.Axis) -> UILayoutPriority {
         layoutCompression[axis.rawValue]
     }
+}
+
+open class UIScrollView: UIView {
+    open var isScrollEnabled = true
 }
 
 open class UIViewController: UIResponder {

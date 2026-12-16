@@ -1,20 +1,119 @@
+mod grid;
+
+use pilotclaw_layout::text::{
+    FontResources, LabelStyle, TextConstraints, TextSpan, shape_text, shape_with_style,
+};
 use serde::Deserialize;
 
-use crate::{Bounds, Node, Role, Scene};
+use crate::{
+    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
+    raster::ImageResources,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Element {
+    Image {
+        id: u32,
+        path: String,
+        #[serde(default)]
+        resizable: bool,
+        aspect_ratio: Option<f64>,
+        content_mode: Option<ContentMode>,
+    },
+    Shape {
+        id: u32,
+        spec: ShapeSpec,
+        rgba: Option<[u8; 4]>,
+        stroke: Option<StrokeSpec>,
+    },
+    Clip {
+        id: Option<u32>,
+        spec: ShapeSpec,
+        child: Box<Element>,
+    },
+    AccessibilityLabel {
+        label: String,
+        child: Box<Element>,
+    },
+    AccessibilityHidden {
+        child: Box<Element>,
+    },
+    HitTestingDisabled {
+        child: Box<Element>,
+    },
+    Drag {
+        id: u32,
+        minimum_distance: f64,
+        child: Box<Element>,
+    },
+    Offset {
+        x: f64,
+        y: f64,
+        child: Box<Element>,
+    },
+    Layer {
+        front: bool,
+        horizontal: Alignment,
+        vertical: Alignment,
+        child: Box<Element>,
+        decoration: Box<Element>,
+    },
+    Color {
+        id: u32,
+        rgba: [u8; 4],
+    },
+    Foreground {
+        rgba: [u8; 4],
+        child: Box<Element>,
+    },
+    Background {
+        id: u32,
+        rgba: [u8; 4],
+        child: Box<Element>,
+    },
+    Frame {
+        spec: FrameSpec,
+        child: Box<Element>,
+    },
+    FixedSize {
+        horizontal: bool,
+        vertical: bool,
+        child: Box<Element>,
+    },
+    Spacer {
+        min_length: Option<i32>,
+    },
     Text {
         id: u32,
         label: String,
         ink: Option<[u8; 3]>,
+        font: Option<LabelStyle>,
+        layout: Option<TextLayoutSpec>,
+        #[serde(default)]
+        spans: Vec<TextSpan>,
     },
     Button {
         id: u32,
         label: String,
         enabled: bool,
         accessibility_label: Option<String>,
+        label_frame: Option<FrameSpec>,
+        font: Option<LabelStyle>,
+        plain: Option<bool>,
+    },
+    ButtonContent {
+        id: u32,
+        enabled: bool,
+        plain: bool,
+        accessibility_label: Option<String>,
+        child: Box<Element>,
+    },
+    Grid {
+        columns: Vec<grid::Column>,
+        alignment: Alignment,
+        spacing: f64,
+        children: Vec<Element>,
     },
     Toggle {
         id: u32,
@@ -22,6 +121,7 @@ enum Element {
         checked: bool,
         enabled: bool,
         accessibility_label: Option<String>,
+        font: Option<LabelStyle>,
     },
     TextField {
         id: u32,
@@ -29,11 +129,17 @@ enum Element {
         value: String,
         enabled: bool,
         accessibility_label: Option<String>,
+        font: Option<LabelStyle>,
     },
     Stack {
         axis: Axis,
         alignment: Alignment,
-        spacing: i32,
+        spacing: Option<f64>,
+        children: Vec<Element>,
+    },
+    ZStack {
+        horizontal: Alignment,
+        vertical: Alignment,
         children: Vec<Element>,
     },
     Padding {
@@ -55,6 +161,24 @@ enum Element {
         height: f64,
         children: Vec<PositionedElement>,
     },
+    UiView {
+        id: u32,
+        width: f64,
+        height: f64,
+        flexible: bool,
+        child: Box<Element>,
+    },
+    WebView {
+        id: u32,
+        document: serde_json::Value,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ContentMode {
+    Fit,
+    Fill,
 }
 
 #[derive(Deserialize)]
@@ -90,65 +214,349 @@ struct Layout {
 enum Content {
     Leaf(Node),
     Group(Vec<(f64, f64, Layout)>),
+    Scroll(Box<Layout>),
+    AccessibilityLabel(String, Box<Layout>),
+    AccessibilityHidden(Box<Layout>),
+    HitTestingDisabled(Box<Layout>),
+    UiView {
+        proposal: UIViewProposal,
+        child: Box<Layout>,
+    },
+    Button {
+        node: Node,
+        child: Box<Layout>,
+        inset: (f64, f64),
+    },
+    Clip {
+        id: Option<u32>,
+        spec: ShapeSpec,
+        child: Box<Layout>,
+    },
 }
 
-pub(super) fn layout(json: &str, width: u16, height: u16) -> Result<Scene, String> {
-    let root = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    let (root, scrolls) = match root {
-        Element::Scroll { child } => (*child, true),
-        other => (other, false),
-    };
+pub(super) fn layout(
+    json: &str,
+    width: u16,
+    height: u16,
+    images: &ImageResources,
+    fonts: &FontResources,
+) -> Result<Scene, String> {
+    let root: Element = serde_json::from_str(json).map_err(|error| error.to_string())?;
     let full_width = f64::from(width);
     let full_height = f64::from(height);
-    let layout = root.measure(full_width)?;
-    let mut nodes = Vec::new();
+    let layout = root.measure(Proposal {
+        width: Some(full_width),
+        height: Some(full_height),
+        spacer_axis: None,
+        images,
+        fonts,
+        foreground: None,
+    })?;
+    if !layout.width.is_finite() || !layout.height.is_finite() {
+        return Err("SwiftUI layout produced non-finite bounds.".into());
+    }
     let left = ((full_width - layout.width) / 2.0).max(0.0);
-    let top = if scrolls {
-        0.0
-    } else {
-        ((full_height - layout.height) / 2.0).max(0.0)
-    };
-    let scroll_limit = if scrolls {
-        (layout.height - full_height).max(0.0)
-    } else {
-        0.0
-    };
-    layout.place(left, top, &mut nodes);
-    Ok(Scene {
-        nodes,
-        scroll_limit,
-    })
+    let top = ((full_height - layout.height) / 2.0).max(0.0);
+    let mut scene = Scene::default();
+    layout.place(left, top, &mut scene, false)?;
+    Ok(scene)
 }
 
 impl Element {
-    fn measure(self, available: f64) -> Result<Layout, String> {
+    fn measure(self, proposal: Proposal<'_>) -> Result<Layout, String> {
         Ok(match self {
-            Self::Text { id, label, ink } => {
+            Self::Image {
+                id,
+                path,
+                resizable,
+                aspect_ratio,
+                content_mode,
+            } => {
+                let (name, (mut width, mut height)) =
+                    crate::raster::resolve(proposal.images, &path)?;
+                let mut node = Node::new(id, String::new(), Role::Decoration, false);
+                node.label = None;
+                node.image = Some(name.to_owned());
+                if resizable {
+                    if let Some(mode) = content_mode {
+                        let ratio = aspect_ratio.unwrap_or(width / height);
+                        if !ratio.is_finite() || ratio <= 0.0 {
+                            return Err(format!("Invalid aspect ratio for image {path:?}."));
+                        }
+                        height = match (proposal.width, proposal.height, mode) {
+                            (Some(w), Some(h), ContentMode::Fit) => (w / ratio).min(h),
+                            (Some(w), Some(h), ContentMode::Fill) => (w / ratio).max(h),
+                            (Some(w), None, _) => w / ratio,
+                            (None, Some(h), _) => h,
+                            (None, None, _) => height,
+                        };
+                        width = height * ratio;
+                    } else {
+                        width = proposal.width.unwrap_or(width);
+                        height = proposal.height.unwrap_or(height);
+                    }
+                }
+                Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(node),
+                }
+            }
+            Self::Shape {
+                id,
+                spec,
+                rgba,
+                stroke,
+            } => {
+                if let Some(stroke) = &stroke {
+                    if stroke.width < 0.0
+                        || stroke.dash.iter().any(|length| *length < 0.0)
+                        || (!stroke.dash.is_empty()
+                            && stroke.dash.iter().all(|length| *length == 0.0))
+                    {
+                        return Err("Invalid shape stroke width or dash pattern.".into());
+                    }
+                }
+                let mut node = decoration(
+                    id,
+                    rgba.or(proposal.foreground).unwrap_or([238, 242, 255, 255]),
+                );
+                node.shape = Some(PaintShape { spec, stroke });
+                Layout {
+                    width: proposal.width.unwrap_or(10.0),
+                    height: proposal.height.unwrap_or(10.0),
+                    content: Content::Leaf(node),
+                }
+            }
+            Self::Clip { id, spec, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Clip {
+                        id,
+                        spec,
+                        child: Box::new(child),
+                    },
+                }
+            }
+            Self::AccessibilityLabel { label, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::AccessibilityLabel(label, Box::new(child)),
+                }
+            }
+            Self::AccessibilityHidden { child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::AccessibilityHidden(Box::new(child)),
+                }
+            }
+            Self::Offset { x, y, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Group(vec![(x, y, child)]),
+                }
+            }
+            Self::Layer {
+                front,
+                horizontal,
+                vertical,
+                child,
+                decoration,
+            } => {
+                let child = child.measure(proposal)?;
+                let (width, height) = (child.width, child.height);
+                let decoration = decoration.measure(Proposal {
+                    width: Some(width),
+                    height: Some(height),
+                    spacer_axis: None,
+                    ..proposal
+                })?;
+                let x = horizontal.offset(width - decoration.width);
+                let y = vertical.offset(height - decoration.height);
+                let mut layers = vec![(0.0, 0.0, child), (x, y, decoration)];
+                if !front {
+                    layers.swap(0, 1);
+                }
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(layers),
+                }
+            }
+            Self::Color { id, rgba } => Layout {
+                width: proposal.width.unwrap_or(10.0),
+                height: proposal.height.unwrap_or(10.0),
+                content: Content::Leaf(decoration(id, rgba)),
+            },
+            Self::Foreground { rgba, child } => child.measure(Proposal {
+                foreground: Some(rgba),
+                ..proposal
+            })?,
+            Self::Background { id, rgba, child } => {
+                let child = child.measure(proposal)?;
+                let (width, height) = (child.width, child.height);
+                let background = Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(decoration(id, rgba)),
+                };
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(vec![(0.0, 0.0, background), (0.0, 0.0, child)]),
+                }
+            }
+            Self::Frame { spec, child } => {
+                let child = child.measure(spec.child_proposal(proposal)?)?;
+                spec.wrap(proposal, child)
+            }
+            Self::FixedSize {
+                horizontal,
+                vertical,
+                child,
+            } => child.measure(proposal.for_fixed_size(horizontal, vertical))?,
+            Self::Spacer { min_length } => {
+                let minimum = spacer_minimum(min_length);
+                let width = if proposal.spacer_axis != Some(Axis::Vertical) {
+                    proposal.width.unwrap_or(minimum).max(minimum)
+                } else {
+                    0.0
+                };
+                let height = if proposal.spacer_axis != Some(Axis::Horizontal) {
+                    proposal.height.unwrap_or(minimum).max(minimum)
+                } else {
+                    0.0
+                };
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(Vec::new()),
+                }
+            }
+            Self::Text {
+                id,
+                label,
+                ink,
+                font,
+                layout,
+                spans,
+            } => {
+                let shaped = layout.map(|layout| {
+                    shape_text(
+                        &label,
+                        &spans,
+                        font.as_ref(),
+                        proposal.fonts,
+                        TextConstraints {
+                            width: proposal.width,
+                            height: proposal.height,
+                            line_limit: layout.line_limit(),
+                        },
+                    )
+                });
                 let mut node = Node::new(id, label, Role::Text, false);
                 node.ink = ink;
-                leaf(node, available)
+                node.foreground = proposal.foreground;
+                if let Some(shaped) = shaped {
+                    node.shaped_label = shaped;
+                    measured_leaf(node, proposal.width)
+                } else {
+                    leaf(node, proposal, font.as_ref())
+                }
             }
             Self::Button {
                 id,
                 label,
                 enabled,
                 accessibility_label,
+                label_frame,
+                font,
+                plain,
             } => {
                 let mut node = Node::new(id, label, Role::Button, enabled);
                 node.accessibility_label = accessibility_label;
-                leaf(node, available)
+                node.foreground = proposal.foreground;
+                if plain == Some(true) {
+                    node.alpha = Some(0);
+                }
+                if let Some(frame) = label_frame {
+                    node.shape_label(font.as_ref(), Some(proposal.fonts));
+                    let offered = frame.child_proposal(proposal)?;
+                    let text_width = node.shaped_label.advance.max(1.0);
+                    let label_width = text_width.min(offered.width.unwrap_or(text_width));
+                    let label_height = node.shaped_label.height;
+                    let width = frame.horizontal.size(proposal.width, label_width);
+                    let height = frame.vertical.size(proposal.height, label_height);
+                    let x = frame.horizontal_alignment.offset(width - label_width);
+                    let y = frame.vertical_alignment.offset(height - label_height);
+                    node.label_bounds = Some(Bounds {
+                        left: x,
+                        top: y,
+                        right: x + label_width,
+                        bottom: y + label_height,
+                    });
+                    Layout {
+                        width,
+                        height,
+                        content: Content::Leaf(node),
+                    }
+                } else {
+                    leaf(node, proposal, font.as_ref())
+                }
             }
+            Self::ButtonContent {
+                id,
+                enabled,
+                plain,
+                accessibility_label,
+                child,
+            } => {
+                let padding = if plain { 0.0 } else { 12.0 };
+                let child = child.measure(proposal.inset(2.0 * padding, 0.0))?;
+                let mut node = Node::new(id, String::new(), Role::Button, enabled);
+                node.accessibility_label = accessibility_label;
+                if plain {
+                    node.alpha = Some(0);
+                }
+                let width = (child.width + 2.0 * padding).max(if plain { 0.0 } else { 44.0 });
+                let height = child.height.max(if plain { 0.0 } else { 44.0 });
+                Layout {
+                    width,
+                    height,
+                    content: Content::Button {
+                        node,
+                        inset: ((width - child.width) / 2.0, (height - child.height) / 2.0),
+                        child: Box::new(child),
+                    },
+                }
+            }
+            Self::Grid {
+                columns,
+                alignment,
+                spacing,
+                children,
+            } => grid::measure(&columns, alignment, spacing, children, proposal)?,
             Self::Toggle {
                 id,
                 label,
                 checked,
                 enabled,
                 accessibility_label,
+                font,
             } => {
                 let mut node = Node::new(id, label, Role::Toggle, enabled);
                 node.checked = Some(checked);
                 node.accessibility_label = accessibility_label;
-                leaf(node, available)
+                node.foreground = proposal.foreground;
+                leaf(node, proposal, font.as_ref())
             }
             Self::TextField {
                 id,
@@ -156,11 +564,13 @@ impl Element {
                 value,
                 enabled,
                 accessibility_label,
+                font,
             } => {
                 let mut node = Node::new(id, label, Role::TextField, enabled);
                 node.value = Some(value);
                 node.accessibility_label = accessibility_label;
-                leaf(node, available)
+                node.foreground = proposal.foreground;
+                leaf(node, proposal, font.as_ref())
             }
             Self::Padding {
                 top,
@@ -171,9 +581,9 @@ impl Element {
             } => {
                 let [top, bottom, leading, trailing] =
                     [top, bottom, leading, trailing].map(f64::from);
-                let child = child.measure((available - leading - trailing).max(0.0))?;
+                let child = child.measure(proposal.inset(leading + trailing, top + bottom))?;
                 Layout {
-                    width: (child.width + leading + trailing).max(0.0).min(available),
+                    width: (child.width + leading + trailing).max(0.0),
                     height: (child.height + top + bottom).max(0.0),
                     content: Content::Group(vec![(leading, top, child)]),
                 }
@@ -183,29 +593,126 @@ impl Element {
                 alignment,
                 spacing,
                 children,
+            } => measure_stack(children, axis, alignment, spacing, proposal)?,
+            Self::ZStack {
+                horizontal,
+                vertical,
+                children,
             } => {
-                let gap = f64::from(spacing.max(0));
-                let count = children.len().max(1) as f64;
-                let limit = if axis == Axis::Horizontal {
-                    ((available - gap * (count - 1.0)) / count).max(0.0)
-                } else {
-                    available
+                let proposal = Proposal {
+                    spacer_axis: None,
+                    ..proposal
                 };
-                let children = children.into_iter().map(|child| child.measure(limit));
-                stack(children.collect::<Result<_, _>>()?, axis, alignment, gap)
+                let children = children
+                    .into_iter()
+                    .map(|child| child.measure(proposal))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (width, height) = children
+                    .iter()
+                    .fold((0.0_f64, 0.0_f64), |(width, height), child| {
+                        (width.max(child.width), height.max(child.height))
+                    });
+                let positions = children
+                    .into_iter()
+                    .map(|child| {
+                        (
+                            horizontal.offset(width - child.width),
+                            vertical.offset(height - child.height),
+                            child,
+                        )
+                    })
+                    .collect();
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(positions),
+                }
             }
-            Self::Scroll { .. } => {
-                return Err("ScrollView must be the outermost layout container.".into());
+            Self::Scroll { child } => {
+                let child = child.measure(Proposal {
+                    height: None,
+                    spacer_axis: None,
+                    ..proposal
+                })?;
+                Layout {
+                    width: proposal.width.unwrap_or(child.width),
+                    height: proposal.height.unwrap_or(child.height),
+                    content: Content::Scroll(Box::new(child)),
+                }
             }
-            Self::Fill {
+            Self::Fill { id, rgba } => leaf(decoration(id, rgba), proposal, None),
+            Self::HitTestingDisabled { child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::HitTestingDisabled(Box::new(child)),
+                }
+            }
+            Self::Drag {
                 id,
-                rgba: [r, g, b, alpha],
+                minimum_distance,
+                child,
             } => {
-                let mut node = Node::new(id, String::new(), Role::Decoration, false);
-                node.rgb = [r, g, b];
-                node.alpha = Some(alpha);
-                node.label = None;
-                leaf(node, available)
+                let child = child.measure(proposal)?;
+                let mut node = decoration(id, [0; 4]);
+                node.minimum_drag_distance = Some(minimum_distance);
+                let (width, height) = (child.width, child.height);
+                let marker = Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(node),
+                };
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(vec![(0.0, 0.0, marker), (0.0, 0.0, child)]),
+                }
+            }
+            Self::WebView { id, document } => {
+                let mut node = decoration(id, [0, 0, 0, 0]);
+                node.web_view = Some(document);
+                Layout {
+                    width: proposal.width.unwrap_or(0.0),
+                    height: proposal.height.unwrap_or(0.0),
+                    content: Content::Leaf(node),
+                }
+            }
+            Self::UiView {
+                id,
+                width,
+                height,
+                flexible,
+                child,
+            } => {
+                let offered = UIViewProposal {
+                    id,
+                    width: proposal.width,
+                    height: proposal.height,
+                };
+                let width = if flexible {
+                    proposal.width.unwrap_or(width)
+                } else {
+                    width
+                };
+                let height = if flexible {
+                    proposal.height.unwrap_or(height)
+                } else {
+                    height
+                };
+                let child = child.measure(Proposal {
+                    width: Some(width),
+                    height: Some(height),
+                    ..proposal
+                })?;
+                Layout {
+                    width,
+                    height,
+                    content: Content::UiView {
+                        proposal: offered,
+                        child: Box::new(child),
+                    },
+                }
             }
             Self::Positioned {
                 width,
@@ -214,7 +721,12 @@ impl Element {
             } => {
                 let mut placed = Vec::with_capacity(children.len());
                 for child in children {
-                    let mut layout = child.element.measure(child.width)?;
+                    let mut layout = child.element.measure(Proposal {
+                        width: Some(child.width),
+                        height: Some(child.height),
+                        spacer_axis: None,
+                        ..proposal
+                    })?;
                     layout.width = child.width;
                     layout.height = child.height;
                     placed.push((child.x, child.y, layout));
@@ -229,47 +741,570 @@ impl Element {
     }
 }
 
-fn leaf(mut node: Node, available: f64) -> Layout {
-    node.shape_label();
+fn decoration(id: u32, [r, g, b, alpha]: [u8; 4]) -> Node {
+    let mut node = Node::new(id, String::new(), Role::Decoration, false);
+    node.rgb = [r, g, b];
+    node.alpha = Some(alpha);
+    node.label = None;
+    node
+}
+
+fn leaf(mut node: Node, proposal: Proposal<'_>, font: Option<&LabelStyle>) -> Layout {
+    node.shape_label(font, Some(proposal.fonts));
+    measured_leaf(node, proposal.width)
+}
+
+fn measured_leaf(node: Node, available: Option<f64>) -> Layout {
     let advance = node.shaped_label.advance;
     let (width, height) = match node.role {
-        Role::Text => (advance.max(1.0), 30.0),
-        Role::Toggle | Role::TextField => (available, 44.0),
-        _ => ((advance + 24.0).max(44.0), 44.0),
+        Role::Text => (advance.max(1.0), node.shaped_label.height),
+        Role::Toggle | Role::TextField => (available.unwrap_or((advance + 24.0).max(44.0)), 44.0),
+        Role::Button => (
+            (advance + 24.0).max(44.0),
+            node.shaped_label.height.max(44.0),
+        ),
+        Role::Decoration => (44.0, 44.0),
     };
     Layout {
-        width: width.min(available),
+        width: width.min(available.unwrap_or(width)),
         height,
         content: Content::Leaf(node),
     }
 }
 
-fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gap: f64) -> Layout {
-    let vertical = axis == Axis::Vertical;
-    let cross_size = |child: &Layout| if vertical { child.width } else { child.height };
-    let cross = children.iter().map(cross_size).fold(0.0, f64::max);
+#[derive(Clone, Copy)]
+struct Proposal<'a> {
+    width: Option<f64>,
+    height: Option<f64>,
+    spacer_axis: Option<Axis>,
+    images: &'a ImageResources,
+    fonts: &'a FontResources,
+    foreground: Option<[u8; 4]>,
+}
+
+impl Proposal<'_> {
+    fn along(self, axis: Axis) -> Option<f64> {
+        match axis {
+            Axis::Horizontal => self.width,
+            Axis::Vertical => self.height,
+        }
+    }
+
+    fn with_length(self, axis: Axis, length: Option<f64>) -> Self {
+        match axis {
+            Axis::Horizontal => Self {
+                width: length,
+                ..self
+            },
+            Axis::Vertical => Self {
+                height: length,
+                ..self
+            },
+        }
+    }
+
+    fn for_fixed_size(self, horizontal: bool, vertical: bool) -> Self {
+        Self {
+            width: if horizontal { None } else { self.width },
+            height: if vertical { None } else { self.height },
+            ..self
+        }
+    }
+
+    fn inset(self, width: f64, height: f64) -> Self {
+        Self {
+            width: self.width.map(|p| (p - width).max(0.0)),
+            height: self.height.map(|p| (p - height).max(0.0)),
+            ..self
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextLayoutSpec {
+    line_limit: Option<i64>,
+}
+
+impl TextLayoutSpec {
+    fn line_limit(&self) -> Option<usize> {
+        self.line_limit
+            .map(|count| usize::try_from(count.max(1)).unwrap_or(usize::MAX))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FrameSpec {
+    horizontal: FrameDimension,
+    vertical: FrameDimension,
+    horizontal_alignment: Alignment,
+    vertical_alignment: Alignment,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrameDimension {
+    fixed: Option<f64>,
+    minimum: Option<f64>,
+    ideal: Option<f64>,
+    maximum: Option<f64>,
+    #[serde(default)]
+    unbounded: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    min: f64,
+    max: f64,
+}
+
+impl Limits {
+    fn fixed(value: f64) -> Self {
+        Self {
+            min: value,
+            max: value,
+        }
+    }
+
+    fn padded(self, amount: f64) -> Self {
+        Self {
+            min: (self.min + amount).max(0.0),
+            max: (self.max + amount).max(0.0),
+        }
+    }
+
+    fn flexibility(self) -> f64 {
+        self.max - self.min
+    }
+}
+
+impl FrameDimension {
+    fn validate(&self) -> Result<(), String> {
+        if [self.fixed, self.minimum, self.ideal, self.maximum]
+            .into_iter()
+            .flatten()
+            .any(|size| size < 0.0 || !size.is_finite())
+            || self.minimum.unwrap_or(0.0) > self.maximum.unwrap_or(f64::INFINITY)
+        {
+            return Err("Invalid SwiftUI frame dimensions.".into());
+        }
+        Ok(())
+    }
+
+    fn clamp(&self, size: f64) -> f64 {
+        size.max(self.minimum.unwrap_or(0.0))
+            .min(self.maximum.unwrap_or(f64::INFINITY))
+    }
+
+    fn proposal(&self, parent: Option<f64>) -> Option<f64> {
+        self.fixed
+            .or_else(|| parent.or(self.ideal).map(|size| self.clamp(size)))
+    }
+
+    fn size(&self, parent: Option<f64>, child: f64) -> f64 {
+        if let Some(fixed) = self.fixed {
+            return fixed;
+        }
+        let size = match parent.or(self.ideal) {
+            Some(offered)
+                if (self.minimum.is_some() && offered <= child)
+                    || ((self.maximum.is_some() || self.unbounded) && offered >= child) =>
+            {
+                offered
+            }
+            _ => child,
+        };
+        self.clamp(size)
+    }
+
+    fn limits(&self, child: Limits) -> Limits {
+        if let Some(fixed) = self.fixed {
+            return Limits::fixed(fixed.max(0.0));
+        }
+        Limits {
+            min: self.clamp(if self.minimum.is_some() {
+                0.0
+            } else {
+                child.min
+            }),
+            max: self.clamp(if self.maximum.is_some() || self.unbounded {
+                f64::INFINITY
+            } else {
+                child.max
+            }),
+        }
+    }
+}
+
+impl FrameSpec {
+    fn child_proposal<'a>(&self, parent: Proposal<'a>) -> Result<Proposal<'a>, String> {
+        self.horizontal.validate()?;
+        self.vertical.validate()?;
+        Ok(Proposal {
+            width: self.horizontal.proposal(parent.width),
+            height: self.vertical.proposal(parent.height),
+            ..parent
+        })
+    }
+
+    fn wrap(&self, parent: Proposal<'_>, child: Layout) -> Layout {
+        let width = self.horizontal.size(parent.width, child.width);
+        let height = self.vertical.size(parent.height, child.height);
+        let x = self.horizontal_alignment.offset(width - child.width);
+        let y = self.vertical_alignment.offset(height - child.height);
+        Layout {
+            width,
+            height,
+            content: Content::Group(vec![(x, y, child)]),
+        }
+    }
+
+    fn along(&self, axis: Axis) -> &FrameDimension {
+        match axis {
+            Axis::Horizontal => &self.horizontal,
+            Axis::Vertical => &self.vertical,
+        }
+    }
+}
+
+impl Alignment {
+    fn offset(self, remaining: f64) -> f64 {
+        match self {
+            Self::Start => 0.0,
+            Self::Center => remaining / 2.0,
+            Self::End => remaining,
+        }
+    }
+}
+
+impl Element {
+    fn limits(&self, axis: Axis, proposal: Proposal<'_>) -> Limits {
+        match self {
+            Self::Color { .. }
+            | Self::Shape { .. }
+            | Self::Image {
+                resizable: true, ..
+            } => Limits {
+                min: 0.0,
+                max: f64::INFINITY,
+            },
+            Self::Image { path, .. } => {
+                let length = crate::raster::resolve(proposal.images, path).map_or(
+                    0.0,
+                    |(_, (width, height))| match axis {
+                        Axis::Horizontal => width,
+                        Axis::Vertical => height,
+                    },
+                );
+                Limits::fixed(length)
+            }
+            Self::Foreground { child, .. }
+            | Self::Background { child, .. }
+            | Self::Clip { child, .. }
+            | Self::AccessibilityLabel { child, .. }
+            | Self::AccessibilityHidden { child }
+            | Self::Offset { child, .. }
+            | Self::Layer { child, .. } => child.limits(axis, proposal),
+            Self::Text {
+                label,
+                font,
+                layout: Some(layout),
+                spans,
+                ..
+            } => {
+                let shape = |width, line_limit| {
+                    shape_text(
+                        label,
+                        spans,
+                        font.as_ref(),
+                        proposal.fonts,
+                        TextConstraints {
+                            width,
+                            height: None,
+                            line_limit,
+                        },
+                    )
+                };
+                match axis {
+                    Axis::Horizontal => Limits {
+                        min: 0.0,
+                        max: shape(None, layout.line_limit()).advance.max(1.0),
+                    },
+                    Axis::Vertical => Limits {
+                        min: shape(proposal.width, Some(1)).height,
+                        max: shape(proposal.width, layout.line_limit()).height,
+                    },
+                }
+            }
+            Self::Text { label, font, .. } => {
+                text_limits(label, font.as_ref(), axis, proposal.fonts)
+            }
+            Self::Button {
+                label,
+                label_frame,
+                font,
+                ..
+            } => {
+                let intrinsic = text_limits(label, font.as_ref(), axis, proposal.fonts);
+                if let Some(frame) = label_frame {
+                    frame.along(axis).limits(intrinsic)
+                } else {
+                    match axis {
+                        Axis::Horizontal => Limits {
+                            min: 0.0,
+                            max: (intrinsic.max + 24.0).max(44.0),
+                        },
+                        Axis::Vertical => Limits::fixed(intrinsic.max.max(44.0)),
+                    }
+                }
+            }
+            Self::ButtonContent { child, plain, .. } => {
+                let child = child.limits(axis, proposal);
+                if *plain {
+                    child
+                } else {
+                    let padding = if axis == Axis::Horizontal { 24.0 } else { 0.0 };
+                    Limits {
+                        min: (child.min + padding).max(44.0),
+                        max: (child.max + padding).max(44.0),
+                    }
+                }
+            }
+            Self::Grid { .. } => Limits {
+                min: 0.0,
+                max: f64::INFINITY,
+            },
+            Self::Toggle { .. } | Self::TextField { .. } if axis == Axis::Horizontal => Limits {
+                min: 0.0,
+                max: f64::INFINITY,
+            },
+            Self::Toggle { .. } | Self::TextField { .. } | Self::Fill { .. } => Limits::fixed(44.0),
+            Self::Frame { spec, child } => spec.along(axis).limits(child.limits(axis, proposal)),
+            Self::FixedSize {
+                horizontal,
+                vertical,
+                child,
+            } => {
+                let limits = child.limits(axis, proposal.for_fixed_size(*horizontal, *vertical));
+                let fixed = match axis {
+                    Axis::Horizontal => *horizontal,
+                    Axis::Vertical => *vertical,
+                };
+                if fixed && limits.max.is_finite() {
+                    Limits::fixed(limits.max)
+                } else {
+                    limits
+                }
+            }
+            Self::Spacer { min_length } => {
+                if proposal.spacer_axis.is_none_or(|parent| parent == axis) {
+                    Limits {
+                        min: spacer_minimum(*min_length),
+                        max: f64::INFINITY,
+                    }
+                } else {
+                    Limits::fixed(0.0)
+                }
+            }
+            Self::Padding {
+                top,
+                bottom,
+                leading,
+                trailing,
+                child,
+            } => {
+                let [top, bottom, leading, trailing] =
+                    [*top, *bottom, *leading, *trailing].map(f64::from);
+                child.limits(axis, proposal).padded(match axis {
+                    Axis::Horizontal => leading + trailing,
+                    Axis::Vertical => top + bottom,
+                })
+            }
+            Self::Stack {
+                axis: main,
+                spacing,
+                children,
+                ..
+            } => {
+                let child_limits = children.iter().map(|child| {
+                    child.limits(
+                        axis,
+                        Proposal {
+                            spacer_axis: Some(*main),
+                            ..proposal
+                        },
+                    )
+                });
+                if *main == axis {
+                    let spacing = stack_gaps(children, *spacing).sum::<f64>();
+                    child_limits.fold(Limits::fixed(spacing), |sum, child| Limits {
+                        min: sum.min + child.min,
+                        max: sum.max + child.max,
+                    })
+                } else {
+                    child_limits.fold(Limits::fixed(0.0), |cross, child| Limits {
+                        min: cross.min.max(child.min),
+                        max: cross.max.max(child.max),
+                    })
+                }
+            }
+            Self::ZStack { children, .. } => children
+                .iter()
+                .map(|child| {
+                    child.limits(
+                        axis,
+                        Proposal {
+                            spacer_axis: None,
+                            ..proposal
+                        },
+                    )
+                })
+                .fold(Limits::fixed(0.0), |stack, child| Limits {
+                    min: stack.min.max(child.min),
+                    max: stack.max.max(child.max),
+                }),
+            Self::HitTestingDisabled { child } | Self::Drag { child, .. } => {
+                child.limits(axis, proposal)
+            }
+            Self::UiView { .. } | Self::WebView { .. } => Limits {
+                min: 0.0,
+                max: f64::INFINITY,
+            },
+            Self::Positioned { width, height, .. } => Limits::fixed(match axis {
+                Axis::Horizontal => *width,
+                Axis::Vertical => *height,
+            }),
+            Self::Scroll { .. } => Limits {
+                min: 0.0,
+                max: f64::INFINITY,
+            },
+        }
+    }
+}
+
+fn spacer_minimum(min_length: Option<i32>) -> f64 {
+    f64::from(min_length.unwrap_or(8).max(0))
+}
+
+fn text_limits(
+    label: &str,
+    style: Option<&LabelStyle>,
+    axis: Axis,
+    fonts: &FontResources,
+) -> Limits {
+    let shaped = shape_with_style(label, style, Some(fonts));
+    match axis {
+        Axis::Horizontal => Limits {
+            min: 0.0,
+            max: shaped.advance.max(1.0),
+        },
+        Axis::Vertical => Limits::fixed(shaped.height),
+    }
+}
+
+fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item = f64> + '_ {
+    children.windows(2).map(move |pair| {
+        if let Some(spacing) = spacing {
+            spacing
+        } else if pair.iter().any(|mut child| {
+            while let Element::Offset { child: content, .. }
+            | Element::AccessibilityLabel { child: content, .. }
+            | Element::AccessibilityHidden { child: content }
+            | Element::HitTestingDisabled { child: content }
+            | Element::Drag { child: content, .. } = child
+            {
+                child = content;
+            }
+            matches!(child, Element::Spacer { .. })
+        }) {
+            0.0
+        } else {
+            8.0
+        }
+    })
+}
+
+fn measure_stack(
+    children: Vec<Element>,
+    axis: Axis,
+    alignment: Alignment,
+    spacing: Option<f64>,
+    proposal: Proposal<'_>,
+) -> Result<Layout, String> {
+    let gaps: Vec<_> = stack_gaps(&children, spacing).collect();
+    let mut children: Vec<_> = children
+        .into_iter()
+        .enumerate()
+        .map(|(index, child)| {
+            let limits = child.limits(
+                axis,
+                Proposal {
+                    spacer_axis: Some(axis),
+                    ..proposal
+                },
+            );
+            (index, child, limits)
+        })
+        .collect();
+    // Propose to the least flexible children first. Keep their original
+    // order for placement and reserve the remaining children's minimums.
+    children.sort_by(|a, b| a.2.flexibility().total_cmp(&b.2.flexibility()));
+    let mut length = proposal
+        .along(axis)
+        .map(|length| (length - gaps.iter().sum::<f64>()).max(0.0));
+    let mut remaining_minimum: f64 = children.iter().map(|child| child.2.min).sum();
+    let mut remaining_count = children.len();
+    let mut layouts = Vec::with_capacity(remaining_count);
+    for (index, child, limits) in children {
+        remaining_minimum -= limits.min;
+        let offer = length.map(|length| {
+            let share = length / remaining_count as f64;
+            let after_minimums = (length - remaining_minimum).max(limits.min);
+            share.min(after_minimums).max(limits.min)
+        });
+        let layout = child.measure(Proposal {
+            spacer_axis: Some(axis),
+            ..proposal.with_length(axis, offer)
+        })?;
+        if let Some(length) = &mut length {
+            *length = (*length - layout.length(axis)).max(0.0);
+        }
+        remaining_count -= 1;
+        layouts.push((index, layout));
+    }
+    layouts.sort_by_key(|(index, _)| *index);
+    Ok(stack(
+        layouts.into_iter().map(|(_, child)| child).collect(),
+        axis,
+        alignment,
+        &gaps,
+    ))
+}
+
+fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gaps: &[f64]) -> Layout {
+    let cross_axis = match axis {
+        Axis::Vertical => Axis::Horizontal,
+        Axis::Horizontal => Axis::Vertical,
+    };
+    let cross = children
+        .iter()
+        .map(|child| child.length(cross_axis))
+        .fold(0.0, f64::max);
     let mut offset = 0.0;
     let mut placed = Vec::with_capacity(children.len());
-    for child in children {
-        let remaining = cross - cross_size(&child);
-        let cross_offset = match alignment {
-            Alignment::Start => 0.0,
-            Alignment::Center => remaining / 2.0,
-            Alignment::End => remaining,
+    for (index, child) in children.into_iter().enumerate() {
+        let cross_offset = alignment.offset(cross - child.length(cross_axis));
+        let (x, y) = match axis {
+            Axis::Vertical => (cross_offset, offset),
+            Axis::Horizontal => (offset, cross_offset),
         };
-        let (x, y, size) = if vertical {
-            (cross_offset, offset, child.height)
-        } else {
-            (offset, cross_offset, child.width)
-        };
+        offset += child.length(axis) + gaps.get(index).copied().unwrap_or(0.0);
         placed.push((x, y, child));
-        offset += size + gap;
     }
-    let along = (offset - gap).max(0.0);
-    let (width, height) = if vertical {
-        (cross, along)
-    } else {
-        (along, cross)
+    let (width, height) = match axis {
+        Axis::Vertical => (cross, offset),
+        Axis::Horizontal => (offset, cross),
     };
     Layout {
         width,
@@ -279,23 +1314,137 @@ fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gap: f64) -> L
 }
 
 impl Layout {
-    fn place(self, left: f64, top: f64, nodes: &mut Vec<Node>) {
-        match self.content {
-            Content::Leaf(mut node) if self.width > 0.0 && self.height > 0.0 => {
-                node.bounds = Bounds {
-                    left,
-                    top,
-                    right: left + self.width,
-                    bottom: top + self.height,
-                };
-                nodes.push(node);
-            }
-            Content::Leaf(_) => {}
-            Content::Group(children) => {
-                for (x, y, child) in children {
-                    child.place(left + x, top + y, nodes);
-                }
-            }
+    fn length(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.width,
+            Axis::Vertical => self.height,
         }
     }
+
+    fn place(self, left: f64, top: f64, scene: &mut Scene, scrolls: bool) -> Result<(), String> {
+        let bounds = Bounds {
+            left,
+            top,
+            right: left + self.width,
+            bottom: top + self.height,
+        };
+        let has_area = self.width > 0.0 && self.height > 0.0;
+        match self.content {
+            Content::Leaf(mut node) if has_area => {
+                node.bounds = bounds;
+                node.scrolls = scrolls;
+                if let Some(label) = &mut node.label_bounds {
+                    label.left += left;
+                    label.right += left;
+                    label.top += top;
+                    label.bottom += top;
+                }
+                scene.nodes.push(node);
+            }
+            Content::Clip { id, spec, child } if has_area => {
+                begin_clip(scene, id, bounds, spec, scrolls);
+                child.place(left, top, scene, scrolls)?;
+                scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
+            }
+            Content::UiView { proposal, child } => {
+                scene.ui_view_proposals.push(proposal);
+                if has_area {
+                    child.place(left, top, scene, scrolls)?;
+                }
+            }
+            Content::AccessibilityLabel(label, child) => {
+                let start = scene.nodes.len();
+                child.place(left, top, scene, scrolls)?;
+                let mut elements = scene.nodes[start..].iter_mut().filter(|node| {
+                    node.role != Role::Decoration
+                        && !node.accessibility_hidden
+                        && !node.merged_button_label
+                });
+                if let (Some(node), None) = (elements.next(), elements.next()) {
+                    node.accessibility_label = Some(label);
+                }
+            }
+            Content::AccessibilityHidden(child) => {
+                let start = scene.nodes.len();
+                child.place(left, top, scene, scrolls)?;
+                for node in &mut scene.nodes[start..] {
+                    node.accessibility_hidden = true;
+                }
+            }
+            Content::HitTestingDisabled(child) => {
+                let start = scene.nodes.len();
+                child.place(left, top, scene, scrolls)?;
+                for node in &mut scene.nodes[start..] {
+                    node.hit_testing_disabled = true;
+                }
+            }
+            Content::Scroll(child) if has_area => {
+                if scene.scroll_bounds.is_some() {
+                    return Err(
+                        "The browser preview supports one vertical ScrollView per screen.".into(),
+                    );
+                }
+                scene.scroll_bounds = Some(bounds);
+                scene.scroll_limit = (child.height - self.height).max(0.0);
+                begin_clip(scene, None, bounds, ShapeSpec::default(), false);
+                let x = (self.width - child.width) / 2.0;
+                child.place(left + x, top, scene, true)?;
+                scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
+            }
+            Content::Button {
+                mut node,
+                child,
+                inset,
+            } if has_area => {
+                node.bounds = bounds;
+                node.scrolls = scrolls;
+                let button_index = scene.nodes.len();
+                scene.nodes.push(node);
+                child.place(left + inset.0, top + inset.1, scene, scrolls)?;
+                let (button, label) = scene.nodes[button_index..].split_at_mut(1);
+                let mut text = Vec::new();
+                for node in label {
+                    match node.role {
+                        Role::Text => {
+                            if !node.accessibility_hidden {
+                                text.extend(
+                                    node.accessibility_label
+                                        .as_deref()
+                                        .or(node.label.as_deref())
+                                        .filter(|label| !label.is_empty()),
+                                );
+                            }
+                            node.merged_button_label = true;
+                        }
+                        Role::Decoration => {}
+                        _ => {
+                            return Err(
+                                "A SwiftUI Button label cannot contain another control.".into()
+                            );
+                        }
+                    }
+                }
+                button[0].label = Some(text.join(" "));
+            }
+            Content::Group(children) => {
+                for (x, y, child) in children {
+                    child.place(left + x, top + y, scene, scrolls)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn begin_clip(scene: &mut Scene, id: Option<u32>, bounds: Bounds, shape: ShapeSpec, scrolls: bool) {
+    scene.clip_events.push((
+        scene.nodes.len(),
+        ClipEvent::Begin {
+            id,
+            bounds,
+            shape,
+            scrolls,
+        },
+    ));
 }

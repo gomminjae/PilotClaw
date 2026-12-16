@@ -1,0 +1,127 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		E00000000000000000000003 = {
+			isa = "PBXFileReference";
+			path = "../App/DependencyApp.swift";
+			lastKnownFileType = "sourcecode.swift";
+			sourceTree = "<group>";
+		};
+		E00000000000000000000004 = {
+			isa = "PBXFileReference";
+			path = "PreviewWidgets.framework";
+			explicitFileType = "wrapper.framework";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		E00000000000000000000005 = {
+			isa = "PBXFileReference";
+			path = "WorkspacePreview.app";
+			explicitFileType = "wrapper.application";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		E00000000000000000000007 = {
+			isa = "PBXBuildFile";
+			fileRef = "E00000000000000000000003";
+		};
+		E00000000000000000000006 = {
+			isa = "PBXSourcesBuildPhase";
+			files = ("E00000000000000000000007");
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000009 = {
+			isa = "PBXBuildFile";
+			fileRef = "E00000000000000000000004";
+		};
+		E00000000000000000000008 = {
+			isa = "PBXFrameworksBuildPhase";
+			files = ("E00000000000000000000009");
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E0000000000000000000000B = {
+			isa = "PBXBuildFile";
+			fileRef = "E00000000000000000000004";
+			settings = {
+				ATTRIBUTES = ("CodeSignOnCopy", "RemoveHeadersOnCopy");
+			};
+		};
+		E0000000000000000000000A = {
+			isa = "PBXCopyFilesBuildPhase";
+			files = ("E0000000000000000000000B");
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Embed Frameworks";
+			dstPath = "";
+			dstSubfolderSpec = 10;
+		};
+		E0000000000000000000000C = {
+			isa = "PBXGroup";
+			name = "Products";
+			sourceTree = "<group>";
+			children = ("E00000000000000000000005");
+		};
+		E0000000000000000000000D = {
+			isa = "PBXGroup";
+			sourceTree = "<group>";
+			children = ("E00000000000000000000003", "E00000000000000000000004", "E0000000000000000000000C");
+		};
+		E0000000000000000000000E = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = "YES";
+				IPHONEOS_DEPLOYMENT_TARGET = "16.0";
+				SDKROOT = "iphoneos";
+				SWIFT_VERSION = "5.0";
+			};
+		};
+		E0000000000000000000000F = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("E0000000000000000000000E");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		E00000000000000000000010 = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "org.pilotclaw.WorkspacePreview";
+			};
+		};
+		E00000000000000000000011 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("E00000000000000000000010");
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Debug";
+		};
+		E00000000000000000000002 = {
+			isa = "PBXNativeTarget";
+			name = "WorkspacePreview";
+			productType = "com.apple.product-type.application";
+			productReference = "E00000000000000000000005";
+			buildConfigurationList = "E00000000000000000000011";
+			buildPhases = ("E00000000000000000000006", "E00000000000000000000008", "E0000000000000000000000A");
+			buildRules = ();
+			dependencies = ();
+		};
+		E00000000000000000000001 = {
+			isa = "PBXProject";
+			mainGroup = "E0000000000000000000000D";
+			productRefGroup = "E0000000000000000000000C";
+			projectDirPath = "";
+			projectRoot = "";
+			targets = ("E00000000000000000000002");
+			buildConfigurationList = "E0000000000000000000000F";
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "en";
+			knownRegions = ("en", "Base");
+		};
+	};
+	rootObject = "E00000000000000000000001";
+}

@@ -26,7 +26,7 @@ Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM 
 
 ### Xcode projects
 
-On macOS, pass an `.xcodeproj` and the application target's name with `--target`.
+On macOS, pass an `.xcodeproj` or `.xcworkspace` and the application target's name with `--target`.
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
@@ -37,13 +37,135 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
 
 Open <http://127.0.0.1:8012/?app=ios> to see **Xcode target preview**. Both app targets share the same source folder. Each preview uses the Swift files in its target's Compile Sources phase.
 
-Use an application target with a programmatic first screen and explicit Swift file references in Xcode groups. Convert file system synchronized folders to groups to expose their Compile Sources entries. Targets with resources, target or package product dependencies, explicit link items, or custom build steps stop at source discovery. PilotClaw uses its existing Wasm build settings for the selected sources.
+Use an application target with a programmatic first screen and explicit Swift file references in Xcode groups. Convert file system synchronized folders to groups to expose their Compile Sources entries. Local Swift framework and library targets build under their Xcode module names. PilotClaw follows Target Dependencies, explicit Xcode product references, and linked products from the projects in the selected workspace. Workspace project and source paths must stay inside the directory containing the workspace. Compatibility diagnostics identify unsupported scripts, binary frameworks, unresolved targets, and Swift package products. Copy Bundle Resources supports asset catalogs and OpenType fonts on the application target.
+
+The [dependency preview](examples/xcode-dependencies/DependencyPreview.xcodeproj/project.pbxproj) builds a SwiftUI app through two local Swift frameworks.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  run examples/xcode-dependencies/DependencyPreview.xcodeproj 8026 --target DependencyPreview
+```
+
+The workspace example uses the same dependencies from a separate application project.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  run examples/xcode-dependencies/DependencyPreview.xcworkspace 8027 --target WorkspacePreview
+```
+
+Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. PilotClaw honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
 
 ### SwiftUI
 
-Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, text-labelled `Button`, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and an outermost vertical `ScrollView`. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
+Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, `Button` with text or a view label, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and one vertical `ScrollView` per screen. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
+
+SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`. Put a frame inside a button label to size the visible control. For an interactive preview at a different logical size, append `width` and `height` to the preview URL, for example `/?app=ios&width=560&height=240`.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-layout 8017
+```
+
+For a standalone preview, place PNG and JPEG files under `Resources/` in the app source directory. Use `Image("cover")` for an unambiguous asset name or `Image(resource: "cover.png")` to name a file explicitly. Images use their intrinsic dimensions and preserve transparency. Use `.resizable().frame(width:height:)` when the image should fill a fixed size. Use `.scaledToFit()` to preserve its proportions inside a different-sized frame. The image resources ship with both `run` and `export`.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-images 8014
+```
+
+Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid measures each row from its tallest cell and uses a column's spacing after that column. Put a vertical `ScrollView` around the grid, including inside a stack with a fixed header. Buttons with image-and-text labels use the label's layout for drawing and input. The browser preview currently builds all grid cells upfront. [Apple LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-grid 8032
+```
+
+Use `AnyLayout` with `HStackLayout` and `VStackLayout` to change axes while retaining child state and focus. The preview reports a compact horizontal size class below 600 logical points and a regular size class at 600 points and above. Set the logical viewport with `?app=ios&width=800&height=560` or override the size class for a subtree with `.environment(\.horizontalSizeClass, ...)`. [Apple AnyLayout](https://developer.apple.com/documentation/swiftui/anylayout)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-adaptive-layout 8046
+```
+
+Use `NavigationStack(path:)` with a typed collection or a `NavigationPath`. Register a destination inside the stack with `.navigationDestination(for:)`, then append values in a Swift action or use `NavigationLink(value:)`. Returning to a page keeps its Swift state and its scroll position. Titles, inline and large title modes, the Back button, and the `dismiss` environment action work in the preview. [Apple navigation stack](https://developer.apple.com/documentation/swiftui/understanding-the-navigation-stack)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation 8034
+```
+
+Swift `Task` jobs run on the browser event loop and can update the preview after an action returns. Suspended jobs can resume after a Swift clock delay, and cancellation is handled by the Swift runtime. The CLI’s first-screen check validates the synchronous mount. [Swift WebAssembly concurrency](https://docs.swift.org/latest/documentation/wasmguide/)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-async 8035
+```
+
+SwiftUI `.onAppear` and `.onDisappear` follow mounted views, including pages covered by navigation. A view's `.task` starts on appearance and is cancelled on disappearance. Use `.task(id:)` to cancel and restart it when an `Equatable` request changes. [Apple SwiftUI task](https://developer.apple.com/documentation/swiftui/view/task%28id%3Aname%3Apriority%3Afile%3Aline%3A_%3A%29)
+
+Drag a view with `.gesture(DragGesture())` to receive local positions and translation through `.onChanged` and `.onEnded`. Touch users can still scroll vertically. `.onChange(of:)` observes value changes while a view is mounted, and changing a view's `.id` resets its state. See [the drag preview](examples/ios-drag/DragApp.swift).
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-task-lifecycle 8037
+```
+
+The Wasm preview supports Combine's core publishers through OpenCombine. A SwiftUI `@StateObject` is initialized on first use and retained for the view's identity. `@ObservedObject` and `@EnvironmentObject` can share that model, and its `@Published` properties expose publishers. [Observable model preview](examples/ios-observable/ObservableApp.swift)
+
+SwiftUI apps can use `@UIApplicationDelegateAdaptor` for launch and scene connection callbacks. Observable delegates are available to views through `@EnvironmentObject`. The browser maps page visibility and focus to `@Environment(\.scenePhase)` for rendered views. [Application delegate adaptor](https://developer.apple.com/documentation/swiftui/uiapplicationdelegateadaptor) · [Scene phases](https://developer.apple.com/documentation/swiftui/scenephase)
+
+`fullScreenCover(isPresented:)` and `fullScreenCover(item:)` present a view across the browser viewport. The presented view can use `@Environment(\.dismiss)`; dismissing restores the presenting view's state, scroll position, and focus. A different item ID creates a new presentation. [Full-screen cover preview](examples/ios-fullscreen-cover/CoverApp.swift) · [Apple full-screen covers](https://developer.apple.com/documentation/swiftui/modal-presentations)
+
+SwiftUI `.onReceive` subscribes to Combine publishers with `Failure == Never`. A subscription stays active while a navigation page is covered and ends when its view leaves the hierarchy. When an opaque publisher value has no equality check, the preview reconnects it on a published frame. [Publisher preview](examples/ios-publisher/PublisherApp.swift), [Apple SwiftUI onReceive](https://developer.apple.com/documentation/swiftui/view/onreceive%28_%3Aperform%3A%29)
+
+SwiftUI previews honor foreground and solid color background modifiers, including opacity. Nested foreground colors take precedence and backgrounds follow the modified view bounds. See [the color preview](examples/ios-colors/ColorsApp.swift).
+
+`Rectangle`, `RoundedRectangle`, and `Circle` support solid fills, strokes, inset borders, and clipping. Use `background` and `overlay` to layer shapes around a view. Use `clipShape`, `clipped`, or `cornerRadius` at the point where the clip should take effect. See [the shapes preview](examples/ios-shapes/ShapesApp.swift).
+
+Use `.offset(x:y:)` or `.offset(CGSize)` to move drawn content and its controls while keeping its original size and position in the parent layout. [Apple offset documentation](https://developer.apple.com/documentation/swiftui/view/offset%28x%3Ay%3A%29)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-offsets 8039
+```
+
+Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to animate the geometry of existing views. The canvas, view clip bounds, and input regions advance together. An interrupted movement can animate from the current on-screen position to a new target. [Apple withAnimation documentation](https://developer.apple.com/documentation/swiftui/withanimation%28_%3A_%3A%29)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
+```
+
+Read the browser's motion preference through `@Environment(\.accessibilityReduceMotion)`. SwiftUI updates when the preference changes, so views can adjust their own movement. Use `.accessibilityHidden(true)` to omit a view from accessibility and keyboard navigation while keeping its drawing and pointer interactions. [Apple accessibility modifiers](https://developer.apple.com/documentation/swiftui/view-accessibility)
+
+`Color(uiColor:)` converts UIKit color components, including opacity. Dynamic UIKit providers receive the browser's light or dark appearance when SwiftUI constructs the color. Construct adaptive colors in the view body so they resolve again when the appearance changes.
+
+Xcode previews preserve `PrivacyInfo.xcprivacy` from the selected app, Swift frameworks, and resource-only bundle targets. Preview builds keep each manifest under its original product name in the exported resources. The importer loads these bundle targets as resources and classifies DocC catalogs as documentation inputs.
+
+Add CSS, JSON, property lists, text, and XML files to the target's Copy Bundle Resources phase to read them through Foundation in a preview. Application files are available through `Bundle.main.url(forResource:withExtension:)`. Framework and resource-bundle files retain their product directory inside the guest app bundle.
+
+Use `UIColor(named:)` or `Color("PreviewArt/Background")` with a color set in the app's Xcode asset catalog. PilotClaw honors group namespaces and light and dark variants. It converts Display P3 components to sRGB for the canvas. UIKit named colors resolve against the active appearance at draw time. Construct a SwiftUI color in the view body to resolve it again after an appearance change. [Apple named color assets](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/Named_Color.html)
+
+PilotClaw uses the Swift language mode configured for each imported Xcode target or inherited from its project. [Xcode build settings](https://developer.apple.com/documentation/xcode/build-settings-reference)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-accessibility 8043
+```
+
+SwiftUI text and text-labelled controls use font sizes and weights for both layout and drawing. Use `.font` on a view or a container, and `.fontWeight` or `.bold()` for weight. For a named font, add a licensed TTF or OTF file under `Resources/` or to the Xcode app target's Copy Bundle Resources phase. Use the font's PostScript name with `Font.custom` or `Font(UIFont(...))`. For native iOS, register the font in `UIAppFonts`. The preview uses the default Dynamic Type size, an open-source system face, and a Hangul fallback for faces without Korean glyphs. [Apple custom fonts](https://developer.apple.com/documentation/swiftui/applying-custom-fonts-to-text)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-fonts 8028
+```
+
+SwiftUI previews wrap text at Unicode line breaks and honor scoped `.lineLimit` and ideal-size proposals from `.fixedSize`. Concatenated text preserves the font of each segment and uses one accessible label. See [the text layout preview](examples/ios-text-layout/TextLayoutApp.swift).
+
+Pass a bundled `UIImage(named:)` to SwiftUI with `Image(uiImage:)`. The image retains the catalog's point size and works with `resizable`, `scaledToFit`, and clipping.
+
+Use `UIViewRepresentable` to embed a supported UIKit view hierarchy in SwiftUI. The preview keeps its view and coordinator across updates, passes SwiftUI size proposals to `sizeThatFits`, and calls `dismantleUIView` when the view leaves the hierarchy. UIKit controls can update SwiftUI bindings through their `UIAction` handlers. See [the representable preview](examples/ios-representable/RepresentableApp.swift).
+
+A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document JavaScript disabled. PilotClaw renders the document in a sandboxed iframe and supports app-provided document-end scripts, script messages, and link delegate callbacks. The app can use a script message to size the web view inside a SwiftUI scroll view. See [the WebKit preview](examples/ios-webkit/WebKitApp.swift).
+
+SwiftUI `AsyncImage` loads PNG and JPEG images from HTTP and HTTPS URLs through the browser and passes the loading, success, or failure phase to the view. Browser HTTP permissions apply to cross-origin requests. The image can use the same sizing and clipping modifiers as bundled images.
+
+SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage(data:scale:)` or with an ImageIO thumbnail and `UIImage(cgImage:scale:orientation:)`. The bitmap keeps its logical point size and display orientation when drawn with `Image(uiImage:)` or `UIImageView`. See [the ImageIO preview](examples/ios-imageio/ImageIOApp.swift).
+
+Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
 ### UIKit
+
+`UIImage(named:)` loads a bundled image for `UIImageView`. Image views use the image's intrinsic size in Auto Layout and honor `contentMode` and `clipsToBounds`. See [the UIKit image preview](examples/uikit-images/ImagesApp.swift).
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-guests 8002
@@ -62,6 +184,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
 
 For programmatic button handlers, use `addAction(_:for:)` with a `UIAction`. The selector-based `addTarget(_:action:for:)` fixture passes Apple SDK type-checking and fails at Wasm compilation. See the [target–action fixtures and reproduction steps](examples/uikit-target-action/README.md).
+
+UIKit views support the QuartzCore layer properties `cornerRadius`, `cornerCurve`, `borderWidth`, `borderColor`, and `masksToBounds`. Borders draw inside the view and above its subviews. Set `masksToBounds` or `clipsToBounds` to clip UIKit content drawn on the canvas at the rounded corners. [Apple CALayer corner radius](https://developer.apple.com/documentation/quartzcore/calayer/cornerradius) · [Apple CALayer border width](https://developer.apple.com/documentation/quartzcore/calayer/borderwidth)
 
 ### Static UIKit storyboard
 
@@ -99,6 +223,12 @@ Upload the directory to your static host, keeping `index.html`, the JavaScript a
 - Serve the article and preview over HTTPS in production. The reader's browser needs WebGPU enabled and a usable device. The frame displays a message if it cannot initialize WebGPU. Loopback URLs such as `http://127.0.0.1` work for local testing. [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API) · [Secure contexts](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts)
 - Allow the article origin to frame the preview. On the preview response, avoid a blocking `X-Frame-Options` header and allow the article origin in any CSP `frame-ancestors` directive. If the article uses CSP `frame-src`, allow the preview origin there. [CSP frame embedding](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors)
 - Serve both `.wasm` files with `Content-Type: application/wasm`. The iframe loads the assets from the preview host. [Streaming WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/instantiateStreaming_static)
+
+## Preview build storage
+
+Git worktrees of the same repository share the Rust Wasm build cache under `pilotclaw/wasm-target` in the Git common directory. When you switch worktrees, PilotClaw rebuilds its own crates and reuses compiled dependencies. With `CARGO_TARGET_DIR` set, PilotClaw uses its `pilotclaw-wasm` subdirectory instead.
+
+Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `pilotclaw run` keeps only the files served by the preview until the server stops. `pilotclaw export` keeps the requested standalone output.
 
 ## Check app compatibility
 
@@ -140,7 +270,7 @@ Open the [rectangle fixture](http://127.0.0.1:8000) or the [SwiftUI counter](htt
 - **wgpu and Vello GPU.** wgpu creates the browser surface and GPU device. Vello turns the scene's geometry into draw commands. The engine uses wgpu 30 to match Vello GPU 0.5. Vello's own CI builds a WebGPU demo from the Rust Wasm target. [wgpu on the web](https://wgpu.rs/doc/wgpu/documentation/platforms/web/index.html) · [Vello web build](https://github.com/linebender/vello/blob/main/.github/workflows/web-demo.yml)
 - **Swift app integration.** Swift evaluates the app's view tree and publishes it over WASI. Rust returns the accessible control bounds and handles canvas hit testing. The browser dispatches actions and editable values to Swift, which publishes an updated tree with retained state. [Swift Wasm SDK](https://www.swift.org/documentation/articles/wasm-getting-started.html) · [Browser WASI adapter](https://github.com/bjorn3/browser_wasi_shim)
 - **UIKit Auto Layout.** `engine/layout` compiles into a Rust library linked into the Swift Wasm guest. UIKit applies the solved frames before layout callbacks. The browser renderer then uses those frames for drawing and hit testing. [Rust WASIp1 target](https://doc.rust-lang.org/rustc/platform-support/wasm32-wasip1.html)
-- **Text.** Single-line labels and controls share Rustybuzz shaping across canvas rendering, SwiftUI measurement, and UIKit intrinsic sizing. Atkinson Hyperlegible is the primary face and a Noto Sans KR subset covers Hangul. Both iOS examples include the same mixed-script label with a combining mark. [Bundled fonts](engine/assets/README.md)
+- **Text.** Single-line labels and controls share Rustybuzz shaping across canvas rendering, SwiftUI measurement, and UIKit intrinsic sizing. SwiftUI uses Atkinson Hyperlegible Next for its system face, existing UIKit labels use Atkinson Hyperlegible, and a Noto Sans KR subset covers Hangul. Both iOS examples include the same mixed-script label with a combining mark. [Bundled fonts](engine/assets/README.md)
 
 ## Backlog
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Workspace version="1.0">
+   <Group location="group:WorkspaceApp" name="Workspace App">
+      <FileRef location="group:WorkspacePreview.xcodeproj"/>
+   </Group>
+   <Group location="group:" name="Frameworks">
+      <FileRef location="container:DependencyPreview.xcodeproj"/>
+   </Group>
+</Workspace>

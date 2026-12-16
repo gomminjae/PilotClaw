@@ -10,4 +10,20 @@ int32_t pilotclaw_layout_solve(
     uint8_t *error, size_t error_length
 );
 
+typedef struct {
+    uint8_t *data;
+    size_t length;
+    uint32_t width;
+    uint32_t height;
+    uint8_t orientation;
+} PilotClawRasterBuffer;
+
+int32_t pilotclaw_image_probe(const uint8_t *data, size_t length);
+int32_t pilotclaw_image_decode(const uint8_t *data, size_t length,
+    uint32_t maximum, int32_t transform, PilotClawRasterBuffer *output);
+int32_t pilotclaw_image_encode(const uint8_t *data, size_t length,
+    uint32_t width, uint32_t height, uint8_t orientation, uint8_t jpeg_quality,
+    PilotClawRasterBuffer *output);
+void pilotclaw_image_release(uint8_t *data, size_t length);
+
 #endif

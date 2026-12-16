@@ -7,11 +7,11 @@ body {
 main {
   box-sizing: border-box;
   margin: 0 auto;
-  max-width: 368px;
+  max-width: calc(var(--preview-width, 320px) + 48px);
   padding: 24px;
 }
 .embedded main {
-  max-width: 336px;
+  max-width: calc(var(--preview-width, 320px) + 16px);
   padding: 8px;
 }
 h1 { font-size: 1.25rem; }
@@ -31,12 +31,19 @@ output:not([hidden]) {
 .embedded output { margin: 0; }
 button { margin-top: 12px; }
 #app-controls { inset: 0; overflow: clip; pointer-events: none; position: absolute; }
-#app-controls[data-scrollable] {
+#scroll-viewport { overflow: hidden; position: absolute; }
+#scroll-viewport[data-scrollable] {
   overflow: hidden auto;
   pointer-events: auto;
   scrollbar-width: none;
 }
-#control-layer { position: relative; }
+#control-layer { inset: 0; position: absolute; }
+#scroll-viewport > div { position: relative; }
+#device[data-drag-gestures], #device[data-drag-gestures] #scroll-viewport {
+  touch-action: pan-y pinch-zoom;
+}
+.web-view { overflow: hidden; pointer-events: auto; position: absolute; }
+.web-view iframe { border: 0; display: block; transform-origin: top left; }
 #app-controls button, #app-controls input {
   background: transparent;
   border: 0;
@@ -51,7 +58,7 @@ button { margin-top: 12px; }
 #app-controls :focus-visible { outline: 2px solid #eef2ff; outline-offset: -2px; }
 #app-controls input:focus {
   background: #e4ebfb;
-  color: #0a101a;
+  color: var(--input-ink, #0a101a);
   font-size: 1.25rem;
   padding: 0 8px;
   text-align: center;

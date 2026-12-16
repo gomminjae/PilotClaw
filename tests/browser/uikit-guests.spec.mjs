@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openPreview } from "./preview.mjs";
+import { canvasPixels, openPreview } from "./preview.mjs";
 
 test("UIKit guest list adds a confirmed guest and resizes its button", async ({ page }) => {
   const name = page.getByRole("textbox", { name: "Guest name", exact: true });
@@ -9,6 +9,7 @@ test("UIKit guest list adds a confirmed guest and resizes its button", async ({ 
   const full = page.getByRole("button", { name: "Use full width", exact: true });
   const addWidth = () => add.evaluate((button) => button.getBoundingClientRect().width);
 
+  await page.emulateMedia({ colorScheme: "light" });
   await openPreview(page, name);
 
   await test.step("Enable Add guest with a name and confirmation", async () => {
@@ -38,5 +39,12 @@ test("UIKit guest list adds a confirmed guest and resizes its button", async ({ 
     await expect.poll(addWidth, { message: "Compact Add guest button width" }).toBeLessThan(fullWidth);
     await full.click();
     await expect.poll(addWidth, { message: "Restored Add guest button width" }).toBeCloseTo(fullWidth);
+  });
+
+  await test.step("Resolve the existing UIKit background after an appearance change", async () => {
+    const background = async () => (await canvasPixels(page, [[12, 12]]))[0];
+    await expect.poll(background).toEqual([255, 255, 255]);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect.poll(background).toEqual([0, 0, 0]);
   });
 });

@@ -7,6 +7,10 @@ public protocol UIApplicationDelegate: AnyObject {
     init()
     func application(
         _ application: UIApplication,
+        willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    ) -> Bool
+    func application(
+        _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool
     func application(
@@ -21,6 +25,13 @@ extension UIApplicationDelegate {
         Preview.open { viewport in
             try UIApplication.shared.screen(launching: Self.self, viewport: viewport)
         }
+    }
+
+    public func application(
+        _ application: UIApplication,
+        willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    ) -> Bool {
+        true
     }
 
     public func application(
@@ -118,28 +129,43 @@ public final class UIApplication: UIResponder {
             try window.layoutHierarchy()
             controller.viewDidLayoutSubviews()
         }
-        try window.layoutHierarchy()
-
-        var snapshot = WindowSnapshot()
-        try snapshot.collect(window, at: .zero, enabled: true)
-        let tree = Element.positioned(
-            width: viewport.width, height: viewport.height, children: snapshot.elements
-        )
-        return Screen(title: controller.title ?? "UIKit app ready", root: tree, controls: snapshot.controls)
+        let (tree, controls) = try window.previewTree(size: viewport, enabled: true)
+        return Screen(title: controller.title ?? "UIKit app ready", root: tree, controls: controls)
     }
 
     private func launch(_ type: any UIApplicationDelegate.Type, viewport: CGSize) throws {
         let delegate = type.init()
         self.delegate = delegate
-        guard delegate.application(self, didFinishLaunchingWithOptions: nil) else {
+        guard notifyLaunch(delegate) else {
             throw PreviewFailure("The UIKit app declined to finish launching.")
         }
         guard keyWindow == nil else { return }
+        try connectScene(delegate, viewport: viewport, requiresSceneDelegate: true)
+    }
 
+    package func launchSwiftUI(_ delegate: any UIApplicationDelegate) {
+        self.delegate = delegate
+        // A WindowGroup starts without a URL or user activity to accept or reject.
+        _ = notifyLaunch(delegate)
+    }
+
+    package func connectSwiftUI(_ delegate: any UIApplicationDelegate, viewport: CGSize) throws {
+        try connectScene(delegate, viewport: viewport, requiresSceneDelegate: false)
+    }
+
+    private func notifyLaunch(_ delegate: any UIApplicationDelegate) -> Bool {
+        _ = delegate.application(self, willFinishLaunchingWithOptions: nil)
+        return delegate.application(self, didFinishLaunchingWithOptions: nil)
+    }
+
+    private func connectScene(
+        _ delegate: any UIApplicationDelegate, viewport: CGSize, requiresSceneDelegate: Bool
+    ) throws {
         let session = UISceneSession()
         let options = UIScene.ConnectionOptions()
         let configuration = delegate.application(self, configurationForConnecting: session, options: options)
         guard let delegateType = configuration.delegateClass as? any UIWindowSceneDelegate.Type else {
+            if !requiresSceneDelegate && configuration.delegateClass == nil { return }
             throw PreviewFailure("Set UISceneConfiguration.delegateClass to a UIWindowSceneDelegate, or show the window from the app delegate.")
         }
         let scene = UIWindowScene()
@@ -151,38 +177,98 @@ public final class UIApplication: UIResponder {
 }
 
 @MainActor
+package protocol PreviewWebView: AnyObject {
+    func previewDocument() throws -> WebDocument?
+    func handlePreviewEvent(_ event: WebEvent)
+}
+
+extension UIView {
+    package func previewTree(size: CGSize, enabled: Bool) throws -> (Element, [UInt32: Control]) {
+        try layoutHierarchy()
+        var snapshot = WindowSnapshot()
+        var elements: [PositionedElement] = []
+        try snapshot.collect(self, at: .zero, enabled: enabled, into: &elements)
+        return (.positioned(width: size.width, height: size.height, children: elements), snapshot.controls)
+    }
+}
+
+@MainActor
 private struct WindowSnapshot {
-    private static var nextID: UInt32 = 1
-    var elements: [PositionedElement] = []
     var controls: [UInt32: Control] = [:]
 
-    mutating func collect(_ view: UIView, at origin: CGPoint, enabled: Bool, depth: Int = 0) throws {
+    mutating func collect(
+        _ view: UIView, at origin: CGPoint, enabled: Bool, depth: Int = 0,
+        into elements: inout [PositionedElement]
+    ) throws {
         guard depth < 64 else { throw PreviewFailure("UIKit view hierarchy exceeds 64 levels.") }
         guard !view.isHidden else { return }
         let frame = view.frame.offsetBy(dx: origin.x, dy: origin.y)
         let enabled = enabled && view.isUserInteractionEnabled
+        guard view.layer.cornerRadius.isFinite, view.layer.borderWidth.isFinite else {
+            throw PreviewFailure("UIKit layer corner radius and border width must be finite.")
+        }
+        let shape = ShapeSpec(radius: max(0, view.layer.cornerRadius), continuous: view.layer.cornerCurve == .continuous)
+        if view.clipsToBounds {
+            guard !frame.isEmpty else { return }
+            var clipped: [PositionedElement] = []
+            try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
+                                enabled: enabled, depth: depth, into: &clipped)
+            let content = Element.positioned(width: frame.width, height: frame.height, children: clipped)
+            elements.append(PositionedElement(frame: frame, element: .clip(spec: shape, child: content)))
+        } else {
+            try collectContents(view, in: frame, shape: shape, enabled: enabled, depth: depth, into: &elements)
+        }
+    }
+
+    private mutating func collectContents(
+        _ view: UIView, in frame: CGRect, shape: ShapeSpec, enabled: Bool, depth: Int,
+        into elements: inout [PositionedElement]
+    ) throws {
         if !frame.isEmpty {
-            if let color = view.backgroundColor, color.rgba.last != 0 {
-                let id = try Self.id(for: &view.previewBackgroundID)
-                elements.append(PositionedElement(frame: frame, element: .fill(id: id, rgba: color.rgba)))
+            if let color = view.backgroundColor, color.rgbaComponents.w != 0 {
+                let id = Self.id(for: &view.previewBackgroundID)
+                let fill = view.layer.cornerRadius > 0
+                    ? Element.shape(id: id, spec: shape, rgba: color.rgba, stroke: nil)
+                    : Element.fill(id: id, rgba: color.rgba)
+                elements.append(PositionedElement(frame: frame, element: fill))
             }
-            if let element = try content(of: view, enabled: enabled) {
+            if let webView = view as? any PreviewWebView, let document = try webView.previewDocument() {
+                let id = Self.id(for: &view.previewContentID)
+                controls[id] = .web { [weak webView] event in webView?.handlePreviewEvent(event) }
+                elements.append(PositionedElement(frame: frame, element: .webView(id: id, document: document)))
+            } else if let imageView = view as? UIImageView, let image = imageView.image {
+                let id = Self.id(for: &view.previewContentID)
+                let content = Element.image(id: id, path: try PreviewBitmaps.resource(image.previewPath), resizable: true,
+                                            aspectRatio: nil, contentMode: nil)
+                elements.append(PositionedElement(frame: imageView.imageFrame(for: image, inside: frame), element: content))
+            } else if let element = try content(of: view, enabled: enabled) {
                 elements.append(PositionedElement(frame: frame, element: element))
             }
         }
         let childOrigin = CGPoint(x: frame.minX - view.bounds.minX, y: frame.minY - view.bounds.minY)
         for child in view.subviews {
-            try collect(child, at: childOrigin, enabled: enabled, depth: depth + 1)
+            try collect(child, at: childOrigin, enabled: enabled, depth: depth + 1, into: &elements)
+        }
+        let borderWidth = view.layer.borderWidth
+        if !frame.isEmpty, borderWidth > 0, let color = view.layer.borderColor, color.rgbaComponents.w != 0 {
+            let id = Self.id(for: &view.previewBorderID)
+            let stroke = borderWidth < min(frame.width, frame.height) / 2
+                ? StrokeSpec(width: borderWidth, inset: true, cap: "butt", join: "miter", dash: [], phase: 0)
+                : nil
+            let components = color.rgbaComponents
+            let border = Element.shape(id: id, spec: shape,
+                                       rgba: [components.x, components.y, components.z, components.w], stroke: stroke)
+            elements.append(PositionedElement(frame: frame, element: border))
         }
     }
 
     private mutating func content(of view: UIView, enabled: Bool) throws -> Element? {
         if let label = view as? UILabel {
-            let id = try Self.id(for: &view.previewContentID)
+            let id = Self.id(for: &view.previewContentID)
             return .text(id: id, label: label.text ?? "", ink: Array(label.textColor.rgba.prefix(3)))
         }
         guard let control = view as? UIControl else { return nil }
-        let id = try Self.id(for: &view.previewContentID)
+        let id = Self.id(for: &view.previewContentID)
         let enabled = enabled && control.isEnabled
         let accessibilityLabel = control.accessibilityLabel
 
@@ -191,7 +277,8 @@ private struct WindowSnapshot {
             if enabled {
                 controls[id] = .tap { [weak button] in button?.sendActions(for: [.touchUpInside, .primaryActionTriggered]) }
             }
-            return .button(id: id, label: button.currentTitle ?? "", enabled: enabled, accessibilityLabel: accessibilityLabel)
+            return .button(id: id, label: button.currentTitle ?? "", enabled: enabled,
+                           accessibilityLabel: accessibilityLabel, plain: button.backgroundColor == nil ? nil : true)
         case let toggle as UISwitch:
             if enabled {
                 controls[id] = .tap { [weak toggle] in
@@ -216,11 +303,9 @@ private struct WindowSnapshot {
         }
     }
 
-    private static func id(for stored: inout UInt32?) throws -> UInt32 {
+    private static func id(for stored: inout UInt32?) -> UInt32 {
         if let stored { return stored }
-        guard nextID < .max else { throw PreviewFailure("UIKit view identifiers are exhausted.") }
-        let id = nextID
-        nextID += 1
+        let id = Preview.allocateViewID()
         stored = id
         return id
     }

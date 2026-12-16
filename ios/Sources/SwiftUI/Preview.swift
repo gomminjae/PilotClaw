@@ -1,19 +1,37 @@
 #if os(WASI)
+import protocol Combine.ObservableObject
 import PilotClawRuntime
 import SwiftOpenUI
+import class UIKit.UIApplication
 
 extension App {
     @MainActor
     public static func main() {
-        let scene = Self().body
-        guard let window = scene as? any PreviewWindow else {
-            Preview.open { _ in
-                throw PreviewFailure("PilotClaw requires a WindowGroup, found \(type(of: scene)).")
+        let app = Self()
+        let adaptors = Mirror(reflecting: app).children.compactMap { $0.value as? any PreviewAppDelegateAdaptor }
+        var startup: Result<Session, any Error>?
+        Preview.open { viewport in
+            let result = startup ?? Result {
+                guard adaptors.count <= 1 else {
+                    throw PreviewFailure("Use only one UIApplicationDelegateAdaptor in a SwiftUI App.")
+                }
+                let delegate = adaptors.first?.previewAppDelegate
+                if let delegate {
+                    UIApplication.shared.launchSwiftUI(delegate)
+                }
+                let scene = app.body
+                guard let window = scene as? any PreviewWindow else {
+                    throw PreviewFailure("PilotClaw requires a WindowGroup, found \(type(of: scene)).")
+                }
+                if let delegate {
+                    try UIApplication.shared.connectSwiftUI(delegate, viewport: viewport)
+                }
+                return Session(root: window.previewRoot, title: window.previewTitle,
+                               delegate: delegate as? any ObservableObject)
             }
-            return
+            startup = result
+            return try result.get().screen(viewport: viewport)
         }
-        var session = Session(root: window.previewRoot, title: window.previewTitle)
-        Preview.open { _ in try session.screen() }
     }
 }
 
@@ -28,35 +46,150 @@ extension WindowGroup: PreviewWindow {
 }
 
 @MainActor
-private struct Session {
+private final class Session {
     let root: any View
     let title: String
+    let delegate: (any ObservableObject)?
+    let lifecycle = PreviewLifecycle()
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
-    var nextID: UInt32 = 1
+    var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
+    var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var fullScreenCovers: [ActiveFullScreenCover] = []
 
-    mutating func screen() throws -> Screen {
-        var render = Render(previousStorage: storage, previousIDs: controlIDs, nextID: nextID)
-        let tree = try render.render(root, at: .root, enabled: true)
+    init(root: any View, title: String, delegate: (any ObservableObject)?) {
+        self.root = root
+        self.title = title
+        self.delegate = delegate
+    }
+
+    func screen(viewport: CGSize) throws -> Screen {
+        let animation = consumePendingAnimation()?.previewSpec
+        var render = Render(previousStorage: storage, previousIDs: controlIDs,
+                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews)
+        var environment = getCurrentEnvironment().setting(
+            \.colorScheme, to: PreviewPreferences.darkAppearance ? .dark : .light
+        ).setting(\.horizontalSizeClass, to: viewport.width < 600 ? .compact : .regular)
+        if let delegate { environment = environment.settingObject(delegate) }
+        let tree: Element
+        do {
+            tree = try withPreviewEnvironment(environment) {
+                let root = try render.render(root, at: .root, enabled: true)
+                return try render.presentFullScreenCovers(over: root)
+            }
+        } catch {
+            for (identity, view) in render.uiViews where uiViews[identity] == nil { view.dismantle() }
+            throw error
+        }
         storage = render.storage
         controlIDs = render.ids
-        nextID = render.nextID
-        return Screen(title: title, root: tree, controls: render.controls)
+        localNavigationPaths = render.localNavigationPaths
+        for (identity, view) in uiViews where render.uiViews[identity] == nil { view.dismantle() }
+        uiViews = render.uiViews
+        let lifecycle = self.lifecycle
+        let effects = render.lifecycleEffects
+        let remaining = Set(render.fullScreenCovers.map(\.identity))
+        let dismissals = fullScreenCovers.reversed().filter { !remaining.contains($0.identity) }.compactMap(\.onDismiss)
+        fullScreenCovers = render.fullScreenCovers
+        return Screen(title: title, root: tree, controls: render.controls,
+                      navigationPages: render.navigationPages, animation: animation ?? render.asyncImageAnimation,
+                      hasUIViews: !uiViews.isEmpty) { published in
+            lifecycle.update(effects, published: published)
+            if !dismissals.isEmpty {
+                Task { @MainActor in
+                    for dismiss in dismissals { dismiss() }
+                }
+            }
+        }
     }
 }
 
-private protocol PreviewStack {
+private extension Animation {
+    var previewSpec: AnimationSpec? {
+        guard duration.isFinite, duration > 0 else { return nil }
+        let curve: AnimationSpec.Curve
+        switch self.curve {
+        case .linear: curve = .linear
+        case .easeIn: curve = .easeIn
+        case .easeOut: curve = .easeOut
+        case .easeInOut: curve = .easeInOut
+        case .spring: return nil
+        }
+        return AnimationSpec(curve: curve, duration: duration)
+    }
+}
+
+protocol PreviewStack {
     var axis: String { get }
     var crossAlignment: String { get }
-    var spacing: Int { get }
+    var stackSpacing: Double? { get }
     var stackContent: any View { get }
 }
 
 extension VStack: PreviewStack {
+    var stackContent: any View { content }
+    var axis: String { "vertical" }
+    var crossAlignment: String { alignment.previewAlignment }
+    var stackSpacing: Double? { spacing == stackDefaultSpacing ? nil : Double(spacing) }
+}
+
+extension HStack: PreviewStack {
+    var stackContent: any View { content }
+    var axis: String { "horizontal" }
+    var crossAlignment: String { alignment.previewAlignment }
+    var stackSpacing: Double? { spacing == stackDefaultSpacing ? nil : Double(spacing) }
+}
+
+private protocol PreviewZStack {
+    var stackAlignment: Alignment { get }
+    var stackContent: any View { get }
+}
+
+extension ZStack: PreviewZStack {
+    fileprivate var stackAlignment: Alignment { alignment }
     fileprivate var stackContent: any View { content }
-    fileprivate var axis: String { "vertical" }
-    fileprivate var crossAlignment: String {
-        switch alignment {
+}
+
+extension IgnoresSafeAreaView: PreviewEnvironmentModifier {
+    var environmentContent: any View { content }
+
+    // The browser device viewport has no system-reserved insets.
+    func applying(to environment: EnvironmentValues) -> EnvironmentValues { environment }
+}
+
+extension VerticalAlignment {
+    var previewAlignment: String {
+        switch self {
+        case .top: "start"
+        case .center: "center"
+        case .bottom: "end"
+        }
+    }
+}
+
+private protocol PreviewFrame {
+    var previewContent: any View { get }
+    var previewFrame: FrameSpec { get }
+}
+
+extension FrameView: PreviewFrame {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewFrame: FrameSpec {
+        let isFlexible = minWidth != nil || maxWidth != nil || minHeight != nil || maxHeight != nil
+        let (horizontal, vertical) = alignment.previewAxes
+        return FrameSpec(
+            horizontal: .init(fixed: isFlexible ? nil : width, minimum: minWidth,
+                              ideal: isFlexible ? width : nil, maximum: maxWidth),
+            vertical: .init(fixed: isFlexible ? nil : height, minimum: minHeight,
+                            ideal: isFlexible ? height : nil, maximum: maxHeight),
+            horizontalAlignment: horizontal, verticalAlignment: vertical
+        )
+    }
+}
+
+extension HorizontalAlignment {
+    var previewAlignment: String {
+        switch self {
         case .leading: "start"
         case .center: "center"
         case .trailing: "end"
@@ -64,16 +197,150 @@ extension VStack: PreviewStack {
     }
 }
 
-extension HStack: PreviewStack {
-    fileprivate var stackContent: any View { content }
-    fileprivate var axis: String { "horizontal" }
-    fileprivate var crossAlignment: String {
-        switch alignment {
-        case .top: "start"
-        case .center: "center"
-        case .bottom: "end"
+private extension GridItem {
+    var previewColumn: GridColumn {
+        let axes = (alignment ?? .top).previewAxes
+        switch size {
+        case .fixed(let width):
+            return GridColumn(kind: "fixed", minimum: width, maximum: width, spacing: spacing ?? 8,
+                              horizontal: axes.horizontal, vertical: axes.vertical)
+        case .flexible(let minimum, let maximum):
+            return GridColumn(kind: "flexible", minimum: minimum, maximum: maximum, spacing: spacing ?? 8,
+                              horizontal: axes.horizontal, vertical: axes.vertical)
+        case .adaptive(let minimum, let maximum):
+            return GridColumn(kind: "adaptive", minimum: minimum, maximum: maximum, spacing: spacing ?? 8,
+                              horizontal: axes.horizontal, vertical: axes.vertical)
         }
     }
+}
+
+private extension Alignment {
+    var previewAxes: (horizontal: String, vertical: String) {
+        let horizontal: String
+        let vertical: String
+        switch self {
+        case .topLeading: (horizontal, vertical) = ("start", "start")
+        case .top: (horizontal, vertical) = ("center", "start")
+        case .topTrailing: (horizontal, vertical) = ("end", "start")
+        case .leading: (horizontal, vertical) = ("start", "center")
+        case .center: (horizontal, vertical) = ("center", "center")
+        case .trailing: (horizontal, vertical) = ("end", "center")
+        case .bottomLeading: (horizontal, vertical) = ("start", "end")
+        case .bottom: (horizontal, vertical) = ("center", "end")
+        case .bottomTrailing: (horizontal, vertical) = ("end", "end")
+        }
+        return (horizontal, vertical)
+    }
+}
+
+private protocol PreviewShape: View {
+    var previewShape: ShapeSpec { get }
+    var previewFill: Color? { get }
+    var previewStroke: StrokeSpec? { get }
+}
+
+private protocol PreviewPrimitiveShape: Shape, PreviewShape {}
+
+extension PreviewPrimitiveShape {
+    fileprivate var previewFill: Color? { nil }
+    fileprivate var previewStroke: StrokeSpec? { nil }
+}
+
+extension Rectangle: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { ShapeSpec() }
+}
+
+extension RoundedRectangle: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { ShapeSpec(radius: cornerRadius, continuous: style == .continuous) }
+}
+
+extension Circle: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { ShapeSpec(isCircle: true) }
+}
+
+extension FilledShape: PreviewShape where S: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { shape.previewShape }
+    fileprivate var previewFill: Color? { color }
+    fileprivate var previewStroke: StrokeSpec? { nil }
+}
+
+extension StrokedShape: PreviewShape where S: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { shape.previewShape }
+    fileprivate var previewFill: Color? { color }
+    fileprivate var previewStroke: StrokeSpec? {
+        let cap: String
+        switch style.lineCap {
+        case .butt: cap = "butt"
+        case .round: cap = "round"
+        case .square: cap = "square"
+        }
+        let join: String
+        switch style.lineJoin {
+        case .miter: join = "miter"
+        case .round: join = "round"
+        case .bevel: join = "bevel"
+        }
+        return StrokeSpec(width: Double(style.lineWidth), inset: isBorder, cap: cap, join: join,
+                          dash: style.dash.map { Double($0) }, phase: Double(style.dashPhase))
+    }
+}
+
+private protocol PreviewClip {
+    var previewContent: any View { get }
+    var previewShape: ShapeSpec { get }
+}
+
+extension ClipShapeView: PreviewClip where S: PreviewPrimitiveShape {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewShape: ShapeSpec { shape.previewShape }
+}
+
+extension ClippedView: PreviewClip {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewShape: ShapeSpec { ShapeSpec() }
+}
+
+extension CornerRadiusView: PreviewClip {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewShape: ShapeSpec { ShapeSpec(radius: radius, continuous: true) }
+}
+
+private protocol PreviewOffset {
+    var contentToOffset: any View { get }
+    var x: Double { get }
+    var y: Double { get }
+}
+
+extension OffsetView: PreviewOffset {
+    fileprivate var contentToOffset: any View { content }
+}
+
+private protocol PreviewLayer {
+    var previewContent: any View { get }
+    var previewDecoration: any View { get }
+    var previewAlignment: Alignment { get }
+    var previewIsFront: Bool { get }
+}
+
+extension BackgroundView: PreviewLayer {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewDecoration: any View { background }
+    fileprivate var previewAlignment: Alignment { alignment }
+    fileprivate var previewIsFront: Bool { false }
+}
+
+extension OverlayView: PreviewLayer {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewDecoration: any View { overlay }
+    fileprivate var previewAlignment: Alignment { alignment }
+    fileprivate var previewIsFront: Bool { true }
+}
+
+extension BorderView: PreviewLayer {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewDecoration: any View { Rectangle().strokeBorder(color, lineWidth: Double(width)) }
+    fileprivate var previewAlignment: Alignment { .center }
+    fileprivate var previewIsFront: Bool { true }
 }
 
 private protocol PreviewScroll {
@@ -102,8 +369,113 @@ private protocol PreviewDisabled {
     var isDisabled: Bool { get }
 }
 
+private protocol PreviewExplicitIdentity {
+    var identityContent: any View { get }
+    var explicitIdentity: AnyHashable { get }
+}
+
+extension IdView: PreviewExplicitIdentity {
+    fileprivate var identityContent: any View { content }
+    fileprivate var explicitIdentity: AnyHashable { AnyHashable(id) }
+}
+
+private protocol PreviewTruncation {
+    var truncationContent: any View { get }
+    var tailTruncation: Bool { get }
+}
+
+extension TruncationModeView: PreviewTruncation {
+    fileprivate var truncationContent: any View { content }
+    fileprivate var tailTruncation: Bool { if case .tail = mode { true } else { false } }
+}
+
 extension DisabledView: PreviewDisabled {
     fileprivate var disabledContent: any View { content }
+}
+
+private protocol PreviewColorModifier {
+    var previewContent: any View { get }
+    var previewColor: Color { get }
+}
+
+private protocol PreviewForeground: PreviewColorModifier {}
+
+extension ForegroundColorView: PreviewForeground {
+    fileprivate var previewContent: any View { content }
+    fileprivate var previewColor: Color { color }
+}
+
+extension BackgroundView: PreviewColorModifier where Background == Color {
+    fileprivate var previewColor: Color { color }
+}
+
+private struct FontContext {
+    var font: Font = .body
+    var weight: Font.Weight?
+
+    var spec: FontSpec { font.renderSpec(weight: weight) }
+}
+
+private protocol PreviewFontModifier {
+    var fontContent: any View { get }
+    func fontContext(_ inherited: FontContext) -> FontContext
+}
+
+extension FontModifiedView: PreviewFontModifier {
+    fileprivate var fontContent: any View { content }
+    fileprivate func fontContext(_ inherited: FontContext) -> FontContext {
+        FontContext(font: Font(font), weight: inherited.weight)
+    }
+}
+
+extension PreviewFontView: PreviewFontModifier {
+    fileprivate var fontContent: any View { content }
+    fileprivate func fontContext(_ inherited: FontContext) -> FontContext {
+        FontContext(font: font ?? .body, weight: inherited.weight)
+    }
+}
+
+extension FontWeightView: PreviewFontModifier {
+    fileprivate var fontContent: any View { content }
+    fileprivate func fontContext(_ inherited: FontContext) -> FontContext {
+        FontContext(font: inherited.font, weight: weight)
+    }
+}
+
+extension BoldView: PreviewFontModifier {
+    fileprivate var fontContent: any View { content }
+    fileprivate func fontContext(_ inherited: FontContext) -> FontContext {
+        FontContext(font: inherited.font, weight: .bold)
+    }
+}
+
+private protocol PreviewButtonStyle {
+    var styledContent: any View { get }
+    var previewStyle: ButtonStyleType { get }
+}
+
+extension ButtonStyleModifier: PreviewButtonStyle {
+    fileprivate var styledContent: any View { content }
+    fileprivate var previewStyle: ButtonStyleType { style }
+}
+
+private protocol PreviewButton {
+    var previewLabel: any View { get }
+    func performPreviewAction()
+}
+
+extension Button: PreviewButton {
+    fileprivate var previewLabel: any View { label }
+    fileprivate func performPreviewAction() { action() }
+}
+
+private extension Color {
+    var previewRGBA: [UInt8] {
+        [red, green, blue, alpha].map { component in
+            guard component.isFinite else { return 0 }
+            return UInt8((min(max(component, 0), 1) * 255).rounded())
+        }
+    }
 }
 
 private struct UnsupportedView: Error, CustomStringConvertible {
@@ -111,16 +483,40 @@ private struct UnsupportedView: Error, CustomStringConvertible {
     var description: String { "Unsupported SwiftUI view: \(name)." }
 }
 
+private struct ActiveFullScreenCover {
+    let identity: ViewIdentity
+    let onDismiss: (@MainActor () -> Void)?
+}
+
+private struct PendingFullScreenCover {
+    let cover: ActiveFullScreenCover
+    let presentation: FullScreenPresentation
+    let environment: EnvironmentValues
+    let typography: FontContext
+}
+
 @MainActor
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
     let previousIDs: [ViewIdentity: UInt32]
-    var nextID: UInt32
+    let previousNavigationPaths: [ViewIdentity: Binding<NavigationPath>]
+    let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
+    var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
     var controls: [UInt32: Control] = [:]
+    var plainButtons = false
+    var gesturesEnabled = true
+    var asyncImageAnimation: AnimationSpec?
+    var navigation: NavigationContext?
+    var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
+    var navigationPages: [UInt32]?
+    var lifecycleEffects: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
+    var fullScreenCovers: [ActiveFullScreenCover] = []
+    private var pendingCover: PendingFullScreenCover? = nil
+    private var hasCoverModifier = false
 
-    mutating func render<V: View>(_ view: V, at path: ViewPath, enabled: Bool) throws -> Element {
+    mutating func render<V: View>(_ view: V, at path: ViewPath, enabled: Bool, typography: FontContext = FontContext()) throws -> Element {
         guard path.components.count < 64 else {
             throw UnsupportedView(name: "view tree exceeds 64 levels")
         }
@@ -128,55 +524,484 @@ private struct Render {
         let childPath = path.appending(.child(0))
 
         switch view {
-        case let text as Text:
-            return .text(id: id(for: identity), label: text.content)
-        case let button as Button<Text>:
+        case let representable as any UIViewRepresentable:
+            restoreState(of: view, identity: identity)
+            return try renderUIView(representable, identity: identity, enabled: enabled)
+        case let ratio as AspectRatioView<Image>:
+            return try renderImage(ratio.content, id: id(for: identity), aspectRatio: ratio.ratio,
+                                   contentMode: ratio.contentMode == .fit ? "fit" : "fill")
+        case let shape as any PreviewShape:
+            return .shape(id: id(for: identity), spec: shape.previewShape,
+                          rgba: shape.previewFill?.previewRGBA, stroke: shape.previewStroke)
+        case let clip as any PreviewClip:
             let id = id(for: identity)
-            if enabled { controls[id] = .tap { button.action() } }
-            return .button(id: id, label: button.label.content, enabled: enabled)
+            let child = try render(clip.previewContent, at: childPath, enabled: enabled, typography: typography)
+            return .clip(id: id, spec: clip.previewShape, child: child)
+        case let offset as any PreviewOffset:
+            let child = try render(offset.contentToOffset, at: childPath, enabled: enabled, typography: typography)
+            return .offset(x: offset.x, y: offset.y, child: child)
+        case let color as Color:
+            return .color(id: id(for: identity), rgba: color.previewRGBA)
+        case let image as any PreviewAsyncImage:
+            let (content, animation) = image.previewContent()
+            asyncImageAnimation = asyncImageAnimation ?? animation?.previewSpec
+            return try render(content, at: childPath, enabled: enabled, typography: typography)
+        case let image as Image:
+            return try renderImage(image, id: id(for: identity))
+        case let text as Text:
+            return .text(id: id(for: identity), label: text.content, font: typography.spec,
+                         layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit))
+        case let text as ConcatenatedText:
+            let spans = text.fragments.map { fragment in
+                TextSpan(text: fragment.text, font: fragment.font?.renderSpec(weight: typography.weight))
+            }
+            return .text(id: id(for: identity), label: text.fragments.map(\.text).joined(), font: typography.spec,
+                         layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit), spans: spans)
+        case let fixed as any PreviewFixedSize:
+            let child = try render(fixed.fixedContent, at: childPath, enabled: enabled, typography: typography)
+            return .fixedSize(horizontal: fixed.horizontal, vertical: fixed.vertical, child: child)
+        case let style as any PreviewFontModifier:
+            return try render(style.fontContent, at: childPath, enabled: enabled,
+                              typography: style.fontContext(typography))
+        case let anyView as AnyView:
+            return try render(anyView.wrapped, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewExplicitIdentity:
+            return try render(modifier.identityContent, at: childPath.appending(.element(modifier.explicitIdentity)),
+                              enabled: enabled, typography: typography)
+        case let modifier as any PreviewTruncation:
+            guard modifier.tailTruncation else { throw UnsupportedView(name: "head and middle text truncation") }
+            return try render(modifier.truncationContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewHitTesting:
+            let child = try render(modifier.hitTestingContent, at: childPath, enabled: enabled, typography: typography)
+            return modifier.hitTestingAllowed ? child : .hitTestingDisabled(child: child)
+        case let modifier as any PreviewFullScreenCover:
+            hasCoverModifier = true
+            if pendingCover == nil, let presentation = modifier.presentation() {
+                let path = path.appending(.child(1)).appending(.element(presentation.key))
+                let environment = getCurrentEnvironment()
+                let onDismiss = modifier.onDismiss.map { dismiss in
+                    { @MainActor in withPreviewEnvironment(environment, dismiss) }
+                }
+                let cover = ActiveFullScreenCover(identity: ViewIdentity(path: path, type: V.self),
+                                                   onDismiss: onDismiss)
+                pendingCover = PendingFullScreenCover(cover: cover, presentation: presentation,
+                                                       environment: environment, typography: typography)
+            }
+            return try render(modifier.presentingContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewGestureModifier:
+            return try renderGesture(modifier, identity: identity, childPath: childPath,
+                                     enabled: enabled, typography: typography)
+        case let modifier as any PreviewChangeModifier:
+            let environment = getCurrentEnvironment()
+            let change = modifier.change
+            lifecycleEffects.append((path, V.self, .change(change, environment)))
+            return try render(modifier.changeContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewReceiveModifier:
+            lifecycleEffects.append((path, V.self, .receive(modifier.request(in: getCurrentEnvironment()))))
+            return try render(modifier.subscribedContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewEnvironmentModifier:
+            let environment = modifier.applying(to: getCurrentEnvironment())
+            return try withPreviewEnvironment(environment) {
+                try render(modifier.environmentContent, at: childPath, enabled: enabled, typography: typography)
+            }
+        case let modifier as any PreviewAccessibilityLabel:
+            let child = try render(modifier.labeledContent, at: childPath, enabled: enabled, typography: typography)
+            return .accessibilityLabel(label: modifier.accessibilityName, child: child)
+        case let modifier as any PreviewAccessibilityHidden:
+            let child = try render(modifier.accessibilityContent, at: childPath, enabled: enabled, typography: typography)
+            return modifier.accessibilityIsHidden ? .accessibilityHidden(child: child) : child
+        case let modifier as any PreviewAppearanceModifier:
+            let environment = getCurrentEnvironment()
+            let effect: PreviewLifecycleEffect
+            switch modifier.appearanceEffect {
+            case .appear(let action):
+                effect = .appear { withPreviewEnvironment(environment, action) }
+            case .disappear(let action):
+                effect = .disappear { withPreviewEnvironment(environment, action) }
+            case .task(let request):
+                effect = .task(request)
+            case .change(let change, _):
+                effect = .change(change, environment)
+            case .receive(let request):
+                effect = .receive(request)
+            }
+            lifecycleEffects.append((path, V.self, effect))
+            return try render(modifier.appearanceContent, at: childPath, enabled: enabled, typography: typography)
+        case let stack as any PreviewNavigationStack:
+            return try renderNavigation(stack, identity: identity, enabled: enabled, typography: typography)
+        case let destination as any PreviewNavigationDestination:
+            if let navigation, navigation.destinations[destination.navigationType] == nil {
+                let environment = getCurrentEnvironment()
+                navigation.destinations[destination.navigationType] = { value in
+                    withPreviewEnvironment(environment) { destination.destinationView(for: value) }
+                }
+            }
+            return try render(destination.navigationContent, at: childPath, enabled: enabled, typography: typography)
+        case let titled as any PreviewNavigationTitle:
+            navigation?.bar.title = titled.navigationTitle
+            return try render(titled.titledContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewNavigationBar:
+            if let navigation { modifier.update(&navigation.bar) }
+            return try render(modifier.barContent, at: childPath, enabled: enabled, typography: typography)
+        case let link as any PreviewNavigationLink:
+            guard let route = link.navigationValue, let navigation else {
+                throw UnsupportedView(name: "NavigationLink requires a value and a NavigationStack")
+            }
+            let binding = navigation.path
+            let control = id(for: identity)
+            if enabled {
+                registerTap(control) { binding.wrappedValue.elements.append(route) }
+            }
+            return try renderButton(link.navigationLabel, id: control, at: childPath, enabled: enabled,
+                                    typography: typography, plain: true)
+        case let modifier as any PreviewButtonStyle:
+            guard modifier.previewStyle == .plain || modifier.previewStyle == .automatic else {
+                throw UnsupportedView(name: "Button style \(modifier.previewStyle)")
+            }
+            let inherited = plainButtons
+            plainButtons = modifier.previewStyle == .plain
+            defer { plainButtons = inherited }
+            return try render(modifier.styledContent, at: childPath, enabled: enabled, typography: typography)
+        case let button as any PreviewButton:
+            let id = id(for: identity)
+            if enabled { registerTap(id) { button.performPreviewAction() } }
+            return try renderButton(button.previewLabel, id: id, at: childPath, enabled: enabled,
+                                    typography: typography, plain: plainButtons)
+        case let style as any PreviewColorModifier:
+            let child = try render(style.previewContent, at: childPath, enabled: enabled, typography: typography)
+            let rgba = style.previewColor.previewRGBA
+            if style is any PreviewForeground {
+                return .foreground(rgba: rgba, child: child)
+            }
+            return .background(id: id(for: identity), rgba: rgba, child: child)
+        case let layer as any PreviewLayer:
+            let (horizontal, vertical) = layer.previewAlignment.previewAxes
+            let child = try render(layer.previewContent, at: childPath, enabled: enabled, typography: typography)
+            let decoration = try render(layer.previewDecoration, at: path.appending(.child(1)), enabled: enabled, typography: typography)
+            return .layer(front: layer.previewIsFront, horizontal: horizontal, vertical: vertical,
+                          child: child, decoration: decoration)
+        case let frame as any PreviewFrame:
+            return try .frame(spec: frame.previewFrame, child: render(frame.previewContent, at: childPath, enabled: enabled, typography: typography))
+        case let spacer as Spacer:
+            return .spacer(minLength: spacer.minLength)
         case let toggle as Toggle:
             let id = id(for: identity)
-            if enabled { controls[id] = .tap { toggle.isOn.wrappedValue.toggle() } }
-            return .toggle(id: id, label: toggle.label, checked: toggle.isOn.wrappedValue, enabled: enabled)
+            if enabled { registerTap(id) { toggle.isOn.wrappedValue.toggle() } }
+            return .toggle(id: id, label: toggle.label, checked: toggle.isOn.wrappedValue, enabled: enabled, font: typography.spec)
         case let field as TextField:
             let id = id(for: identity)
-            if enabled { controls[id] = .edit { field.text.wrappedValue = $0 } }
-            return .textField(id: id, label: field.title, value: field.text.wrappedValue, enabled: enabled)
+            if enabled {
+                let environment = getCurrentEnvironment()
+                controls[id] = .edit { value in
+                    withPreviewEnvironment(environment) { field.text.wrappedValue = value }
+                }
+            }
+            return .textField(id: id, label: field.title, value: field.text.wrappedValue, enabled: enabled, font: typography.spec)
         case let wrapper as any PreviewDisabled:
-            return try render(wrapper.disabledContent, at: childPath, enabled: enabled && !wrapper.isDisabled)
+            return try render(wrapper.disabledContent, at: childPath, enabled: enabled && !wrapper.isDisabled, typography: typography)
         case let padding as any PreviewPadding:
             return try .padding(
                 top: padding.top, bottom: padding.bottom, leading: padding.leading,
-                trailing: padding.trailing, child: render(padding.paddedContent, at: childPath, enabled: enabled)
+                trailing: padding.trailing, child: render(padding.paddedContent, at: childPath, enabled: enabled, typography: typography)
             )
         case let stack as any PreviewStack:
             let content = stack.stackContent
             let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
-            let children = try renderChildren(identified, at: path, enabled: enabled)
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
             return .stack(axis: stack.axis, alignment: stack.crossAlignment,
-                          spacing: resolveStackSpacing(stack.spacing), children: children)
+                          spacing: stack.stackSpacing, children: children)
+        case let stack as any PreviewZStack:
+            let content = stack.stackContent
+            let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
+            let (horizontal, vertical) = stack.stackAlignment.previewAxes
+            return .zStack(horizontal: horizontal, vertical: vertical, children: children)
+        case let grid as any PreviewGrid:
+            guard grid.gridPins.isEmpty else {
+                throw UnsupportedView(name: "LazyVGrid with pinned sections")
+            }
+            let children = try renderChildren(grid.gridRows, at: path, enabled: enabled, typography: typography)
+            return .grid(columns: grid.gridColumns.map(\.previewColumn), alignment: grid.gridAlignment.previewAlignment,
+                         spacing: grid.gridSpacing, children: children)
         case let scroll as any PreviewScroll:
             guard scroll.axes == .vertical else {
                 throw UnsupportedView(name: "ScrollView with horizontal scrolling")
             }
-            return try .scroll(child: render(scroll.scrollContent, at: childPath, enabled: enabled))
+            return try .scroll(child: render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography))
         case is any TransparentMultiChildView, is EmptyView:
-            let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled)
+            let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled, typography: typography)
             return .stack(axis: "vertical", alignment: "center", spacing: 8, children: children)
         default:
             guard V.Body.self != Never.self else {
                 throw UnsupportedView(name: String(describing: V.self))
             }
             restoreState(of: view, identity: identity)
-            return try render(view.body, at: childPath, enabled: enabled)
+            return try render(view.body, at: childPath, enabled: enabled, typography: typography)
         }
     }
 
+    mutating func presentFullScreenCovers(over root: Element) throws -> Element {
+        guard hasCoverModifier else { return root }
+        var displayed = root
+        var pages = navigationPages ?? [id(for: ViewIdentity(path: .root, type: ActiveFullScreenCover.self))]
+        while let request = pendingCover {
+            pendingCover = nil
+            navigation = nil
+            navigationPages = nil
+            controls.removeAll()
+            lifecycleEffects.removeAll { _, _, effect in
+                switch effect {
+                case .receive, .change: return false
+                default: return true
+                }
+            }
+            fullScreenCovers.append(request.cover)
+            var environment = request.environment.setting(
+                \.dismiss, to: DismissAction(handler: request.presentation.dismiss)
+            )
+            environment.isPresented = true
+            let path = request.cover.identity.path
+            let child = try withPreviewEnvironment(environment) {
+                try render(request.presentation.content(), at: path.appending(.child(0)),
+                           enabled: true, typography: request.typography)
+            }
+            let background = id(for: ViewIdentity(path: path.appending(.child(1)), type: Color.self))
+            displayed = .background(id: background, rgba: Color(uiColor: .systemBackground).previewRGBA,
+                                    child: navigationFrame(child: child))
+            pages.append(id(for: request.cover.identity))
+            pages.append(contentsOf: navigationPages ?? [])
+        }
+        navigationPages = pages
+        return displayed
+    }
+
+    private mutating func renderUIView<R: UIViewRepresentable>(
+        _ representable: R, identity: ViewIdentity, enabled: Bool
+    ) throws -> Element {
+        let host = previousUIViews[identity] as? PreviewUIView<R> ?? PreviewUIView(representable)
+        uiViews[identity] = host
+        let (tree, actions) = try host.render(representable, id: id(for: identity), enabled: enabled)
+        let environment = getCurrentEnvironment()
+        for (id, action) in actions {
+            switch action {
+            case .tap(let tap): controls[id] = .tap { withPreviewEnvironment(environment, tap) }
+            case .edit(let edit): controls[id] = .edit { value in
+                withPreviewEnvironment(environment) { edit(value) }
+            }
+            case .web(let event): controls[id] = .web { message in
+                withPreviewEnvironment(environment) { event(message) }
+            }
+            case .drag(let update): controls[id] = .drag(update)
+            }
+        }
+        return tree
+    }
+
+    private mutating func renderGesture(_ modifier: any PreviewGestureModifier, identity: ViewIdentity,
+                                        childPath: ViewPath, enabled: Bool, typography: FontContext) throws -> Element {
+        let inherited = gesturesEnabled
+        gesturesEnabled = inherited && modifier.mask.contains(.subviews)
+        defer { gesturesEnabled = inherited }
+        let child = try render(modifier.gestureContent, at: childPath, enabled: enabled, typography: typography)
+        guard inherited, enabled, modifier.mask.contains(.gesture) else { return child }
+        guard let drag = modifier.dragGesture else { throw UnsupportedView(name: "gesture type") }
+        guard drag.minimumDistance.isFinite, drag.minimumDistance >= 0 else {
+            throw PreviewFailure("Drag gesture minimum distance must be finite and nonnegative.")
+        }
+        let id = id(for: identity)
+        let environment = getCurrentEnvironment()
+        controls[id] = .drag { start, location, ended in
+            withPreviewEnvironment(environment) {
+                (ended ? drag.ended : drag.changed)?(DragGesture.Value(startLocation: start, location: location))
+            }
+        }
+        return .drag(id: id, minimumDistance: drag.minimumDistance, child: child)
+    }
+
+    private mutating func registerTap(_ id: UInt32, action: @escaping @MainActor () -> Void) {
+        let environment = getCurrentEnvironment()
+        controls[id] = .tap { withPreviewEnvironment(environment, action) }
+    }
+
+    private mutating func renderButton(
+        _ label: any View,
+        id: UInt32,
+        at path: ViewPath,
+        enabled: Bool,
+        typography: FontContext,
+        plain: Bool
+    ) throws -> Element {
+        if !plain, getCurrentEnvironment().lineLimit == nil,
+           let simple = renderButtonLabel(label, id: id, enabled: enabled, typography: typography) {
+            return simple
+        }
+        let content = try render(label, at: path, enabled: enabled, typography: typography)
+        return .buttonContent(id: id, enabled: enabled, plain: plain, child: content)
+    }
+
+    private mutating func renderNavigation(
+        _ stack: any PreviewNavigationStack,
+        identity: ViewIdentity,
+        enabled: Bool,
+        typography: FontContext
+    ) throws -> Element {
+        let binding: Binding<NavigationPath>
+        if let external = stack.navigationBinding {
+            binding = external
+        } else {
+            var path = NavigationPath()
+            binding = previousNavigationPaths[identity] ?? Binding(get: { path }, set: { path = $0 })
+            localNavigationPaths[identity] = binding
+        }
+
+        let context = NavigationContext(path: binding)
+        let outerNavigation = navigation
+        navigation = context
+        defer { navigation = outerNavigation }
+
+        let surroundingControls = controls
+        let surroundingEffectCount = lifecycleEffects.count
+        let surroundingCover = pendingCover
+        let routes = binding.wrappedValue.elements.map(NavigationRoute.init)
+        let outerPages = navigationPages
+        let inheritedEnvironment = getCurrentEnvironment()
+        var pagePath = identity.path.appending(.child(0))
+        var page: any View = stack.navigationRoot
+        var pageIDs: [UInt32] = []
+        var displayed: Element?
+
+        var coveredSubscriptions: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
+        // Covered pages stay mounted for publishers. Controls and visibility effects belong to the top page.
+        for index in 0...routes.count {
+            let pop: () -> Void = {
+                guard index > 0,
+                      binding.wrappedValue.elements.map(NavigationRoute.init).elementsEqual(routes.prefix(index))
+                else { return }
+                binding.wrappedValue.removeLast()
+            }
+            let displayMode = context.bar.displayMode
+            context.bar = NavigationBar(displayMode: displayMode)
+            controls = surroundingControls
+            lifecycleEffects.removeSubrange(surroundingEffectCount...)
+            pendingCover = surroundingCover
+            navigationPages = nil
+            let environment = inheritedEnvironment.setting(\.dismiss, to: DismissAction(handler: pop))
+            displayed = try withPreviewEnvironment(environment) {
+                try render(page, at: pagePath.appending(.child(0)), enabled: enabled, typography: typography)
+            }
+            pageIDs.append(id(for: ViewIdentity(path: pagePath, type: NavigationContext.self)))
+
+            if index < routes.count {
+                coveredSubscriptions.append(contentsOf: lifecycleEffects[surroundingEffectCount...].filter {
+                    if case .receive = $0.2 { return true }
+                    return false
+                })
+                let route = routes[index]
+                guard let next = context.destinations[route.type]?(route.value) else {
+                    throw PreviewFailure("No navigationDestination matches \(type(of: route.value.base)).")
+                }
+                pagePath = pagePath.appending(.element(route))
+                page = next
+            }
+        }
+
+        guard let displayed else {
+            throw PreviewFailure("NavigationStack did not render a page.")
+        }
+        lifecycleEffects.insert(contentsOf: coveredSubscriptions, at: surroundingEffectCount)
+        navigationPages = (outerPages ?? []) + pageIDs + (navigationPages ?? [])
+        let body = navigationFrame(child: displayed)
+        let bar = context.bar
+        let hasBack = !routes.isEmpty && !bar.backHidden
+        guard !bar.hidden, hasBack || bar.title?.isEmpty == false else { return body }
+
+        let header = navigationHeader(bar, at: pagePath, hasBack: hasBack, enabled: enabled, pathBinding: binding)
+        return .stack(axis: "vertical", alignment: "center", spacing: 0, children: [header, body])
+    }
+
+    private mutating func navigationHeader(
+        _ bar: NavigationBar, at path: ViewPath, hasBack: Bool, enabled: Bool, pathBinding: Binding<NavigationPath>
+    ) -> Element {
+        let largeTitle = bar.displayMode == .large && bar.title?.isEmpty == false
+        var header: Element = .stack(axis: "vertical", alignment: "center", spacing: 0, children: [])
+        if let title = bar.title, !title.isEmpty, !largeTitle {
+            let titleID = id(for: ViewIdentity(path: path.appending(.child(2)), type: Text.self))
+            header = .padding(top: 0, bottom: 0, leading: 54, trailing: 54,
+                              child: .text(id: titleID, label: title,
+                                           font: FontSpec(size: 17, name: nil, weight: 600)))
+        }
+        header = navigationFrame(height: 44, child: header)
+        if hasBack {
+            let backPath = path.appending(.child(1))
+            let backID = id(for: ViewIdentity(path: backPath, type: NavigationBar.self))
+            if enabled { registerTap(backID) { pathBinding.wrappedValue.removeLast() } }
+            let glyphID = id(for: ViewIdentity(path: backPath.appending(.child(0)), type: Text.self))
+            let glyph = Element.foreground(rgba: [104, 173, 255, 255],
+                                            child: .text(id: glyphID, label: "‹",
+                                                         font: FontSpec(size: 32, name: nil, weight: 600)))
+            let back = Element.buttonContent(id: backID, enabled: enabled, plain: true, accessibilityLabel: "Back",
+                                              child: navigationFrame(width: 44, height: 44, child: glyph))
+            header = .layer(front: true, horizontal: "start", vertical: "center", child: header,
+                            decoration: .padding(top: 0, bottom: 0, leading: 4, trailing: 0, child: back))
+        }
+        if largeTitle, let title = bar.title {
+            let titleID = id(for: ViewIdentity(path: path.appending(.child(2)), type: Text.self))
+            let text = Element.text(id: titleID, label: title, font: FontSpec(size: 34, name: nil, weight: 700))
+            let padded = Element.padding(top: 0, bottom: 0, leading: 16, trailing: 16, child: text)
+            header = .stack(axis: "vertical", alignment: "start", spacing: 0, children: [
+                header, navigationFrame(height: 52, horizontal: "start", child: padded)
+            ])
+        }
+        let background = id(for: ViewIdentity(path: path.appending(.child(3)), type: Color.self))
+        return .background(id: background, rgba: [31, 40, 55, 255], child: header)
+    }
+
+    private func navigationFrame(
+        width: Double? = nil, height: Double? = nil, horizontal: String = "center", child: Element
+    ) -> Element {
+        func dimension(_ fixed: Double?) -> FrameDimension {
+            FrameDimension(fixed: fixed, minimum: fixed == nil ? 0 : nil, ideal: nil,
+                           maximum: fixed == nil ? .infinity : nil)
+        }
+        return .frame(spec: FrameSpec(horizontal: dimension(width), vertical: dimension(height),
+                                      horizontalAlignment: horizontal, verticalAlignment: "center"), child: child)
+    }
+
+    private func renderImage(_ image: Image, id: UInt32, aspectRatio: Double? = nil, contentMode: String? = nil) throws -> Element {
+        guard case .filePath(let path) = image.source else {
+            throw PreviewFailure("Unsupported image source: \(image.source). Use a PNG or JPEG in Resources.")
+        }
+        return .image(id: id, path: try PreviewBitmaps.resource(path), resizable: image.isResizable,
+                      aspectRatio: aspectRatio, contentMode: contentMode)
+    }
+
+    private func renderButtonLabel(_ view: any View, id: UInt32, enabled: Bool, typography: FontContext, frame: FrameSpec? = nil, depth: Int = 0) -> Element? {
+        guard depth < 64 else { return nil }
+        if let text = view as? Text {
+            return .button(id: id, label: text.content, enabled: enabled, labelFrame: frame, font: typography.spec)
+        }
+        if let style = view as? any PreviewFontModifier {
+            return renderButtonLabel(style.fontContent, id: id, enabled: enabled,
+                                         typography: style.fontContext(typography), frame: frame, depth: depth + 1)
+        }
+        if let style = view as? any PreviewForeground {
+            return renderButtonLabel(style.previewContent, id: id, enabled: enabled,
+                                     typography: typography, frame: frame, depth: depth + 1).map {
+                .foreground(rgba: style.previewColor.previewRGBA, child: $0)
+            }
+        }
+        if let sized = view as? any PreviewFrame, frame == nil {
+            return renderButtonLabel(sized.previewContent, id: id, enabled: enabled,
+                                         typography: typography, frame: sized.previewFrame, depth: depth + 1)
+        }
+        return nil
+    }
+
     private mutating func renderChildren(_ children: [(path: ViewPath, view: any View)], at path: ViewPath,
-                                         enabled: Bool) throws -> [Element] {
+                                         enabled: Bool, typography: FontContext) throws -> [Element] {
         var elements: [Element] = []
         for (childPath, child) in children {
-            elements.append(try render(child, at: path + childPath, enabled: enabled))
+            elements.append(try render(child, at: path + childPath, enabled: enabled, typography: typography))
         }
         return elements
     }
@@ -186,8 +1011,7 @@ private struct Render {
             ids[identity] = id
             return id
         }
-        let id = nextID
-        nextID += 1
+        let id = Preview.allocateViewID()
         ids[identity] = id
         return id
     }

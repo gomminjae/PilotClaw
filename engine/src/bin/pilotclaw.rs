@@ -15,31 +15,82 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
     #[cfg(target_os = "macos")]
+    mod asset_catalog;
+    #[cfg(target_os = "macos")]
     mod xcode;
 
-    use pilotclaw_engine::Scene;
-    use serde::Deserialize;
+    use pilotclaw_engine::{Scene, raster};
+    use pilotclaw_layout::text::FontResources;
+    use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
     use std::env;
     use std::error::Error;
     use std::fs;
+    use std::io::BufReader;
     use std::path::{Path, PathBuf};
-    use std::process::{self, Command, ExitCode, Output};
+    use std::process::{self, Command, ExitCode, Output, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
+    const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: pilotclaw <run|build> <source> [port] [--target <name>]\n       pilotclaw compat <source> [--json] [--target <name>]\n       pilotclaw export <source> <output directory> [--target <name>]\n\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj (macOS, requires --target).";
+    const USAGE: &str = "Usage: pilotclaw <run|build> <source> [port] [--target <name>]\n       pilotclaw compat <source> [--json] [--target <name>]\n       pilotclaw export <source> <output directory> [--target <name>]\n\nUse --static-kingfisher to select PilotClaw's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const SERVE_PREVIEW: &str = r#"
+import os
+import runpy
+import shutil
+import signal
+import sys
+import threading
+
+directory, port = sys.argv[1:3]
+
+def stop(_signal, _frame):
+    raise SystemExit(0)
+
+def stop_when_parent_exits():
+    os.read(0, 1)
+    signal.raise_signal(signal.SIGTERM)
+
+try:
+    signal.signal(signal.SIGTERM, stop)
+    threading.Thread(target=stop_when_parent_exits, daemon=True).start()
+    sys.argv = ["http.server", "--bind", "127.0.0.1", "--directory", directory, port]
+    runpy.run_module("http.server", run_name="__main__")
+finally:
+    shutil.rmtree(directory, ignore_errors=True)
+"#;
     const PROBE: &str = r#"
-const { readFileSync } = require('node:fs');
-const { WASI } = require('node:wasi');
-const wasi = new WASI({ version: 'preview1' });
-const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), wasi.getImportObject());
-wasi.initialize(app);
-app.exports.__main_argc_argv(0, 0);
-if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
+import { fstatSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { WASI } from 'node:wasi';
+
+const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
+const scheduler = createTaskScheduler(() => {});
+try {
+    const wasi = new WASI({
+        version: 'preview1',
+        args: ['/App.app/App.wasm'],
+        preopens: { '/App.app': process.argv[3] },
+    });
+    const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
+        ...wasi.getImportObject(), pilotclaw_tasks: scheduler.imports
+    });
+    wasi.initialize(app);
+    app.exports.pilotclaw_app_install_executors();
+    if (app.exports.pilotclaw_app_set_images(fstatSync(0).size) !== 0) {
+        process.exitCode = 1;
+    } else {
+        app.exports.__main_argc_argv(0, 0);
+        if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
+    }
+} finally {
+    scheduler.dispose();
+}
 "#;
 
     #[derive(Deserialize)]
@@ -64,7 +115,116 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 
     struct Sources {
         root: PathBuf,
+        app: SwiftModule,
+        libraries: Vec<SwiftModule>,
+        #[cfg(target_os = "macos")]
+        catalogs: Option<Vec<PathBuf>>,
+        #[cfg(target_os = "macos")]
+        font_paths: Option<Vec<PathBuf>>,
+        privacy_manifests: BTreeMap<PathBuf, PathBuf>,
+        bundle_files: BTreeMap<PathBuf, PathBuf>,
+    }
+
+    struct SwiftModule {
+        name: String,
         paths: Vec<PathBuf>,
+        dependencies: Vec<String>,
+        language_mode: SwiftLanguageMode,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum SwiftLanguageMode {
+        V4,
+        V4_2,
+        V5,
+        #[default]
+        V6,
+    }
+
+    impl SwiftLanguageMode {
+        fn manifest_value(self) -> &'static str {
+            match self {
+                Self::V4 => ".v4",
+                Self::V4_2 => ".v4_2",
+                Self::V5 => ".v5",
+                Self::V6 => ".v6",
+            }
+        }
+    }
+
+    impl SwiftModule {
+        fn standalone(paths: Vec<PathBuf>) -> Self {
+            Self {
+                name: "PilotClawApp".into(),
+                paths,
+                dependencies: Vec::new(),
+                language_mode: SwiftLanguageMode::default(),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct StagedAssets {
+        resources: raster::ImageResources,
+        manifest: Vec<PublishedImage>,
+        colors: BTreeMap<String, NamedColor>,
+    }
+
+    #[derive(Serialize)]
+    struct NamedColor {
+        light: [u8; 4],
+        dark: [u8; 4],
+    }
+
+    #[derive(Default)]
+    struct StagedFonts {
+        resources: FontResources,
+        paths: Vec<PathBuf>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ImageIndex<'a> {
+        files: &'a [PublishedImage],
+        names: std::collections::BTreeMap<String, raster::NamedImage<'a>>,
+        fonts: &'a [PathBuf],
+        font_names: Vec<&'a str>,
+        #[serde(skip_serializing_if = "<[PathBuf]>::is_empty")]
+        bundle_files: &'a [PathBuf],
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        colors: &'a BTreeMap<String, NamedColor>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum PublishedImage {
+        File(String),
+        #[cfg(target_os = "macos")]
+        Catalog {
+            name: String,
+            resource: String,
+            path: String,
+            scale: u8,
+            #[serde(rename = "pointSize")]
+            point_size: (f64, f64),
+        },
+        #[cfg(target_os = "macos")]
+        Unavailable {
+            name: String,
+            error: String,
+        },
+    }
+
+    impl PublishedImage {
+        fn path(&self) -> Option<&str> {
+            match self {
+                Self::File(path) => Some(path),
+                #[cfg(target_os = "macos")]
+                Self::Catalog { path, .. } => Some(path),
+                #[cfg(target_os = "macos")]
+                Self::Unavailable { .. } => None,
+            }
+        }
     }
 
     enum Operation {
@@ -76,6 +236,8 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 
     struct Scratch(PathBuf);
 
+    static NEXT_SCRATCH_ID: AtomicU64 = AtomicU64::new(0);
+
     impl Scratch {
         fn new() -> Result<Self> {
             Self::in_directory(&env::temp_dir().canonicalize()?)
@@ -83,7 +245,8 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 
         fn in_directory(directory: &Path) -> Result<Self> {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let path = directory.join(format!("pilotclaw-{}-{stamp}", process::id()));
+            let id = NEXT_SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!("pilotclaw-{}-{stamp}-{id}", process::id()));
             fs::create_dir(&path)?;
             Ok(Self(path))
         }
@@ -109,6 +272,7 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             None
         };
         let mut target = None;
+        let mut static_kingfisher = false;
         while let Some(argument) = arguments.next() {
             if argument == "--target" {
                 if target.is_some() {
@@ -118,9 +282,16 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
                     arguments
                         .next()
                         .and_then(|name| name.into_string().ok())
-                        .filter(|name| !name.is_empty() && name != "--json" && name != "--target")
+                        .filter(|name| {
+                            !name.is_empty()
+                                && name != "--json"
+                                && name != "--target"
+                                && name != "--static-kingfisher"
+                        })
                         .ok_or("Pass the Xcode target name after --target.")?,
                 );
+            } else if argument == "--static-kingfisher" {
+                static_kingfisher = true;
             } else if option.replace(argument).is_some() {
                 return Err(USAGE.into());
             }
@@ -153,20 +324,93 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 
         let mut phase = "source";
         let check = (|| -> Result<_> {
-            let sources = sources(&source.canonicalize()?, target.as_deref())?;
+            let scratch = Scratch::new()?;
+            let mut sources = sources(&source.canonicalize()?, target.as_deref(), &scratch.0)?;
+            if static_kingfisher {
+                sources
+                    .libraries
+                    .retain(|module| module.name != "Kingfisher");
+            }
             phase = "swift-build";
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
                 .canonicalize()?;
-            let scratch = Scratch::new()?;
-            let app = build_guest(&workspace, &scratch.0, &sources)?;
+            let app = build_guest(&workspace, &scratch.0, &sources, static_kingfisher)?;
             phase = "first-screen";
-            let nodes = probe_guest(&app)?;
-            Ok((workspace, scratch, app, sources.paths.len(), nodes))
+            let mut images = stage_assets(&sources, &scratch.0)?;
+            let fonts = stage_fonts(&sources, &scratch.0)?;
+            let privacy_manifests = stage_privacy_manifests(&sources, &scratch.0)?;
+            let bundle = scratch.0.join(APP_BUNDLE);
+            let bundle_files = stage_bundle_files(&sources, &bundle)?;
+            let probe_bundle = Scratch::in_directory(&scratch.0)?;
+            copy_tree(&bundle, &probe_bundle.0)?;
+            let index = scratch.0.join("images.json");
+            let names = raster::named_images(&images.resources);
+            #[cfg(target_os = "macos")]
+            let names = {
+                let mut names = names;
+                for image in &images.manifest {
+                    if let PublishedImage::Catalog {
+                        name,
+                        resource,
+                        scale,
+                        point_size,
+                        ..
+                    } = image
+                        && let Some(asset) = name
+                            .strip_prefix("Resources/")
+                            .and_then(|name| names.get_mut(name))
+                    {
+                        asset.add_variant(resource, *point_size, *scale);
+                    }
+                }
+                names
+            };
+            fs::write(
+                &index,
+                serde_json::to_vec(&ImageIndex {
+                    files: &images.manifest,
+                    names,
+                    fonts: &fonts.paths,
+                    font_names: fonts.resources.names().collect(),
+                    bundle_files: &bundle_files,
+                    colors: &images.colors,
+                })?,
+            )?;
+            let nodes = probe_guest(
+                &app,
+                &mut images.resources,
+                &fonts.resources,
+                &index,
+                &workspace,
+                &probe_bundle.0,
+            )?;
+            drop(probe_bundle);
+            let mut resources = fonts.paths;
+            resources.extend(privacy_manifests);
+            resources.extend(
+                bundle_files
+                    .iter()
+                    .map(|file| Path::new(APP_BUNDLE).join(file)),
+            );
+            Ok((
+                workspace,
+                scratch,
+                app,
+                sources.app.paths.len()
+                    + sources
+                        .libraries
+                        .iter()
+                        .map(|m| m.paths.len())
+                        .sum::<usize>(),
+                nodes,
+                images.manifest,
+                resources,
+            ))
         })();
         if matches!(operation, Operation::Compat { json: true }) {
             let report = match &check {
-                Ok((_, _, _, files, nodes)) => json!({
+                Ok((_, _, _, files, nodes, _, _)) => json!({
                     "source": source.to_string_lossy(),
                     "passed": true,
                     "phase": phase,
@@ -187,16 +431,18 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
                 ExitCode::FAILURE
             });
         }
-        let (workspace, scratch, app, files, nodes) = check?;
+        let (workspace, scratch, app, files, nodes, images, resources) = check?;
         println!(
             "{files} Swift file(s): Wasm build and initial iOS render passed ({nodes} nodes)."
         );
 
         let web = workspace.join("web");
+        let server_files;
         let (preview, port, serve) = match operation {
             Operation::Compat { .. } => return Ok(ExitCode::SUCCESS),
             Operation::Export(output) => {
-                let size = export_preview(&workspace, &app, &scratch.0, &output)?;
+                let size =
+                    export_preview(&workspace, &app, &scratch.0, &output, &images, &resources)?;
                 println!(
                     "Exported preview to {} ({size} bytes of app Wasm).",
                     output.display()
@@ -204,33 +450,32 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
                 return Ok(ExitCode::SUCCESS);
             }
             Operation::Run(port) => {
-                let isolated = scratch.0.join("preview");
-                fs::create_dir(&isolated)?;
+                server_files = Scratch::new()?;
+                let isolated = &server_files.0;
                 for entry in fs::read_dir(&web)? {
                     let entry = entry?;
                     if entry.file_type()?.is_file() {
                         fs::copy(entry.path(), isolated.join(entry.file_name()))?;
                     }
                 }
-                (isolated, port, true)
+                (isolated.clone(), port, true)
             }
             Operation::Build(port) => (web, port, false),
         };
-        let staged_artifact = build_browser_assets(&workspace, &preview, &app, &scratch.0)?;
+        let staged_artifact =
+            build_browser_assets(&workspace, &preview, &app, &scratch.0, &images, &resources)?;
+        drop(scratch);
         println!("Preview: http://127.0.0.1:{port}/?app=ios ({staged_artifact} bytes of app Wasm)");
         if serve {
-            let status = Command::new("python3")
-                .args([
-                    "-u",
-                    "-m",
-                    "http.server",
-                    "--bind",
-                    "127.0.0.1",
-                    "--directory",
-                ])
+            let mut server = Command::new("python3")
+                .args(["-u", "-c", SERVE_PREVIEW])
                 .arg(preview)
                 .arg(port.to_string())
-                .status()?;
+                .stdin(Stdio::piped())
+                .spawn()?;
+            // Keep the server's stdin open until the CLI exits.
+            let _server_lifetime = server.stdin.take();
+            let status = server.wait()?;
             if !status.success() {
                 return Err(format!("Preview server exited with {status}").into());
             }
@@ -255,7 +500,14 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         Ok(destination)
     }
 
-    fn export_preview(workspace: &Path, app: &Path, scratch: &Path, output: &Path) -> Result<u64> {
+    fn export_preview(
+        workspace: &Path,
+        app: &Path,
+        scratch: &Path,
+        output: &Path,
+        images: &[PublishedImage],
+        resources: &[PathBuf],
+    ) -> Result<u64> {
         let parent = output
             .parent()
             .ok_or("The export directory needs a parent")?;
@@ -268,25 +520,29 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         for file in [
             "embed.js",
             "preview.js",
+            "drag-gesture.js",
+            "web-view.js",
             "preview.css",
             "ios-app.js",
+            "downloads.js",
             "guest.js",
+            "swift-tasks.mjs",
         ] {
             fs::copy(web.join(file), preview.join(file))?;
         }
-        let size = build_browser_assets(workspace, &preview, app, scratch)?;
+        let size = build_browser_assets(workspace, &preview, app, scratch, images, resources)?;
         fs::rename(&preview, output)
             .map_err(|error| format!("Could not export to {}. {error}", output.display()))?;
         Ok(size)
     }
 
-    fn sources(input: &Path, target: Option<&str>) -> Result<Sources> {
+    fn sources(input: &Path, target: Option<&str>, scratch: &Path) -> Result<Sources> {
         if input
             .extension()
-            .is_some_and(|extension| extension == "xcodeproj")
+            .is_some_and(|extension| extension == "xcodeproj" || extension == "xcworkspace")
         {
             let target = target.ok_or(
-                "Pass --target <name> to select an application target in the Xcode project.",
+                "Pass --target <name> to select an application target in the Xcode input.",
             )?;
             #[cfg(target_os = "macos")]
             return xcode::sources(input, target);
@@ -296,9 +552,7 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             );
         }
         if target.is_some() {
-            return Err(
-                "--target requires an .xcodeproj input. Pass the Xcode project path.".into(),
-            );
+            return Err("--target requires an .xcodeproj or .xcworkspace input.".into());
         }
         if input.is_file() {
             if !is_swift(input) {
@@ -311,7 +565,14 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             let path = PathBuf::from(input.file_name().ok_or("Swift file has no name")?);
             return Ok(Sources {
                 root,
-                paths: vec![path],
+                app: SwiftModule::standalone(vec![path]),
+                libraries: Vec::new(),
+                #[cfg(target_os = "macos")]
+                catalogs: None,
+                #[cfg(target_os = "macos")]
+                font_paths: None,
+                privacy_manifests: BTreeMap::new(),
+                bundle_files: BTreeMap::new(),
             });
         }
 
@@ -320,6 +581,7 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
                 .args(["package", "--package-path"])
                 .arg(input)
                 .arg("dump-package")
+                .env("TMPDIR", scratch)
                 .output()?;
             let manifest: Manifest =
                 serde_json::from_str(&checked(output, "Reading Swift package")?)?;
@@ -370,7 +632,17 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         if paths.is_empty() {
             return Err("No Swift sources found. Select the SwiftUI executable package or the app's source folder.".into());
         }
-        Ok(Sources { root, paths })
+        Ok(Sources {
+            root,
+            app: SwiftModule::standalone(paths),
+            libraries: Vec::new(),
+            #[cfg(target_os = "macos")]
+            catalogs: None,
+            #[cfg(target_os = "macos")]
+            font_paths: None,
+            privacy_manifests: BTreeMap::new(),
+            bundle_files: BTreeMap::new(),
+        })
     }
 
     fn is_swift(path: &Path) -> bool {
@@ -415,32 +687,205 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
         Ok(())
     }
 
-    fn build_guest(workspace: &Path, package: &Path, sources: &Sources) -> Result<PathBuf> {
-        let engine = workspace.join("engine");
-        let target = engine.join("target");
-        checked(
-            cargo_command()
-                .args(["build", "--locked", "--manifest-path"])
-                .arg(engine.join("Cargo.toml"))
-                .arg("--target-dir")
-                .arg(&target)
-                .args([
-                    "-p",
-                    "pilotclaw-layout",
-                    "--target",
-                    "wasm32-wasip1",
-                    "--release",
-                ])
-                .output()?,
-            "Building the UIKit layout solver",
-        )?;
-        let layout = target.join("wasm32-wasip1/release/libpilotclaw_layout.a");
-        let staged = package.join("App");
-        fs::create_dir(&staged)?;
-        for path in &sources.paths {
-            let output = staged.join(path);
-            fs::create_dir_all(output.parent().ok_or("Missing staged source directory")?)?;
-            fs::copy(sources.root.join(path), output)?;
+    fn stage_swift_sources(
+        root: &Path,
+        destination: &Path,
+        files: &[PathBuf],
+    ) -> Result<Vec<(PathBuf, PathBuf)>> {
+        let mut staged = Vec::with_capacity(files.len());
+        for (index, path) in files.iter().enumerate() {
+            let filename = path.file_name().ok_or("Swift source has no filename.")?;
+            let parent = destination.join(index.to_string());
+            // SwiftPM ignores hidden directories even when the manifest lists their files.
+            let name = filename.to_string_lossy();
+            let output = if name.starts_with('.') {
+                parent.join(format!("Source{name}"))
+            } else {
+                parent.join(filename)
+            };
+            let source = root.join(path);
+            fs::create_dir_all(parent)?;
+            fs::copy(&source, &output)?;
+            staged.push((output, source));
+        }
+        Ok(staged)
+    }
+
+    fn wasm_target_directory(workspace: &Path) -> Result<PathBuf> {
+        let override_target = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+            .into_iter()
+            .filter_map(env::var_os)
+            .find(|value| !value.is_empty());
+        if let Some(target) = override_target {
+            return Ok(env::current_dir()?.join(target).join("pilotclaw-wasm"));
+        }
+
+        if let Ok(output) = Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+            ])
+            .output()
+            && output.status.success()
+            && let Ok(paths) = std::str::from_utf8(&output.stdout)
+        {
+            let mut paths = paths.lines();
+            if let (Some(root), Some(common)) = (paths.next(), paths.next())
+                && Path::new(root) == workspace
+                && Path::new(common).is_absolute()
+            {
+                return Ok(Path::new(common).join("pilotclaw/wasm-target"));
+            }
+        }
+
+        Ok(workspace.join("engine/target"))
+    }
+
+    fn with_wasm_target<T>(
+        workspace: &Path,
+        triple: &str,
+        build: impl FnOnce(&Path, &Path) -> Result<T>,
+    ) -> Result<T> {
+        let target = wasm_target_directory(workspace)?;
+        fs::create_dir_all(&target)?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(target.join(".pilotclaw-build.lock"))?;
+        // Cargo locks compilation, but the next checkout could replace the
+        // resulting artifact before Swift or wasm-bindgen reads it.
+        lock.lock()?;
+        let manifest = workspace.join("engine/Cargo.toml");
+        let owner = target.join(format!(".pilotclaw-{triple}-checkout"));
+        let checkout = workspace
+            .to_str()
+            .ok_or("The PilotClaw directory must be valid UTF-8")?;
+        let previous = match fs::read_to_string(&owner) {
+            Ok(previous) => Some(previous),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if previous.as_deref() != Some(checkout) {
+            // Keep registry artifacts but rebuild local crates. Cargo can
+            // otherwise reuse an artifact from a checkout with older mtimes.
+            let compiled_target = target.join(triple);
+            if compiled_target.is_dir() {
+                let tag = target.join("CACHEDIR.TAG");
+                let compiled_tag = compiled_target.join("CACHEDIR.TAG");
+                // Cargo can tag only the cross-target subdirectory on build,
+                // while package-scoped cleaning checks the root tag.
+                if !tag.exists() && compiled_tag.is_file() {
+                    fs::copy(compiled_tag, tag)?;
+                }
+                checked(
+                    cargo_command()
+                        .args(["clean", "--release", "--manifest-path"])
+                        .arg(&manifest)
+                        .arg("--target-dir")
+                        .arg(&target)
+                        .args([
+                            "--target",
+                            triple,
+                            "-p",
+                            "pilotclaw-layout",
+                            "-p",
+                            "pilotclaw-engine",
+                        ])
+                        .output()?,
+                    "Switching the Wasm cache to this checkout",
+                )?;
+            }
+            fs::write(owner, checkout)?;
+        }
+        build(&manifest, &target)
+    }
+
+    fn build_guest(
+        workspace: &Path,
+        scratch: &Path,
+        sources: &Sources,
+        static_kingfisher: bool,
+    ) -> Result<PathBuf> {
+        let swift_scratch = Scratch::in_directory(scratch)?;
+        let package = &swift_scratch.0;
+        let layout = package.join("libpilotclaw_layout.a");
+        with_wasm_target(workspace, "wasm32-wasip1", |manifest, target| {
+            checked(
+                cargo_command()
+                    .args(["build", "--locked", "--manifest-path"])
+                    .arg(manifest)
+                    .arg("--target-dir")
+                    .arg(target)
+                    .args([
+                        "-p",
+                        "pilotclaw-layout",
+                        "--target",
+                        "wasm32-wasip1",
+                        "--release",
+                    ])
+                    .output()?,
+                "Building the UIKit layout solver",
+            )?;
+            fs::copy(
+                target.join("wasm32-wasip1/release/libpilotclaw_layout.a"),
+                &layout,
+            )?;
+            Ok(())
+        })?;
+        let mut modules = sources
+            .libraries
+            .iter()
+            .map(|module| (module, format!("Modules/{}", module.name), false))
+            .collect::<Vec<_>>();
+        modules.push((&sources.app, "App".into(), true));
+        let mut declarations = Vec::new();
+        let mut staged_sources = Vec::new();
+        for (module, relative, executable) in &modules {
+            staged_sources.extend(stage_swift_sources(
+                &sources.root,
+                &package.join(relative),
+                &module.paths,
+            )?);
+            let mut dependencies = vec![
+                r#".product(name: "SwiftUI", package: "ios")"#.to_owned(),
+                r#".product(name: "UIKit", package: "ios")"#.to_owned(),
+                r#".product(name: "WebKit", package: "ios")"#.to_owned(),
+                r#".product(name: "CoreGraphics", package: "ios")"#.to_owned(),
+                r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
+                r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
+                r#".product(name: "Combine", package: "ios")"#.to_owned(),
+            ];
+            if static_kingfisher
+                && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
+            {
+                dependencies.push(r#".product(name: "Kingfisher", package: "ios")"#.to_owned());
+            }
+            for dependency in &module.dependencies {
+                if static_kingfisher && dependency == "Kingfisher" {
+                    continue;
+                }
+                dependencies.push(format!(
+                    ".target(name: {})",
+                    serde_json::to_string(dependency)?
+                ));
+            }
+            let kind = if *executable {
+                "executableTarget"
+            } else {
+                "target"
+            };
+            declarations.push(format!(
+                ".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [.swiftLanguageMode({})])",
+                serde_json::to_string(&module.name)?,
+                dependencies.join(", "),
+                serde_json::to_string(relative)?,
+                module.language_mode.manifest_value(),
+            ));
         }
         let sdk_path = workspace.join("ios");
         let sdk_path = sdk_path
@@ -450,6 +895,8 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
             return Err("The PilotClaw directory contains a control character.".into());
         }
         let sdk_path = serde_json::to_string(sdk_path)?;
+        let app_module = serde_json::to_string(&sources.app.name)?;
+        let declarations = declarations.join(",\n        ");
         fs::write(
             package.join("Package.swift"),
             format!(
@@ -457,11 +904,11 @@ if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
 import PackageDescription
 let package = Package(
     name: "PilotClawApp",
+    products: [.executable(name: "PilotClawApp", targets: [{app_module}])],
     dependencies: [.package(path: {sdk_path})],
-    targets: [.executableTarget(name: "PilotClawApp", dependencies: [
-        .product(name: "SwiftUI", package: "ios"),
-        .product(name: "UIKit", package: "ios")
-    ], path: "App")]
+    targets: [
+        {declarations}
+    ]
 )
 "#
             ),
@@ -470,8 +917,11 @@ let package = Package(
         let swift_build = || {
             let mut command = Command::new("swift");
             command
+                .env("TMPDIR", package)
                 .args(["build", "--package-path"])
                 .arg(package)
+                .arg("--scratch-path")
+                .arg(package.join(".build"))
                 .args([
                     "--swift-sdk",
                     SDK,
@@ -494,9 +944,29 @@ let package = Package(
                 "-Xlinker",
                 "--export=pilotclaw_app_mount",
                 "-Xlinker",
+                "--export=pilotclaw_app_layout_views",
+                "-Xlinker",
+                "--export=pilotclaw_app_web_event",
+                "-Xlinker",
+                "--export=pilotclaw_app_install_executors",
+                "-Xlinker",
+                "--export=pilotclaw_app_run_task",
+                "-Xlinker",
+                "--export=pilotclaw_app_refresh",
+                "-Xlinker",
+                "--export=pilotclaw_app_set_images",
+                "-Xlinker",
+                "--export=pilotclaw_app_resolve_image",
+                "-Xlinker",
+                "--export=pilotclaw_app_resolve_http",
+                "-Xlinker",
+                "--export=pilotclaw_app_set_preferences",
+                "-Xlinker",
                 "--export=pilotclaw_app_tap",
                 "-Xlinker",
                 "--export=pilotclaw_app_edit",
+                "-Xlinker",
+                "--export=pilotclaw_app_drag",
                 "-Xlinker",
                 "--strip-all",
             ])
@@ -504,24 +974,35 @@ let package = Package(
             .arg(layout)
             .output()?;
         if !output.status.success() {
-            let lines = diagnostic_lines(&output, &staged, &sources.root);
+            let lines = diagnostic_lines(&output, &staged_sources);
             return Err(format!("iOS Wasm build failed.\n{lines}").into());
         }
         let directory = checked(
             swift_build().arg("--show-bin-path").output()?,
             "Locating the Wasm build",
         )?;
-        Ok(Path::new(directory.trim()).join("PilotClawApp.wasm"))
+        let app = scratch.join("App.wasm");
+        fs::rename(Path::new(directory.trim()).join("PilotClawApp.wasm"), &app)?;
+        Ok(app)
     }
 
-    fn diagnostic_lines(output: &Output, staged: &Path, original: &Path) -> String {
+    fn diagnostic_lines(output: &Output, staged_sources: &[(PathBuf, PathBuf)]) -> String {
+        let paths = staged_sources
+            .iter()
+            .map(|(staged, original)| (staged.to_string_lossy(), original.to_string_lossy()))
+            .collect::<Vec<_>>();
         let mut errors = Vec::new();
         for stream in [&output.stdout, &output.stderr] {
             for line in String::from_utf8_lossy(stream)
                 .lines()
                 .filter(|line| line.contains("error:"))
             {
-                let line = line.replace(&*staged.to_string_lossy(), &original.to_string_lossy());
+                let mut line = line.to_owned();
+                for (staged, original) in &paths {
+                    if line.contains(staged.as_ref()) {
+                        line = line.replace(staged.as_ref(), original.as_ref());
+                    }
+                }
                 if !errors.contains(&line) {
                     errors.push(line);
                 }
@@ -534,10 +1015,21 @@ let package = Package(
         }
     }
 
-    fn probe_guest(app: &Path) -> Result<usize> {
+    fn probe_guest(
+        app: &Path,
+        images: &mut raster::ImageResources,
+        fonts: &FontResources,
+        index: &Path,
+        workspace: &Path,
+        bundle: &Path,
+    ) -> Result<usize> {
         let output = Command::new("node")
-            .args(["--no-warnings", "-e", PROBE])
+            .env("TMPDIR", app.parent().ok_or("Missing app build directory")?)
+            .args(["--no-warnings", "--input-type=module", "-e", PROBE])
             .arg(app)
+            .arg(workspace.join("web/swift-tasks.mjs"))
+            .arg(bundle)
+            .stdin(fs::File::open(index)?)
             .output()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let frames: Vec<Value> = stdout
@@ -546,9 +1038,32 @@ let package = Package(
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
         if output.status.success()
-            && let Some(root) = frames.last().and_then(|frame| frame.get("root"))
+            && let Some(frame) = frames.last()
+            && let Some(root) = frame.get("root")
         {
-            let scene = Scene::from_tree(&root.to_string(), 320, 420)
+            #[derive(Deserialize)]
+            struct Bitmap {
+                id: u32,
+                width: u32,
+                height: u32,
+                scale: f64,
+            }
+            if let Some(uploads) = frame.get("bitmapUploads") {
+                let bitmaps = Vec::<Bitmap>::deserialize(uploads)?;
+                for bitmap in bitmaps {
+                    images.insert(
+                        raster::bitmap_name(bitmap.id),
+                        raster::ImageResource::Raster(raster::Raster {
+                            pixels: (bitmap.width, bitmap.height),
+                            catalog_size: Some((
+                                f64::from(bitmap.width) / bitmap.scale,
+                                f64::from(bitmap.height) / bitmap.scale,
+                            )),
+                        }),
+                    );
+                }
+            }
+            let scene = Scene::from_tree_with_resources(&root.to_string(), 320, 420, images, fonts)
                 .map_err(|error| format!("Could not lay out the first screen. {error}"))?;
             return Ok(scene.nodes().len());
         }
@@ -567,33 +1082,41 @@ let package = Package(
         preview: &Path,
         app: &Path,
         scratch: &Path,
+        images: &[PublishedImage],
+        resources: &[PathBuf],
     ) -> Result<u64> {
         let engine = workspace.join("engine");
-        let target = engine.join("target");
         let assets = preview.join("pkg");
         let ios = assets.join("ios");
         fs::create_dir_all(&ios)?;
-        for notice in ["OFL-AtkinsonHyperlegible.txt", "OFL-NotoSansKR.txt"] {
+        for notice in [
+            "OFL-AtkinsonHyperlegible.txt",
+            "OFL-AtkinsonHyperlegibleNext.txt",
+            "OFL-NotoSansKR.txt",
+        ] {
             fs::copy(engine.join("assets").join(notice), assets.join(notice))?;
         }
-        checked(
-            cargo_command()
-                .args(["build", "--lib", "--locked", "--manifest-path"])
-                .arg(engine.join("Cargo.toml"))
-                .arg("--target-dir")
-                .arg(&target)
-                .args(["--target", "wasm32-unknown-unknown", "--release"])
-                .output()?,
-            "Building the Rust renderer",
-        )?;
-        checked(
-            Command::new("wasm-bindgen")
-                .args(["--target", "web", "--out-dir"])
-                .arg(&assets)
-                .arg(target.join("wasm32-unknown-unknown/release/pilotclaw_engine.wasm"))
-                .output()?,
-            "Generating browser bindings",
-        )?;
+        with_wasm_target(workspace, "wasm32-unknown-unknown", |manifest, target| {
+            checked(
+                cargo_command()
+                    .args(["build", "--lib", "--locked", "--manifest-path"])
+                    .arg(manifest)
+                    .arg("--target-dir")
+                    .arg(target)
+                    .args(["--target", "wasm32-unknown-unknown", "--release"])
+                    .output()?,
+                "Building the Rust renderer",
+            )?;
+            checked(
+                Command::new("wasm-bindgen")
+                    .args(["--target", "web", "--out-dir"])
+                    .arg(&assets)
+                    .arg(target.join("wasm32-unknown-unknown/release/pilotclaw_engine.wasm"))
+                    .output()?,
+                "Generating browser bindings",
+            )?;
+            Ok(())
+        })?;
 
         let wasi_package = scratch.join("wasi");
         fs::create_dir(&wasi_package)?;
@@ -606,6 +1129,7 @@ let package = Package(
         checked(
             Command::new("npm")
                 .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+                .env("TMPDIR", &wasi_package)
                 .current_dir(&wasi_package)
                 .output()?,
             "Installing the browser WASI adapter",
@@ -614,6 +1138,17 @@ let package = Package(
             &wasi_package.join("node_modules/@bjorn3/browser_wasi_shim/dist"),
             &ios.join("wasi"),
         )?;
+        for path in images
+            .iter()
+            .filter_map(PublishedImage::path)
+            .map(Path::new)
+            .chain(resources.iter().map(PathBuf::as_path))
+        {
+            let destination = ios.join(path);
+            fs::create_dir_all(destination.parent().ok_or("Missing resource directory")?)?;
+            fs::copy(scratch.join(path), destination)?;
+        }
+        fs::copy(scratch.join("images.json"), ios.join("images.json"))?;
         let draft = ios.join(format!(
             ".{}.wasm",
             scratch
@@ -624,6 +1159,168 @@ let package = Package(
         let size = fs::copy(app, &draft)?;
         fs::rename(&draft, ios.join("App.wasm"))?;
         Ok(size)
+    }
+
+    fn stage_assets(sources: &Sources, scratch: &Path) -> Result<StagedAssets> {
+        #[cfg(target_os = "macos")]
+        if let Some(catalogs) = &sources.catalogs {
+            return asset_catalog::stage(&sources.root, catalogs, scratch);
+        }
+
+        let resources = sources.root.join("Resources");
+        let mut images = StagedAssets::default();
+        if !resources.try_exists()? {
+            return Ok(images);
+        }
+        if !fs::symlink_metadata(&resources)?.is_dir() {
+            return Err("Resources must be a directory inside the selected app.".into());
+        }
+        let mut paths = Vec::new();
+        collect_resources(
+            &sources.root,
+            &resources,
+            |path| raster::format(path).is_some(),
+            &mut paths,
+        )?;
+        paths.sort();
+        for path in paths {
+            let name = image_name(&path)?;
+            let raster = stage_raster(&sources.root.join(&path), &scratch.join(path), None)?;
+            images
+                .resources
+                .insert(name.clone(), raster::ImageResource::Raster(raster));
+            images.manifest.push(PublishedImage::File(name));
+        }
+        Ok(images)
+    }
+
+    fn stage_fonts(sources: &Sources, scratch: &Path) -> Result<StagedFonts> {
+        #[cfg(target_os = "macos")]
+        let selected = sources.font_paths.as_deref();
+        #[cfg(not(target_os = "macos"))]
+        let selected: Option<&[PathBuf]> = None;
+
+        let mut discovered = Vec::new();
+        let paths = if let Some(paths) = selected {
+            paths
+        } else {
+            let resources = sources.root.join("Resources");
+            if resources.try_exists()? {
+                if !fs::symlink_metadata(&resources)?.is_dir() {
+                    return Err("Resources must be a directory inside the selected app.".into());
+                }
+                collect_resources(&sources.root, &resources, is_font, &mut discovered)?;
+                discovered.sort();
+            }
+            &discovered
+        };
+        let mut fonts = StagedFonts::default();
+        if !paths.is_empty() {
+            fs::create_dir(scratch.join("fonts"))?;
+        }
+        for (index, path) in paths.iter().enumerate() {
+            let source = sources.root.join(path);
+            let data = fs::read(&source)?;
+            let staged = PathBuf::from(format!("fonts/{index}.font"));
+            fs::write(scratch.join(&staged), &data)?;
+            fonts.resources.register(data).map_err(|error| {
+                format!(
+                    "Could not register bundled font {}. {error}",
+                    path.display()
+                )
+            })?;
+            fonts.paths.push(staged);
+        }
+        Ok(fonts)
+    }
+
+    fn stage_privacy_manifests(sources: &Sources, scratch: &Path) -> Result<Vec<PathBuf>> {
+        stage_resource_files(&sources.root, &sources.privacy_manifests, scratch)
+    }
+
+    fn stage_bundle_files(sources: &Sources, bundle: &Path) -> Result<Vec<PathBuf>> {
+        fs::create_dir_all(bundle)?;
+        stage_resource_files(&sources.root, &sources.bundle_files, bundle)
+    }
+
+    fn stage_resource_files(
+        root: &Path,
+        input: &BTreeMap<PathBuf, PathBuf>,
+        output: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::with_capacity(input.len());
+        for (destination, source) in input {
+            let source = root.join(source).canonicalize()?;
+            if !source.starts_with(root) || !source.is_file() {
+                return Err(format!(
+                    "Bundle resource {} must be a file inside the selected Xcode input.",
+                    source.display()
+                )
+                .into());
+            }
+            let staged = output.join(destination);
+            fs::create_dir_all(staged.parent().ok_or("Missing bundle resource directory")?)?;
+            fs::copy(source, staged)?;
+            files.push(destination.clone());
+        }
+        Ok(files)
+    }
+
+    fn is_font(path: &Path) -> bool {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("ttf") || extension.eq_ignore_ascii_case("otf")
+            })
+    }
+
+    fn stage_raster(
+        source: &Path,
+        staged: &Path,
+        catalog_scale: Option<u8>,
+    ) -> Result<raster::Raster> {
+        let name = source.to_str().ok_or("Image paths must be valid UTF-8.")?;
+        let image = raster::decode(name, BufReader::new(fs::File::open(source)?))?;
+        fs::create_dir_all(staged.parent().ok_or("Missing image directory")?)?;
+        fs::copy(source, staged)?;
+        Ok(raster::Raster {
+            pixels: (image.width(), image.height()),
+            catalog_size: catalog_scale.map(|scale| {
+                let scale = f64::from(scale);
+                (
+                    f64::from(image.width()) / scale,
+                    f64::from(image.height()) / scale,
+                )
+            }),
+        })
+    }
+
+    fn image_name(path: &Path) -> Result<String> {
+        let segments = path
+            .iter()
+            .map(|segment| segment.to_str().ok_or("Image paths must be valid UTF-8."));
+        Ok(segments
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .join("/"))
+    }
+
+    fn collect_resources(
+        root: &Path,
+        directory: &Path,
+        includes: fn(&Path) -> bool,
+        paths: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+            if file_type.is_dir() {
+                collect_resources(root, &path, includes, paths)?;
+            } else if file_type.is_file() && includes(&path) {
+                paths.push(path.strip_prefix(root)?.to_owned());
+            }
+        }
+        Ok(())
     }
 
     fn copy_tree(source: &Path, destination: &Path) -> Result<()> {

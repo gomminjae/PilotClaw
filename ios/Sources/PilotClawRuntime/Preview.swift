@@ -1,17 +1,161 @@
 #if os(WASI)
 import Foundation
+import Synchronization
 import WASILibc
 
 package indirect enum Element: Encodable {
-    case text(id: UInt32, label: String, ink: [UInt8]? = nil)
-    case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil)
-    case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil)
-    case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil)
-    case stack(axis: String, alignment: String, spacing: Int, children: [Element])
+    case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?)
+    case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
+    case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
+    case accessibilityLabel(label: String, child: Element)
+    case accessibilityHidden(child: Element)
+    case hitTestingDisabled(child: Element)
+    case drag(id: UInt32, minimumDistance: Double, child: Element)
+    case offset(x: Double, y: Double, child: Element)
+    case layer(front: Bool, horizontal: String, vertical: String, child: Element, decoration: Element)
+    case color(id: UInt32, rgba: [UInt8])
+    case foreground(rgba: [UInt8], child: Element)
+    case background(id: UInt32, rgba: [UInt8], child: Element)
+    case text(id: UInt32, label: String, ink: [UInt8]? = nil, font: FontSpec? = nil, layout: TextLayoutSpec? = nil, spans: [TextSpan]? = nil)
+    case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil, labelFrame: FrameSpec? = nil, font: FontSpec? = nil, plain: Bool? = nil)
+    case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil, child: Element)
+    case grid(columns: [GridColumn], alignment: String, spacing: Double, children: [Element])
+    case frame(spec: FrameSpec, child: Element)
+    case fixedSize(horizontal: Bool, vertical: Bool, child: Element)
+    case spacer(minLength: Int?)
+    case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
+    case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
+    case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
+    case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
     case scroll(child: Element)
     case fill(id: UInt32, rgba: [UInt8])
     case positioned(width: Double, height: Double, children: [PositionedElement])
+    case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
+    case webView(id: UInt32, document: WebDocument)
+}
+
+package struct TextLayoutSpec: Encodable {
+    let lineLimit: Int?
+
+    package init(lineLimit: Int?) {
+        self.lineLimit = lineLimit
+    }
+}
+
+package struct TextSpan: Encodable {
+    let text: String
+    let font: FontSpec?
+
+    package init(text: String, font: FontSpec?) {
+        self.text = text
+        self.font = font
+    }
+}
+
+package struct GridColumn: Encodable {
+    let kind: String
+    let minimum: Double
+    let maximum: Double?
+    let spacing: Double
+    let horizontal: String
+    let vertical: String
+
+    package init(kind: String, minimum: Double, maximum: Double?, spacing: Double,
+                 horizontal: String, vertical: String) {
+        self.kind = kind
+        self.minimum = minimum
+        self.maximum = maximum == .infinity ? nil : maximum
+        self.spacing = spacing
+        self.horizontal = horizontal
+        self.vertical = vertical
+    }
+}
+
+package struct FontSpec: Encodable {
+    let size: Double
+    let name: String?
+    let weight: UInt16?
+
+    package init(size: Double, name: String?, weight: UInt16?) {
+        self.size = size
+        self.name = name
+        self.weight = weight
+    }
+}
+
+package struct ShapeSpec: Encodable {
+    let radius: Double
+    let continuous: Bool
+    let isCircle: Bool
+
+    package init(radius: Double = 0, continuous: Bool = false, isCircle: Bool = false) {
+        self.radius = radius
+        self.continuous = continuous
+        self.isCircle = isCircle
+    }
+}
+
+package struct AnimationSpec: Encodable {
+    package enum Curve: String, Encodable {
+        case linear, easeIn, easeOut, easeInOut
+    }
+
+    let curve: Curve
+    let duration: Double
+
+    package init(curve: Curve, duration: Double) {
+        self.curve = curve
+        self.duration = duration
+    }
+}
+
+package struct StrokeSpec: Encodable {
+    let width: Double
+    let inset: Bool
+    let cap: String
+    let join: String
+    let dash: [Double]
+    let phase: Double
+
+    package init(width: Double, inset: Bool, cap: String, join: String, dash: [Double], phase: Double) {
+        self.width = width
+        self.inset = inset
+        self.cap = cap
+        self.join = join
+        self.dash = dash
+        self.phase = phase
+    }
+}
+
+package struct FrameSpec: Encodable {
+    let horizontal: FrameDimension
+    let vertical: FrameDimension
+    let horizontalAlignment: String
+    let verticalAlignment: String
+
+    package init(horizontal: FrameDimension, vertical: FrameDimension, horizontalAlignment: String, verticalAlignment: String) {
+        self.horizontal = horizontal
+        self.vertical = vertical
+        self.horizontalAlignment = horizontalAlignment
+        self.verticalAlignment = verticalAlignment
+    }
+}
+
+package struct FrameDimension: Encodable {
+    let fixed: Double?
+    let minimum: Double?
+    let ideal: Double?
+    let maximum: Double?
+    let unbounded: Bool
+
+    package init(fixed: Double?, minimum: Double?, ideal: Double?, maximum: Double?) {
+        self.fixed = fixed
+        self.minimum = minimum
+        self.ideal = ideal
+        self.maximum = maximum == .infinity ? nil : maximum
+        self.unbounded = maximum == .infinity
+    }
 }
 
 package struct PositionedElement: Encodable {
@@ -33,17 +177,111 @@ package struct PositionedElement: Encodable {
 package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
+    case drag(@MainActor (_ start: CGPoint, _ location: CGPoint, _ ended: Bool) -> Void)
+    case web(@MainActor (WebEvent) -> Void)
+}
+
+private struct DragEvent: Decodable {
+    let startX: Double
+    let startY: Double
+    let x: Double
+    let y: Double
+    let ended: Bool
+}
+
+@c(pilotclaw_app_drag)
+public func dragApp(_ id: UInt32, _ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        guard case .drag(let action) = Preview.controls[id], length <= 1024 else { return 0 }
+        do {
+            guard let bytes = try readInput(length: Int(length)) else {
+                return Preview.failure("Incomplete drag event.")
+            }
+            let value = try JSONDecoder().decode(DragEvent.self, from: bytes)
+            action(CGPoint(x: value.startX, y: value.startY), CGPoint(x: value.x, y: value.y), value.ended)
+            return Preview.publish(onlyIfChanged: !value.ended)
+        } catch {
+            return Preview.failure("Invalid drag event: \(error)")
+        }
+    }
+}
+
+package struct WebDocument: Encodable {
+    package let generation: UInt32
+    package let html: String
+    package let baseURL: String?
+    package let scrollEnabled: Bool
+    package let scripts: [WebScript]
+    package let handlers: [String: [String]]
+    package let calls: [WebCall]
+
+    package init(generation: UInt32, html: String, baseURL: String?, scrollEnabled: Bool,
+                 scripts: [WebScript], handlers: [String: [String]], calls: [WebCall]) {
+        self.generation = generation
+        self.html = html
+        self.baseURL = baseURL
+        self.scrollEnabled = scrollEnabled
+        self.scripts = scripts
+        self.handlers = handlers
+        self.calls = calls
+    }
+}
+
+package struct WebScript: Encodable, Sendable {
+    package let source: String
+    package let world: String
+    package let atStart: Bool
+    package init(source: String, world: String, atStart: Bool) {
+        self.source = source
+        self.world = world
+        self.atStart = atStart
+    }
+}
+
+package struct WebCall: Encodable {
+    package let id: UInt32
+    package let source: String
+    package let world: String
+    package let arguments: String
+    package init(id: UInt32, source: String, world: String, arguments: String) {
+        self.id = id
+        self.source = source
+        self.world = world
+        self.arguments = arguments
+    }
+}
+
+package struct WebEvent: Decodable {
+    package let generation: UInt32
+    package let kind: String
+    package let world: String?
+    package let name: String?
+    package let body: String?
+    package let callID: UInt32?
+    package let error: String?
 }
 
 package struct Screen {
     let title: String
     let root: Element
     let controls: [UInt32: Control]
+    let navigationPages: [UInt32]?
+    let animation: AnimationSpec?
+    let hasUIViews: Bool
+    let didPublish: (@MainActor (_ published: Bool) -> Void)?
 
-    package init(title: String, root: Element, controls: [UInt32: Control]) {
+    package init(
+        title: String, root: Element, controls: [UInt32: Control],
+        navigationPages: [UInt32]? = nil, animation: AnimationSpec? = nil, hasUIViews: Bool = false,
+        didPublish: (@MainActor (_ published: Bool) -> Void)? = nil
+    ) {
         self.title = title
         self.root = root
         self.controls = controls
+        self.navigationPages = navigationPages
+        self.animation = animation
+        self.hasUIViews = hasUIViews
+        self.didPublish = didPublish
     }
 }
 
@@ -55,23 +293,153 @@ package struct PreviewFailure: Error, CustomStringConvertible {
     }
 }
 
+package struct NamedImage: Decodable, Sendable {
+    package let path: String
+    package let width: Double
+    package let height: Double
+    package let scale: Double?
+    fileprivate let variants: [NamedImage]?
+
+    fileprivate func variant(for displayScale: Double) -> NamedImage? {
+        guard let variants else { return nil }
+        let ascendingScale: (NamedImage, NamedImage) -> Bool = { ($0.scale ?? 1) < ($1.scale ?? 1) }
+        return variants.filter { ($0.scale ?? 1) >= displayScale }.min(by: ascendingScale)
+            ?? variants.max(by: ascendingScale)
+    }
+}
+
+package enum PreviewImages {
+    private static let decoded = Mutex<[String: NamedImage]>([:])
+
+    package static func image(named name: String) -> NamedImage? {
+        let scale = PreviewPreferences.displayScale
+        return decoded.withLock { names in
+            guard let image = names[name] else { return nil }
+            return image.variant(for: scale) ?? image
+        }
+    }
+
+    static func resource(_ path: String) -> String {
+        let prefix = "Resources/"
+        guard path.hasPrefix(prefix) else { return path }
+        let name = String(path.dropFirst(prefix.count))
+        let scale = PreviewPreferences.displayScale
+        return decoded.withLock { $0[name]?.variant(for: scale)?.path ?? path }
+    }
+
+    fileprivate static func configure(_ input: Data) throws {
+        struct ImageIndex: Decodable {
+            let names: [String: NamedImage]
+            let fontNames: Set<String>?
+            let colors: [String: PreviewColors.NamedColor]?
+        }
+        let images = try JSONDecoder().decode(ImageIndex.self, from: input)
+        decoded.withLock { $0 = images.names }
+        PreviewFonts.names.withLock { $0 = images.fontNames ?? [] }
+        PreviewColors.names.withLock { $0 = images.colors ?? [:] }
+    }
+}
+
+package enum PreviewColors {
+    package struct NamedColor: Decodable, Sendable {
+        private let light: [UInt8]
+        private let dark: [UInt8]
+
+        package func rgba(darkAppearance: Bool) -> SIMD4<UInt8>? {
+            let components = darkAppearance ? dark : light
+            guard components.count == 4 else { return nil }
+            return SIMD4(components[0], components[1], components[2], components[3])
+        }
+    }
+
+    fileprivate static let names = Mutex<[String: NamedColor]>([:])
+
+    package static func color(named name: String) -> NamedColor? {
+        names.withLock { $0[name] }
+    }
+}
+
+package enum PreviewFonts {
+    fileprivate static let names = Mutex<Set<String>>([])
+
+    package static func contains(_ name: String) -> Bool {
+        names.withLock { $0.contains(name) }
+    }
+}
+
 @MainActor
 package enum Preview {
+    private static var nextViewID: UInt32 = 1
+    private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
+    private nonisolated static let openURLs = Mutex<[String]>([])
+    package static var viewportSize: CGSize { viewport }
+
+    package nonisolated static func openURL(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto", "tel"].contains(scheme) else { return }
+        openURLs.withLock { $0.append(url.absoluteString) }
+    }
+
+    package static func allocateViewID() -> UInt32 {
+        let id = nextViewID
+        nextViewID += 1
+        return id
+    }
+
+    package static func uiViewProposal(_ id: UInt32) -> UIViewProposal? {
+        uiViewProposals[id]
+    }
+
+    fileprivate static func publish(withUIProposals proposals: [UIViewProposal]) -> Int32 {
+        uiViewProposals = Dictionary(proposals.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return publish()
+    }
     private static var render: (@MainActor (CGSize) throws -> Screen)?
     fileprivate static var viewport = CGSize.zero
     fileprivate static var controls: [UInt32: Control] = [:]
+    private static var lastPublished: Data?
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }()
 
     package static func open(_ render: @escaping @MainActor (CGSize) throws -> Screen) {
         self.render = render
         controls = [:]
+        uiViewProposals = [:]
+        openURLs.withLock { $0.removeAll() }
+        lastPublished = nil
     }
 
-    fileprivate static func publish() -> Int32 {
+    fileprivate static func publish(onlyIfChanged: Bool = false) -> Int32 {
         do {
             guard let render else { throw PreviewFailure("The app did not open a window.") }
+            PreviewRemoteImages.beginFrame()
+            PreviewBitmaps.beginFrame()
             let screen = try render(viewport)
-            guard send(Frame(title: screen.title, root: screen.root)) else { return -1 }
+            let bitmaps = PreviewBitmaps.finishFrame()
+            var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages)
+            if screen.hasUIViews { frame.hasUIViews = true }
+            frame.remoteImages = PreviewRemoteImages.finishFrame()
+            frame.bitmapIDs = bitmaps.ids
+            frame.httpRequests = PreviewHTTP.requests()
+            frame.openURLs = openURLs.withLock { urls in
+                guard !urls.isEmpty else { return nil }
+                let pending = urls
+                urls.removeAll()
+                return pending
+            }
+            let data = try encoder.encode(frame)
+            let published = !onlyIfChanged || data != lastPublished
+            if published {
+                frame.animation = screen.animation
+                frame.bitmapUploads = bitmaps.uploads
+                let message = frame.animation == nil && frame.bitmapUploads == nil ? data : try encoder.encode(frame)
+                guard send(message) else { return -1 }
+                lastPublished = data
+            }
             controls = screen.controls
+            screen.didPublish?(published)
             return 0
         } catch {
             return failure(String(describing: error))
@@ -79,12 +447,13 @@ package enum Preview {
     }
 
     fileprivate static func failure(_ message: String) -> Int32 {
-        _ = send(Frame(error: message))
+        if let data = try? encoder.encode(Frame(error: message)) {
+            _ = send(data)
+        }
         return -1
     }
 
-    private static func send(_ frame: Frame) -> Bool {
-        guard let data = try? JSONEncoder().encode(frame) else { return false }
+    private static func send(_ data: Data) -> Bool {
         print("\nPILOTCLAW_FRAME \(String(decoding: data, as: UTF8.self))")
         return fflush(nil) == 0
     }
@@ -93,10 +462,71 @@ package enum Preview {
 private struct Frame: Encodable {
     var title: String?
     var root: Element?
+    var navigationPages: [UInt32]?
+    var hasUIViews: Bool?
     var error: String?
+    var animation: AnimationSpec?
+    var remoteImages: [RemoteImageRequest]?
+    var bitmapIDs: [UInt32]?
+    var bitmapUploads: [BitmapUpload]?
+    var httpRequests: [HTTPRequest]?
+    var openURLs: [String]?
+}
+
+@c(pilotclaw_app_web_event)
+public func webAppEvent(_ id: UInt32, _ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        guard case .web(let action) = Preview.controls[id], length <= 1_048_576 else { return 0 }
+        do {
+            guard let length = Int(exactly: length), let bytes = try readInput(length: length) else {
+                return Preview.failure("Incomplete web view event.")
+            }
+            action(try JSONDecoder().decode(WebEvent.self, from: bytes))
+            return Preview.publish(onlyIfChanged: true)
+        } catch {
+            return Preview.failure("Invalid web view event: \(error)")
+        }
+    }
+}
+
+package struct UIViewProposal: Decodable {
+    let id: UInt32
+    package let width: Double?
+    package let height: Double?
+}
+
+@c(pilotclaw_app_layout_views)
+public func layoutAppViews(_ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        do {
+            guard let length = Int(exactly: length), let bytes = try readInput(length: length) else {
+                return Preview.failure("Incomplete UIKit view layout proposals.")
+            }
+            let proposals = try JSONDecoder().decode([UIViewProposal].self, from: bytes)
+            return Preview.publish(withUIProposals: proposals)
+        } catch {
+            return Preview.failure("Invalid UIKit view layout proposals: \(error)")
+        }
+    }
 }
 
 // The single-threaded WASIp1 host calls these synchronously on the same executor as the app entry point.
+@c(pilotclaw_app_set_images)
+public func configureAppImages(_ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        do {
+            guard let length = Int(exactly: length),
+                  let bytes = try readInput(length: length) else {
+                return Preview.failure("Incomplete bundled image index.")
+            }
+            try PreviewImages.configure(bytes)
+            return 0
+        } catch {
+            return Preview.failure("Could not configure bundled images: \(error)")
+        }
+    }
+}
+
 @c(pilotclaw_app_mount)
 public func mountApp(_ width: UInt32, _ height: UInt32) -> Int32 {
     MainActor.assumeIsolated {
@@ -105,6 +535,14 @@ public func mountApp(_ width: UInt32, _ height: UInt32) -> Int32 {
         }
         Preview.viewport = CGSize(width: Double(width), height: Double(height))
         return Preview.publish()
+    }
+}
+
+@c(pilotclaw_app_refresh)
+public func refreshApp() -> Int32 {
+    MainActor.assumeIsolated {
+        guard Preview.viewport.width > 0 else { return 0 }
+        return Preview.publish(onlyIfChanged: true)
     }
 }
 
@@ -130,11 +568,8 @@ public func editApp(_ id: UInt32, _ length: Int32) -> Int32 {
         }
 
         do {
-            var bytes: [UInt8] = []
-            while bytes.count < Int(length) {
-                guard let chunk = try FileHandle.standardInput.read(upToCount: Int(length) - bytes.count),
-                      !chunk.isEmpty else { return Preview.failure("Incomplete text field input.") }
-                bytes.append(contentsOf: chunk)
+            guard let bytes = try readInput(length: Int(length)) else {
+                return Preview.failure("Incomplete text field input.")
             }
             guard let value = String(bytes: bytes, encoding: .utf8) else {
                 return Preview.failure("Invalid UTF-8 text field input.")
@@ -145,5 +580,14 @@ public func editApp(_ id: UInt32, _ length: Int32) -> Int32 {
             return Preview.failure("Could not read text field input: \(error)")
         }
     }
+}
+func readInput(length: Int) throws -> Data? {
+    var bytes = Data()
+    while bytes.count < length {
+        guard let chunk = try FileHandle.standardInput.read(upToCount: min(65_536, length - bytes.count)),
+              !chunk.isEmpty else { return nil }
+        bytes.append(chunk)
+    }
+    return bytes
 }
 #endif

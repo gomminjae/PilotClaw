@@ -5,7 +5,10 @@ import SwiftUI
 struct PreviewApp: App {
     var body: some Scene {
         WindowGroup {
-            Text("Other Xcode target")
+            VStack {
+                Image("PreviewArt/Badge")
+                Text("Other Xcode target")
+            }
         }
     }
 }
