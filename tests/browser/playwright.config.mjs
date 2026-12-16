@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
+const linuxCI = Boolean(process.env.CI) && process.platform === "linux";
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 export default defineConfig({
@@ -10,7 +11,21 @@ export default defineConfig({
   workers: 1,
   timeout: 60_000,
   use: {
-    channel: "chrome",
+    channel: linuxCI ? "chromium" : "chrome",
+    ...(linuxCI ? {
+      launchOptions: {
+        // The Ubuntu runner uses SwiftShader to draw WebGPU canvases without a GPU.
+        args: [
+          "--enable-unsafe-webgpu",
+          "--use-angle=swiftshader",
+          "--enable-unsafe-swiftshader",
+          "--use-vulkan=swiftshader",
+          "--enable-features=Vulkan",
+        ],
+      },
+    } : {}),
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
     actionTimeout: 10_000,
     navigationTimeout: 15_000,
   },
