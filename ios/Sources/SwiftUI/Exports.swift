@@ -1,8 +1,7 @@
 @_exported import SwiftOpenUI
 
 #if os(WASI)
-@_exported import protocol Combine.ObservableObject
-@_exported import typealias Combine.Published
+@_exported import Combine
 @_exported import struct Foundation.CGFloat
 @_exported import struct Foundation.CGSize
 @_exported import class UIKit.UIColor

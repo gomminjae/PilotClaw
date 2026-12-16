@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
 const linuxCI = Boolean(process.env.CI) && process.platform === "linux";
+const browserGroup = process.env.PILOTCLAW_BROWSER_GROUP;
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 export default defineConfig({
@@ -30,6 +31,7 @@ export default defineConfig({
     navigationTimeout: 15_000,
   },
   projects: [
+    previewProject("ios-navigation", 8034),
     previewProject("ios-checklist", 8010),
     previewProject("uikit-guests", 8011),
     previewProject("uikit-images", 8023),
@@ -63,7 +65,6 @@ export default defineConfig({
     previewProject("ios-accessibility", 8043),
     previewProject("ios-accessibility", 8044, { exported: true }),
     previewProject("ios-grid", 8032),
-    previewProject("ios-navigation", 8034),
     previewProject("ios-fullscreen-cover", 8093),
     previewProject("ios-observable", 8081),
     previewProject("ios-publisher", 8082),
@@ -82,7 +83,7 @@ export default defineConfig({
       }),
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
     ] : []),
-  ],
+  ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
 function previewProject(example, port, { exported = false, target, input, staticKingfisher = false } = {}) {

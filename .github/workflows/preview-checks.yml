@@ -21,9 +21,13 @@ jobs:
         run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
 
   browser:
-    name: SwiftUI and UIKit browser tests
+    name: SwiftUI and UIKit browser tests (${{ matrix.group }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -60,12 +64,16 @@ jobs:
         working-directory: tests/browser
         env:
           DEBUG: pw:webserver
-        run: npm test
+          PILOTCLAW_BROWSER_GROUP: ${{ matrix.group }}
+        shell: bash
+        run: npm test 2>&1 | tee browser-run.log
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-failures
-          path: tests/browser/test-results/
+          name: browser-failures-${{ matrix.group }}
+          path: |
+            tests/browser/test-results/
+            tests/browser/browser-run.log
           if-no-files-found: ignore
           retention-days: 7
