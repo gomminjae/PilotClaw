@@ -54,6 +54,8 @@ export default defineConfig({
     previewProject("ios-animation", 8042, { exported: true }),
     previewProject("ios-representable", 8070),
     previewProject("ios-representable", 8071, { exported: true }),
+    previewProject("ios-controller-representable", 8094),
+    previewProject("ios-controller-representable", 8095, { exported: true }),
     previewProject("ios-webkit", 8073),
     previewProject("ios-webkit", 8074, { exported: true }),
     previewProject("ios-drag", 8078),

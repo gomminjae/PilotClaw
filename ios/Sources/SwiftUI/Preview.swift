@@ -527,6 +527,9 @@ private struct Render {
         case let representable as any UIViewRepresentable:
             restoreState(of: view, identity: identity)
             return try renderUIView(representable, identity: identity, enabled: enabled)
+        case let representable as any UIViewControllerRepresentable:
+            restoreState(of: view, identity: identity)
+            return try renderUIViewController(representable, identity: identity, enabled: enabled)
         case let ratio as AspectRatioView<Image>:
             return try renderImage(ratio.content, id: id(for: identity), aspectRatio: ratio.ratio,
                                    contentMode: ratio.contentMode == .fit ? "fit" : "fill")
@@ -778,9 +781,25 @@ private struct Render {
     private mutating func renderUIView<R: UIViewRepresentable>(
         _ representable: R, identity: ViewIdentity, enabled: Bool
     ) throws -> Element {
-        let host = previousUIViews[identity] as? PreviewUIView<R> ?? PreviewUIView(representable)
+        let host = previousUIViews[identity] as? PreviewUIView<R.UIViewType, R.Coordinator>
+            ?? PreviewUIView(representable)
         uiViews[identity] = host
-        let (tree, actions) = try host.render(representable, id: id(for: identity), enabled: enabled)
+        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled)
+        return collectUIKitControls(snapshot)
+    }
+
+    private mutating func renderUIViewController<R: UIViewControllerRepresentable>(
+        _ representable: R, identity: ViewIdentity, enabled: Bool
+    ) throws -> Element {
+        let host = previousUIViews[identity] as? PreviewUIView<R.UIViewControllerType, R.Coordinator>
+            ?? PreviewUIView(representable)
+        uiViews[identity] = host
+        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled)
+        return collectUIKitControls(snapshot)
+    }
+
+    private mutating func collectUIKitControls(_ snapshot: (Element, [UInt32: Control])) -> Element {
+        let (tree, actions) = snapshot
         let environment = getCurrentEnvironment()
         for (id, action) in actions {
             switch action {
