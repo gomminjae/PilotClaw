@@ -646,6 +646,31 @@ mod tests {
     }
 
     #[test]
+    fn z_stack_uses_the_largest_child_and_aligns_front_content() {
+        let tree = r#"{"zStack":{"horizontal":"end","vertical":"end","children":[
+            {"frame":{"spec":{"horizontal":{"fixed":160},"vertical":{"fixed":110},
+                "horizontalAlignment":"center","verticalAlignment":"center"},
+                "child":{"color":{"id":1,"rgba":[12,34,56,255]}}}},
+            {"frame":{"spec":{"horizontal":{"fixed":60},"vertical":{"fixed":40},
+                "horizontalAlignment":"center","verticalAlignment":"center"},
+                "child":{"color":{"id":2,"rgba":[90,80,70,255]}}}}
+        ]}}"#;
+        let scene = Scene::from_tree(tree, 320, 420).expect("ZStack should lay out");
+        let nodes = scene.nodes();
+        assert_eq!(nodes.iter().map(|node| node.id).collect::<Vec<_>>(), [1, 2]);
+        let back = nodes[0].bounds;
+        let front = nodes[1].bounds;
+        assert_eq!(
+            (back.left, back.top, back.right, back.bottom),
+            (80.0, 155.0, 240.0, 265.0)
+        );
+        assert_eq!(
+            (front.left, front.top, front.right, front.bottom),
+            (180.0, 225.0, 240.0, 265.0)
+        );
+    }
+
+    #[test]
     fn rejects_a_node_with_empty_bounds() {
         let json = r#"{"nodes":[{"id":1,"bounds":{"left":4,"top":0,"right":4,"bottom":2},"rgb":[0,0,0]}]}"#;
         assert!(Scene::from_json(json).is_err());

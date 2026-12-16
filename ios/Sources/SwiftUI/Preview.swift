@@ -55,6 +55,7 @@ private final class Session {
     var controlIDs: [ViewIdentity: UInt32] = [:]
     var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var fullScreenCovers: [ActiveFullScreenCover] = []
 
     init(root: any View, title: String, delegate: (any ObservableObject)?) {
         self.root = root
@@ -73,7 +74,8 @@ private final class Session {
         let tree: Element
         do {
             tree = try withPreviewEnvironment(environment) {
-                try render.render(root, at: .root, enabled: true)
+                let root = try render.render(root, at: .root, enabled: true)
+                return try render.presentFullScreenCovers(over: root)
             }
         } catch {
             for (identity, view) in render.uiViews where uiViews[identity] == nil { view.dismantle() }
@@ -86,10 +88,18 @@ private final class Session {
         uiViews = render.uiViews
         let lifecycle = self.lifecycle
         let effects = render.lifecycleEffects
+        let remaining = Set(render.fullScreenCovers.map(\.identity))
+        let dismissals = fullScreenCovers.reversed().filter { !remaining.contains($0.identity) }.compactMap(\.onDismiss)
+        fullScreenCovers = render.fullScreenCovers
         return Screen(title: title, root: tree, controls: render.controls,
                       navigationPages: render.navigationPages, animation: animation ?? render.asyncImageAnimation,
                       hasUIViews: !uiViews.isEmpty) { published in
             lifecycle.update(effects, published: published)
+            if !dismissals.isEmpty {
+                Task { @MainActor in
+                    for dismiss in dismissals { dismiss() }
+                }
+            }
         }
     }
 }
@@ -128,6 +138,23 @@ extension HStack: PreviewStack {
     var axis: String { "horizontal" }
     var crossAlignment: String { alignment.previewAlignment }
     var stackSpacing: Double? { spacing == stackDefaultSpacing ? nil : Double(spacing) }
+}
+
+private protocol PreviewZStack {
+    var stackAlignment: Alignment { get }
+    var stackContent: any View { get }
+}
+
+extension ZStack: PreviewZStack {
+    fileprivate var stackAlignment: Alignment { alignment }
+    fileprivate var stackContent: any View { content }
+}
+
+extension IgnoresSafeAreaView: PreviewEnvironmentModifier {
+    var environmentContent: any View { content }
+
+    // The browser device viewport has no system-reserved insets.
+    func applying(to environment: EnvironmentValues) -> EnvironmentValues { environment }
 }
 
 extension VerticalAlignment {
@@ -456,6 +483,18 @@ private struct UnsupportedView: Error, CustomStringConvertible {
     var description: String { "Unsupported SwiftUI view: \(name)." }
 }
 
+private struct ActiveFullScreenCover {
+    let identity: ViewIdentity
+    let onDismiss: (@MainActor () -> Void)?
+}
+
+private struct PendingFullScreenCover {
+    let cover: ActiveFullScreenCover
+    let presentation: FullScreenPresentation
+    let environment: EnvironmentValues
+    let typography: FontContext
+}
+
 @MainActor
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
@@ -473,6 +512,9 @@ private struct Render {
     var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
     var navigationPages: [UInt32]?
     var lifecycleEffects: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
+    var fullScreenCovers: [ActiveFullScreenCover] = []
+    private var pendingCover: PendingFullScreenCover? = nil
+    private var hasCoverModifier = false
 
     mutating func render<V: View>(_ view: V, at path: ViewPath, enabled: Bool, typography: FontContext = FontContext()) throws -> Element {
         guard path.components.count < 64 else {
@@ -532,6 +574,20 @@ private struct Render {
         case let modifier as any PreviewHitTesting:
             let child = try render(modifier.hitTestingContent, at: childPath, enabled: enabled, typography: typography)
             return modifier.hitTestingAllowed ? child : .hitTestingDisabled(child: child)
+        case let modifier as any PreviewFullScreenCover:
+            hasCoverModifier = true
+            if pendingCover == nil, let presentation = modifier.presentation() {
+                let path = path.appending(.child(1)).appending(.element(presentation.key))
+                let environment = getCurrentEnvironment()
+                let onDismiss = modifier.onDismiss.map { dismiss in
+                    { @MainActor in withPreviewEnvironment(environment, dismiss) }
+                }
+                let cover = ActiveFullScreenCover(identity: ViewIdentity(path: path, type: V.self),
+                                                   onDismiss: onDismiss)
+                pendingCover = PendingFullScreenCover(cover: cover, presentation: presentation,
+                                                       environment: environment, typography: typography)
+            }
+            return try render(modifier.presentingContent, at: childPath, enabled: enabled, typography: typography)
         case let modifier as any PreviewGestureModifier:
             return try renderGesture(modifier, identity: identity, childPath: childPath,
                                      enabled: enabled, typography: typography)
@@ -654,6 +710,12 @@ private struct Render {
             let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
             return .stack(axis: stack.axis, alignment: stack.crossAlignment,
                           spacing: stack.stackSpacing, children: children)
+        case let stack as any PreviewZStack:
+            let content = stack.stackContent
+            let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
+            let (horizontal, vertical) = stack.stackAlignment.previewAxes
+            return .zStack(horizontal: horizontal, vertical: vertical, children: children)
         case let grid as any PreviewGrid:
             guard grid.gridPins.isEmpty else {
                 throw UnsupportedView(name: "LazyVGrid with pinned sections")
@@ -676,6 +738,41 @@ private struct Render {
             restoreState(of: view, identity: identity)
             return try render(view.body, at: childPath, enabled: enabled, typography: typography)
         }
+    }
+
+    mutating func presentFullScreenCovers(over root: Element) throws -> Element {
+        guard hasCoverModifier else { return root }
+        var displayed = root
+        var pages = navigationPages ?? [id(for: ViewIdentity(path: .root, type: ActiveFullScreenCover.self))]
+        while let request = pendingCover {
+            pendingCover = nil
+            navigation = nil
+            navigationPages = nil
+            controls.removeAll()
+            lifecycleEffects.removeAll { _, _, effect in
+                switch effect {
+                case .receive, .change: return false
+                default: return true
+                }
+            }
+            fullScreenCovers.append(request.cover)
+            var environment = request.environment.setting(
+                \.dismiss, to: DismissAction(handler: request.presentation.dismiss)
+            )
+            environment.isPresented = true
+            let path = request.cover.identity.path
+            let child = try withPreviewEnvironment(environment) {
+                try render(request.presentation.content(), at: path.appending(.child(0)),
+                           enabled: true, typography: request.typography)
+            }
+            let background = id(for: ViewIdentity(path: path.appending(.child(1)), type: Color.self))
+            displayed = .background(id: background, rgba: Color(uiColor: .systemBackground).previewRGBA,
+                                    child: navigationFrame(child: child))
+            pages.append(id(for: request.cover.identity))
+            pages.append(contentsOf: navigationPages ?? [])
+        }
+        navigationPages = pages
+        return displayed
     }
 
     private mutating func renderUIView<R: UIViewRepresentable>(
@@ -764,6 +861,7 @@ private struct Render {
 
         let surroundingControls = controls
         let surroundingEffectCount = lifecycleEffects.count
+        let surroundingCover = pendingCover
         let routes = binding.wrappedValue.elements.map(NavigationRoute.init)
         let outerPages = navigationPages
         let inheritedEnvironment = getCurrentEnvironment()
@@ -785,6 +883,7 @@ private struct Render {
             context.bar = NavigationBar(displayMode: displayMode)
             controls = surroundingControls
             lifecycleEffects.removeSubrange(surroundingEffectCount...)
+            pendingCover = surroundingCover
             navigationPages = nil
             let environment = inheritedEnvironment.setting(\.dismiss, to: DismissAction(handler: pop))
             displayed = try withPreviewEnvironment(environment) {

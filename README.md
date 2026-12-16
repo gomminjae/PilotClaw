@@ -107,6 +107,8 @@ The Wasm preview supports Combine's core publishers through OpenCombine. A Swift
 
 SwiftUI apps can use `@UIApplicationDelegateAdaptor` for launch and scene connection callbacks. Observable delegates are available to views through `@EnvironmentObject`. The browser maps page visibility and focus to `@Environment(\.scenePhase)` for rendered views. [Application delegate adaptor](https://developer.apple.com/documentation/swiftui/uiapplicationdelegateadaptor) · [Scene phases](https://developer.apple.com/documentation/swiftui/scenephase)
 
+`fullScreenCover(isPresented:)` and `fullScreenCover(item:)` present a view across the browser viewport. The presented view can use `@Environment(\.dismiss)`; dismissing restores the presenting view's state, scroll position, and focus. A different item ID creates a new presentation. [Full-screen cover preview](examples/ios-fullscreen-cover/CoverApp.swift) · [Apple full-screen covers](https://developer.apple.com/documentation/swiftui/modal-presentations)
+
 SwiftUI `.onReceive` subscribes to Combine publishers with `Failure == Never`. A subscription stays active while a navigation page is covered and ends when its view leaves the hierarchy. When an opaque publisher value has no equality check, the preview reconnects it on a published frame. [Publisher preview](examples/ios-publisher/PublisherApp.swift), [Apple SwiftUI onReceive](https://developer.apple.com/documentation/swiftui/view/onreceive%28_%3Aperform%3A%29)
 
 SwiftUI previews honor foreground and solid color background modifiers, including opacity. Nested foreground colors take precedence and backgrounds follow the modified view bounds. See [the color preview](examples/ios-colors/ColorsApp.swift).

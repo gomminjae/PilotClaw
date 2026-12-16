@@ -137,6 +137,11 @@ enum Element {
         spacing: Option<f64>,
         children: Vec<Element>,
     },
+    ZStack {
+        horizontal: Alignment,
+        vertical: Alignment,
+        children: Vec<Element>,
+    },
     Padding {
         top: i32,
         bottom: i32,
@@ -589,6 +594,40 @@ impl Element {
                 spacing,
                 children,
             } => measure_stack(children, axis, alignment, spacing, proposal)?,
+            Self::ZStack {
+                horizontal,
+                vertical,
+                children,
+            } => {
+                let proposal = Proposal {
+                    spacer_axis: None,
+                    ..proposal
+                };
+                let children = children
+                    .into_iter()
+                    .map(|child| child.measure(proposal))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (width, height) = children
+                    .iter()
+                    .fold((0.0_f64, 0.0_f64), |(width, height), child| {
+                        (width.max(child.width), height.max(child.height))
+                    });
+                let positions = children
+                    .into_iter()
+                    .map(|child| {
+                        (
+                            horizontal.offset(width - child.width),
+                            vertical.offset(height - child.height),
+                            child,
+                        )
+                    })
+                    .collect();
+                Layout {
+                    width,
+                    height,
+                    content: Content::Group(positions),
+                }
+            }
             Self::Scroll { child } => {
                 let child = child.measure(Proposal {
                     height: None,
@@ -1110,6 +1149,21 @@ impl Element {
                     })
                 }
             }
+            Self::ZStack { children, .. } => children
+                .iter()
+                .map(|child| {
+                    child.limits(
+                        axis,
+                        Proposal {
+                            spacer_axis: None,
+                            ..proposal
+                        },
+                    )
+                })
+                .fold(Limits::fixed(0.0), |stack, child| Limits {
+                    min: stack.min.max(child.min),
+                    max: stack.max.max(child.max),
+                }),
             Self::HitTestingDisabled { child } | Self::Drag { child, .. } => {
                 child.limits(axis, proposal)
             }

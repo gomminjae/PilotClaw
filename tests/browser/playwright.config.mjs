@@ -47,6 +47,7 @@ export default defineConfig({
     previewProject("ios-accessibility", 8044, { exported: true }),
     previewProject("ios-grid", 8032),
     previewProject("ios-navigation", 8034),
+    previewProject("ios-fullscreen-cover", 8093),
     previewProject("ios-observable", 8081),
     previewProject("ios-publisher", 8082),
     previewProject("ios-async", 8035),

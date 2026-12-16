@@ -26,6 +26,7 @@ package indirect enum Element: Encodable {
     case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
     case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
+    case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
     case scroll(child: Element)
     case fill(id: UInt32, rgba: [UInt8])
