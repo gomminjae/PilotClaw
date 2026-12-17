@@ -72,3 +72,10 @@ button { margin-top: 12px; }
   white-space: nowrap;
 }
 #app-controls input:not(:focus)::placeholder { color: transparent; }
+#device[data-drag-gestures]:has(#scroll-viewport[data-axis="horizontal"]) {
+  touch-action: pan-x pinch-zoom;
+}
+#device[data-drag-gestures][data-multitouch-gestures],
+#device[data-drag-gestures][data-multitouch-gestures] #scroll-viewport {
+  touch-action: pan-x pan-y;
+}

@@ -97,7 +97,9 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 SwiftUI `.onAppear` and `.onDisappear` follow mounted views, including pages covered by navigation. A view's `.task` starts on appearance and is cancelled on disappearance. Use `.task(id:)` to cancel and restart it when an `Equatable` request changes. [Apple SwiftUI task](https://developer.apple.com/documentation/swiftui/view/task%28id%3Aname%3Apriority%3Afile%3Aline%3A_%3A%29)
 
-Drag a view with `.gesture(DragGesture())` to receive local positions and translation through `.onChanged` and `.onEnded`. Touch users can still scroll vertically. `.onChange(of:)` observes value changes while a view is mounted, and changing a view's `.id` resets its state. See [the drag preview](examples/ios-drag/DragApp.swift).
+SwiftUI previews recognize `TapGesture`, `SpatialTapGesture`, `LongPressGesture`, and `DragGesture`, including tap counts, press duration and movement tolerance, and local or global gesture positions. Use `MagnifyGesture` and `RotateGesture` with two touch points. The corresponding legacy magnification and rotation gestures also work. `.simultaneousGesture` can observe a gesture alongside a view action, and `.highPriorityGesture` can consume a pointer interaction before the underlying button. `@GestureState` with `.updating` resets temporary values when the gesture ends or is cancelled. [Gestures preview](examples/ios-gestures/GesturesApp.swift)
+
+Drag a view with `.gesture(DragGesture())` to receive positions and translation through `.onChanged` and `.onEnded`. Touch users can still scroll vertically. The preview gives the drag value a browser-derived velocity and position estimate. `.onChange(of:)` observes value changes while a view is mounted, and changing a view's `.id` resets its state. [Drag preview](examples/ios-drag/DragApp.swift)
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-task-lifecycle 8037
@@ -186,6 +188,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
 
 For programmatic button handlers, use `addAction(_:for:)` with a `UIAction`. The selector-based `addTarget(_:action:for:)` fixture passes Apple SDK type-checking and fails at Wasm compilation. See the [target–action fixtures and reproduction steps](examples/uikit-target-action/README.md).
+
+UIKit previews can attach tap, long-press, pan, swipe, pinch, and rotation recognizers with `addGestureRecognizer(_:)`. In the Wasm build, register a closure-backed `UIAction` with `addAction(_:)`. The example registers the same handler with a selector on native iOS. Tap, hold, pan, and swipe use one pointer, and pinch and rotate use two touch points. [UIKit gesture example](examples/uikit-gestures/GesturesApp.swift)
 
 UIKit views support the QuartzCore layer properties `cornerRadius`, `cornerCurve`, `borderWidth`, `borderColor`, and `masksToBounds`. Borders draw inside the view and above its subviews. Set `masksToBounds` or `clipsToBounds` to clip UIKit content drawn on the canvas at the rounded corners. [Apple CALayer corner radius](https://developer.apple.com/documentation/quartzcore/calayer/cornerradius) · [Apple CALayer border width](https://developer.apple.com/documentation/quartzcore/calayer/borderwidth)
 

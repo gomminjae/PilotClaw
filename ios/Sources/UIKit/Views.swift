@@ -157,6 +157,7 @@ open class UIView: UIResponder {
     package weak var previewHostWindow: UIWindow?
     open var window: UIWindow? { (self as? UIWindow) ?? superview?.window ?? previewHostWindow }
     public private(set) var subviews: [UIView] = []
+    var previewGestureRecognizers: [UIGestureRecognizer] = []
     private var boundsOrigin = CGPoint.zero
     private(set) var needsLayout = true
     private var isPerformingLayout = false
@@ -174,6 +175,27 @@ open class UIView: UIResponder {
     public init(frame: CGRect) {
         self.frame = frame
         super.init()
+    }
+
+    open func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        guard gestureRecognizer.view !== self else { return }
+        gestureRecognizer.view?.removeGestureRecognizer(gestureRecognizer)
+        previewGestureRecognizers.append(gestureRecognizer)
+        gestureRecognizer.view = self
+    }
+
+    open func removeGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        guard gestureRecognizer.view === self else { return }
+        previewGestureRecognizers.removeAll { $0 === gestureRecognizer }
+        gestureRecognizer.view = nil
+    }
+
+    open var gestureRecognizers: [UIGestureRecognizer]? {
+        get { previewGestureRecognizers.isEmpty ? nil : previewGestureRecognizers }
+        set {
+            previewGestureRecognizers.forEach { removeGestureRecognizer($0) }
+            newValue?.forEach { addGestureRecognizer($0) }
+        }
     }
 
     open func addSubview(_ view: UIView) {
@@ -334,7 +356,7 @@ public final class UIAction {
         self.handler = handler
     }
 
-    fileprivate func perform(sender: UIControl) {
+    func perform(sender: AnyObject) {
         let previous = self.sender
         self.sender = sender
         defer { self.sender = previous }

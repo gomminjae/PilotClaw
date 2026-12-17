@@ -966,7 +966,7 @@ let package = Package(
                 "-Xlinker",
                 "--export=pilotclaw_app_edit",
                 "-Xlinker",
-                "--export=pilotclaw_app_drag",
+                "--export=pilotclaw_app_gesture",
                 "-Xlinker",
                 "--strip-all",
             ])

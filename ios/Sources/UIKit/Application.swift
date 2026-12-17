@@ -214,13 +214,23 @@ private struct WindowSnapshot {
             throw PreviewFailure("UIKit layer corner radius and border width must be finite.")
         }
         let shape = ShapeSpec(radius: max(0, view.layer.cornerRadius), continuous: view.layer.cornerCurve == .continuous)
-        if view.clipsToBounds {
+        let recognizers = enabled ? view.previewGestureRecognizers.filter(\.isEnabled) : []
+        if view.clipsToBounds || !recognizers.isEmpty {
             guard !frame.isEmpty else { return }
-            var clipped: [PositionedElement] = []
+            var children: [PositionedElement] = []
             try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
-                                enabled: enabled, depth: depth, into: &clipped)
-            let content = Element.positioned(width: frame.width, height: frame.height, children: clipped)
-            elements.append(PositionedElement(frame: frame, element: .clip(spec: shape, child: content)))
+                                enabled: enabled, depth: depth, into: &children)
+            var content = Element.positioned(width: frame.width, height: frame.height, children: children)
+            for recognizer in recognizers.reversed() {
+                guard let spec = try recognizer.previewSpec() else { continue }
+                try validatePreviewGesture(spec)
+                let id = Self.id(for: &recognizer.previewID)
+                controls[id] = .gesture { [weak recognizer] event in recognizer?.receive(event) }
+                let priority: GesturePriority = recognizer.cancelsTouchesInView ? .high : .passive
+                content = .gesture(id: id, spec: spec, priority: priority, child: content)
+            }
+            if view.clipsToBounds { content = .clip(spec: shape, child: content) }
+            elements.append(PositionedElement(frame: frame, element: content))
         } else {
             try collectContents(view, in: frame, shape: shape, enabled: enabled, depth: depth, into: &elements)
         }

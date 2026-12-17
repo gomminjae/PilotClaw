@@ -20,6 +20,48 @@ pub enum Role {
     TextField,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum GestureSpec {
+    Drag {
+        minimum_distance: f64,
+    },
+    Tap {
+        count: u32,
+    },
+    Swipe {
+        directions: u8,
+    },
+    LongPress {
+        minimum_duration: f64,
+        maximum_distance: f64,
+        reports_pressing: bool,
+    },
+    Magnify {
+        minimum_scale_delta: f64,
+    },
+    Rotate {
+        minimum_angle_delta: f64,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GesturePriority {
+    Normal,
+    High,
+    Simultaneous,
+    Passive,
+}
+
+struct GestureRegion {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    spec: GestureSpec,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    priority: GesturePriority,
+    parent: Option<u32>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -122,7 +164,7 @@ pub struct Node {
     )]
     hit_testing_disabled: bool,
     #[serde(skip)]
-    minimum_drag_distance: Option<f64>,
+    gesture: Option<GestureRegion>,
     #[serde(skip)]
     merged_button_label: bool,
     pub checked: Option<bool>,
@@ -262,7 +304,7 @@ impl Node {
             scrolls: false,
             accessibility_hidden: false,
             hit_testing_disabled: false,
-            minimum_drag_distance: None,
+            gesture: None,
             merged_button_label: false,
             rgb,
             alpha: None,
