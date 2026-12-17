@@ -50,9 +50,9 @@ pub(super) struct AnimationSpec {
 
 #[derive(Hash, PartialEq, Eq)]
 enum Part {
-    Node(u32, bool),
-    Label(u32, bool),
-    Clip(u32, bool),
+    Node(u32, Option<u64>),
+    Label(u32, Option<u64>),
+    Clip(u32, Option<u64>),
 }
 
 #[derive(Clone, Copy)]
@@ -145,25 +145,27 @@ impl SceneMotion {
 }
 
 fn parts(scene: &mut Scene) -> impl Iterator<Item = (Part, &mut Bounds)> {
-    let nodes = scene.nodes.iter_mut().flat_map(|node| {
+    let viewports = &scene.scroll_viewports;
+    let scroll_id = move |index: Option<usize>| index.map(|index| viewports[index].id);
+    let nodes = scene.nodes.iter_mut().flat_map(move |node| {
         let id = node.id;
-        let scrolls = node.scrolls;
-        let bounds = std::iter::once((Part::Node(id, scrolls), &mut node.bounds));
+        let scroll = scroll_id(node.scroll_index);
+        let bounds = std::iter::once((Part::Node(id, scroll), &mut node.bounds));
         bounds.chain(
             node.label_bounds
                 .as_mut()
-                .map(|label| (Part::Label(id, scrolls), label)),
+                .map(|label| (Part::Label(id, scroll), label)),
         )
     });
-    let clips = scene.clip_events.iter_mut().filter_map(|(_, event)| {
+    let clips = scene.clip_events.iter_mut().filter_map(move |(_, event)| {
         if let ClipEvent::Begin {
             id: Some(id),
             bounds,
-            scrolls,
+            scroll_index,
             ..
         } = event
         {
-            Some((Part::Clip(*id, *scrolls), bounds))
+            Some((Part::Clip(*id, scroll_id(*scroll_index)), bounds))
         } else {
             None
         }
@@ -225,7 +227,7 @@ mod tests {
         assert_eq!(next.hit_test(left + 70.0, 210.0), Some(8));
         assert_eq!(next.hit_test(left + 10.0, 210.0), None);
         for (part, bounds) in parts(&mut next) {
-            if part == Part::Clip(7, false) {
+            if part == Part::Clip(7, None) {
                 assert_eq!(bounds.left, left + 60.0);
             }
         }

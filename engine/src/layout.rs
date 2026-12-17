@@ -9,7 +9,10 @@ use crate::{
     Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
     raster::ImageResources,
 };
-use crate::{GesturePriority, GestureRegion, GestureSpec};
+use crate::{
+    GesturePriority, GestureRegion, GestureSpec, ScrollAxis, ScrollOffset, ScrollPosition,
+    ScrollViewport,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -152,6 +155,10 @@ enum Element {
         child: Box<Element>,
     },
     Scroll {
+        id: Option<u32>,
+        #[serde(default)]
+        axis: ScrollAxis,
+        position: Option<ScrollPosition>,
         child: Box<Element>,
     },
     Fill {
@@ -220,7 +227,12 @@ enum Content {
         child: Box<Layout>,
     },
     Group(Vec<(f64, f64, Layout)>),
-    Scroll(Box<Layout>),
+    Scroll {
+        id: Option<u32>,
+        axis: ScrollAxis,
+        position: Option<ScrollPosition>,
+        child: Box<Layout>,
+    },
     AccessibilityLabel(String, Box<Layout>),
     AccessibilityHidden(Box<Layout>),
     HitTestingDisabled(Box<Layout>),
@@ -264,7 +276,7 @@ pub(super) fn layout(
     let left = ((full_width - layout.width) / 2.0).max(0.0);
     let top = ((full_height - layout.height) / 2.0).max(0.0);
     let mut scene = Scene::default();
-    layout.place(left, top, &mut scene, false)?;
+    layout.place(left, top, &mut scene, None)?;
     Ok(scene)
 }
 
@@ -634,16 +646,35 @@ impl Element {
                     content: Content::Group(positions),
                 }
             }
-            Self::Scroll { child } => {
+            Self::Scroll {
+                id,
+                axis,
+                position,
+                child,
+            } => {
                 let child = child.measure(Proposal {
-                    height: None,
+                    width: if axis.horizontal() {
+                        None
+                    } else {
+                        proposal.width
+                    },
+                    height: if axis.vertical() {
+                        None
+                    } else {
+                        proposal.height
+                    },
                     spacer_axis: None,
                     ..proposal
                 })?;
                 Layout {
                     width: proposal.width.unwrap_or(child.width),
                     height: proposal.height.unwrap_or(child.height),
-                    content: Content::Scroll(Box::new(child)),
+                    content: Content::Scroll {
+                        id,
+                        axis,
+                        position,
+                        child: Box::new(child),
+                    },
                 }
             }
             Self::Fill { id, rgba } => leaf(decoration(id, rgba), proposal, None),
@@ -1329,7 +1360,13 @@ impl Layout {
         }
     }
 
-    fn place(self, left: f64, top: f64, scene: &mut Scene, scrolls: bool) -> Result<(), String> {
+    fn place(
+        self,
+        left: f64,
+        top: f64,
+        scene: &mut Scene,
+        scroll_index: Option<usize>,
+    ) -> Result<(), String> {
         let bounds = Bounds {
             left,
             top,
@@ -1340,7 +1377,7 @@ impl Layout {
         match self.content {
             Content::Leaf(mut node) if has_area => {
                 node.bounds = bounds;
-                node.scrolls = scrolls;
+                node.scroll_index = scroll_index;
                 if let Some(label) = &mut node.label_bounds {
                     label.left += left;
                     label.right += left;
@@ -1352,10 +1389,10 @@ impl Layout {
             Content::Gesture { mut node, child } if has_area => {
                 let id = node.id;
                 node.bounds = bounds;
-                node.scrolls = scrolls;
+                node.scroll_index = scroll_index;
                 scene.nodes.push(node);
                 let first_child = scene.nodes.len();
-                child.place(left, top, scene, scrolls)?;
+                child.place(left, top, scene, scroll_index)?;
                 for node in &mut scene.nodes[first_child..] {
                     if let Some(gesture) = &mut node.gesture {
                         gesture.parent.get_or_insert(id);
@@ -1363,19 +1400,19 @@ impl Layout {
                 }
             }
             Content::Clip { id, spec, child } if has_area => {
-                begin_clip(scene, id, bounds, spec, scrolls);
-                child.place(left, top, scene, scrolls)?;
+                begin_clip(scene, id, bounds, spec, scroll_index);
+                child.place(left, top, scene, scroll_index)?;
                 scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
             }
             Content::UiView { proposal, child } => {
                 scene.ui_view_proposals.push(proposal);
                 if has_area {
-                    child.place(left, top, scene, scrolls)?;
+                    child.place(left, top, scene, scroll_index)?;
                 }
             }
             Content::AccessibilityLabel(label, child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scrolls)?;
+                child.place(left, top, scene, scroll_index)?;
                 let mut elements = scene.nodes[start..].iter_mut().filter(|node| {
                     node.role != Role::Decoration
                         && !node.accessibility_hidden
@@ -1387,29 +1424,65 @@ impl Layout {
             }
             Content::AccessibilityHidden(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scrolls)?;
+                child.place(left, top, scene, scroll_index)?;
                 for node in &mut scene.nodes[start..] {
                     node.accessibility_hidden = true;
                 }
             }
             Content::HitTestingDisabled(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scrolls)?;
+                child.place(left, top, scene, scroll_index)?;
                 for node in &mut scene.nodes[start..] {
                     node.hit_testing_disabled = true;
                 }
             }
-            Content::Scroll(child) if has_area => {
-                if scene.scroll_bounds.is_some() {
-                    return Err(
-                        "The browser preview supports one vertical ScrollView per screen.".into(),
-                    );
+            Content::Scroll {
+                id,
+                axis,
+                position,
+                child,
+            } if has_area => {
+                let index = scene.scroll_viewports.len();
+                let id = id.map_or_else(|| (1u64 << 32) + index as u64, u64::from);
+                let content_width = if axis.horizontal() {
+                    self.width.max(child.width)
+                } else {
+                    self.width
+                };
+                let content_height = if axis.vertical() {
+                    self.height.max(child.height)
+                } else {
+                    self.height
+                };
+                let mut viewport = ScrollViewport {
+                    id,
+                    parent: scroll_index,
+                    bounds,
+                    axis,
+                    content_width,
+                    content_height,
+                    position,
+                    offset: Default::default(),
+                };
+                if let Some(position) = position {
+                    viewport.offset = viewport.clamp_offset(ScrollOffset {
+                        x: position.x,
+                        y: position.y,
+                    });
                 }
-                scene.scroll_bounds = Some(bounds);
-                scene.scroll_limit = (child.height - self.height).max(0.0);
-                begin_clip(scene, None, bounds, ShapeSpec::default(), false);
-                let x = (self.width - child.width) / 2.0;
-                child.place(left + x, top, scene, true)?;
+                scene.scroll_viewports.push(viewport);
+                begin_clip(scene, None, bounds, ShapeSpec::default(), scroll_index);
+                let x = if axis.horizontal() {
+                    0.0
+                } else {
+                    (self.width - child.width) / 2.0
+                };
+                let y = if axis.vertical() {
+                    0.0
+                } else {
+                    (self.height - child.height) / 2.0
+                };
+                child.place(left + x, top + y, scene, Some(index))?;
                 scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
             }
             Content::Button {
@@ -1418,10 +1491,10 @@ impl Layout {
                 inset,
             } if has_area => {
                 node.bounds = bounds;
-                node.scrolls = scrolls;
+                node.scroll_index = scroll_index;
                 let button_index = scene.nodes.len();
                 scene.nodes.push(node);
-                child.place(left + inset.0, top + inset.1, scene, scrolls)?;
+                child.place(left + inset.0, top + inset.1, scene, scroll_index)?;
                 let (button, label) = scene.nodes[button_index..].split_at_mut(1);
                 let mut text = Vec::new();
                 for node in label {
@@ -1449,7 +1522,7 @@ impl Layout {
             }
             Content::Group(children) => {
                 for (x, y, child) in children {
-                    child.place(left + x, top + y, scene, scrolls)?;
+                    child.place(left + x, top + y, scene, scroll_index)?;
                 }
             }
             _ => {}
@@ -1458,14 +1531,20 @@ impl Layout {
     }
 }
 
-fn begin_clip(scene: &mut Scene, id: Option<u32>, bounds: Bounds, shape: ShapeSpec, scrolls: bool) {
+fn begin_clip(
+    scene: &mut Scene,
+    id: Option<u32>,
+    bounds: Bounds,
+    shape: ShapeSpec,
+    scroll_index: Option<usize>,
+) {
     scene.clip_events.push((
         scene.nodes.len(),
         ClipEvent::Begin {
             id,
             bounds,
             shape,
-            scrolls,
+            scroll_index,
         },
     ));
 }

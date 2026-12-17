@@ -28,11 +28,23 @@ package indirect enum Element: Encodable {
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
-    case scroll(child: Element)
+    case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, child: Element)
     case fill(id: UInt32, rgba: [UInt8])
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
     case webView(id: UInt32, document: WebDocument)
+}
+
+package struct ScrollPosition: Encodable {
+    let revision: UInt32
+    let x: Double
+    let y: Double
+
+    package init(revision: UInt32, offset: CGPoint) {
+        self.revision = revision
+        x = offset.x
+        y = offset.y
+    }
 }
 
 package struct TextLayoutSpec: Encodable {
@@ -177,6 +189,7 @@ package struct PositionedElement: Encodable {
 package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
+    case scroll(@MainActor (UInt32, CGPoint) -> Void)
     case gesture(@MainActor (GestureEvent) -> Void)
     case web(@MainActor (WebEvent) -> Void)
 }
@@ -588,6 +601,16 @@ public func refreshApp() -> Int32 {
     MainActor.assumeIsolated {
         guard Preview.viewport.width > 0 else { return 0 }
         return Preview.publish(onlyIfChanged: true)
+    }
+}
+
+@c(pilotclaw_app_record_scroll)
+public func recordScrollApp(_ id: UInt32, _ revision: UInt32, _ x: Double, _ y: Double) -> Int32 {
+    MainActor.assumeIsolated {
+        if x.isFinite, y.isFinite, case .scroll(let action) = Preview.controls[id] {
+            action(revision, CGPoint(x: x, y: y))
+        }
+        return 0
     }
 }
 

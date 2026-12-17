@@ -261,9 +261,32 @@ private struct WindowSnapshot {
                 elements.append(PositionedElement(frame: frame, element: element))
             }
         }
-        let childOrigin = CGPoint(x: frame.minX - view.bounds.minX, y: frame.minY - view.bounds.minY)
-        for child in view.subviews {
-            try collect(child, at: childOrigin, enabled: enabled, depth: depth + 1, into: &elements)
+        if let scroll = view as? UIScrollView, scroll.isScrollEnabled, enabled, !frame.isEmpty,
+           scroll.contentSize.width > frame.width || scroll.contentSize.height > frame.height {
+            let size = scroll.contentSize
+            guard size.width.isFinite, size.height.isFinite else {
+                throw PreviewFailure("UIScrollView contentSize must be finite.")
+            }
+            let horizontal = size.width > frame.width
+            let vertical = size.height > frame.height
+            let axis = horizontal && vertical ? "both" : horizontal ? "horizontal" : "vertical"
+            let id = Self.id(for: &scroll.previewScrollID)
+            controls[id] = .scroll { [weak scroll] revision, offset in
+                scroll?.recordScrollOffset(offset, revision: revision)
+            }
+            var children: [PositionedElement] = []
+            for child in view.subviews {
+                try collect(child, at: .zero, enabled: enabled, depth: depth + 1, into: &children)
+            }
+            let content = Element.positioned(width: max(frame.width, size.width),
+                                             height: max(frame.height, size.height), children: children)
+            let position = ScrollPosition(revision: scroll.previewScrollRevision, offset: scroll.contentOffset)
+            elements.append(PositionedElement(frame: frame, element: .scroll(id: id, axis: axis, position: position, child: content)))
+        } else {
+            let childOrigin = CGPoint(x: frame.minX - view.bounds.minX, y: frame.minY - view.bounds.minY)
+            for child in view.subviews {
+                try collect(child, at: childOrigin, enabled: enabled, depth: depth + 1, into: &elements)
+            }
         }
         let borderWidth = view.layer.borderWidth
         if !frame.isEmpty, borderWidth > 0, let color = view.layer.borderColor, color.rgbaComponents.w != 0 {

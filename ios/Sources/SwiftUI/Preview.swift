@@ -727,10 +727,15 @@ private struct Render {
             return .grid(columns: grid.gridColumns.map(\.previewColumn), alignment: grid.gridAlignment.previewAlignment,
                          spacing: grid.gridSpacing, children: children)
         case let scroll as any PreviewScroll:
-            guard scroll.axes == .vertical else {
-                throw UnsupportedView(name: "ScrollView with horizontal scrolling")
+            let content = try render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography)
+            let axis: String
+            switch scroll.axes {
+            case .horizontal: axis = "horizontal"
+            case .vertical: axis = "vertical"
+            case [.horizontal, .vertical]: axis = "both"
+            default: return content
             }
-            return try .scroll(child: render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography))
+            return .scroll(id: id(for: identity), axis: axis, child: content)
         case is any TransparentMultiChildView, is EmptyView:
             let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled, typography: typography)
             return .stack(axis: "vertical", alignment: "center", spacing: 8, children: children)
@@ -809,6 +814,9 @@ private struct Render {
             }
             case .web(let event): controls[id] = .web { message in
                 withPreviewEnvironment(environment) { event(message) }
+            }
+            case .scroll(let action): controls[id] = .scroll { revision, offset in
+                withPreviewEnvironment(environment) { action(revision, offset) }
             }
             case .gesture(let action): controls[id] = .gesture { event in
                 withPreviewEnvironment(environment) { action(event) }

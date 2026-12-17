@@ -279,6 +279,42 @@ open class UIView: UIResponder {
 
 open class UIScrollView: UIView {
     open var isScrollEnabled = true
+    open var contentSize: CGSize = .zero {
+        didSet { if contentSize != oldValue { setNeedsLayout() } }
+    }
+    open override var bounds: CGRect {
+        get { super.bounds }
+        set {
+            guard newValue.origin.x.isFinite, newValue.origin.y.isFinite else { return }
+            if newValue.origin != super.bounds.origin { previewScrollRevision &+= 1 }
+            super.bounds = newValue
+        }
+    }
+    open var contentOffset: CGPoint {
+        get { bounds.origin }
+        set { if newValue != bounds.origin { bounds.origin = newValue } }
+    }
+    var previewScrollID: UInt32?
+    private(set) var previewScrollRevision: UInt32 = 0
+
+    public required init() {
+        super.init()
+        clipsToBounds = true
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    open func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        self.contentOffset = contentOffset
+    }
+
+    func recordScrollOffset(_ offset: CGPoint, revision: UInt32) {
+        guard revision == previewScrollRevision, offset != super.bounds.origin else { return }
+        super.bounds.origin = offset
+    }
 }
 
 open class UIViewController: UIResponder {
