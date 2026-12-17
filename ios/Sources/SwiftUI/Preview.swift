@@ -810,7 +810,9 @@ private struct Render {
             case .web(let event): controls[id] = .web { message in
                 withPreviewEnvironment(environment) { event(message) }
             }
-            case .drag(let update): controls[id] = .drag(update)
+            case .gesture(let action): controls[id] = .gesture { event in
+                withPreviewEnvironment(environment) { action(event) }
+            }
             }
         }
         return tree
@@ -823,18 +825,14 @@ private struct Render {
         defer { gesturesEnabled = inherited }
         let child = try render(modifier.gestureContent, at: childPath, enabled: enabled, typography: typography)
         guard inherited, enabled, modifier.mask.contains(.gesture) else { return child }
-        guard let drag = modifier.dragGesture else { throw UnsupportedView(name: "gesture type") }
-        guard drag.minimumDistance.isFinite, drag.minimumDistance >= 0 else {
-            throw PreviewFailure("Drag gesture minimum distance must be finite and nonnegative.")
-        }
+        let (spec, action) = try modifier.previewRegistration()
+        try validatePreviewGesture(spec)
         let id = id(for: identity)
         let environment = getCurrentEnvironment()
-        controls[id] = .drag { start, location, ended in
-            withPreviewEnvironment(environment) {
-                (ended ? drag.ended : drag.changed)?(DragGesture.Value(startLocation: start, location: location))
-            }
+        controls[id] = .gesture { event in
+            withPreviewEnvironment(environment) { action(event) }
         }
-        return .drag(id: id, minimumDistance: drag.minimumDistance, child: child)
+        return .gesture(id: id, spec: spec, priority: modifier.priority, child: child)
     }
 
     private mutating func registerTap(_ id: UInt32, action: @escaping @MainActor () -> Void) {

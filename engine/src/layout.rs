@@ -9,6 +9,7 @@ use crate::{
     Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
     raster::ImageResources,
 };
+use crate::{GesturePriority, GestureRegion, GestureSpec};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -42,9 +43,10 @@ enum Element {
     HitTestingDisabled {
         child: Box<Element>,
     },
-    Drag {
+    Gesture {
         id: u32,
-        minimum_distance: f64,
+        spec: GestureSpec,
+        priority: GesturePriority,
         child: Box<Element>,
     },
     Offset {
@@ -213,6 +215,10 @@ struct Layout {
 
 enum Content {
     Leaf(Node),
+    Gesture {
+        node: Node,
+        child: Box<Layout>,
+    },
     Group(Vec<(f64, f64, Layout)>),
     Scroll(Box<Layout>),
     AccessibilityLabel(String, Box<Layout>),
@@ -649,24 +655,26 @@ impl Element {
                     content: Content::HitTestingDisabled(Box::new(child)),
                 }
             }
-            Self::Drag {
+            Self::Gesture {
                 id,
-                minimum_distance,
+                spec,
+                priority,
                 child,
             } => {
                 let child = child.measure(proposal)?;
                 let mut node = decoration(id, [0; 4]);
-                node.minimum_drag_distance = Some(minimum_distance);
-                let (width, height) = (child.width, child.height);
-                let marker = Layout {
-                    width,
-                    height,
-                    content: Content::Leaf(node),
-                };
+                node.gesture = Some(GestureRegion {
+                    spec,
+                    priority,
+                    parent: None,
+                });
                 Layout {
-                    width,
-                    height,
-                    content: Content::Group(vec![(0.0, 0.0, marker), (0.0, 0.0, child)]),
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Gesture {
+                        node,
+                        child: Box::new(child),
+                    },
                 }
             }
             Self::WebView { id, document } => {
@@ -1164,7 +1172,7 @@ impl Element {
                     min: stack.min.max(child.min),
                     max: stack.max.max(child.max),
                 }),
-            Self::HitTestingDisabled { child } | Self::Drag { child, .. } => {
+            Self::HitTestingDisabled { child } | Self::Gesture { child, .. } => {
                 child.limits(axis, proposal)
             }
             Self::UiView { .. } | Self::WebView { .. } => Limits {
@@ -1212,7 +1220,7 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
             | Element::AccessibilityLabel { child: content, .. }
             | Element::AccessibilityHidden { child: content }
             | Element::HitTestingDisabled { child: content }
-            | Element::Drag { child: content, .. } = child
+            | Element::Gesture { child: content, .. } = child
             {
                 child = content;
             }
@@ -1340,6 +1348,19 @@ impl Layout {
                     label.bottom += top;
                 }
                 scene.nodes.push(node);
+            }
+            Content::Gesture { mut node, child } if has_area => {
+                let id = node.id;
+                node.bounds = bounds;
+                node.scrolls = scrolls;
+                scene.nodes.push(node);
+                let first_child = scene.nodes.len();
+                child.place(left, top, scene, scrolls)?;
+                for node in &mut scene.nodes[first_child..] {
+                    if let Some(gesture) = &mut node.gesture {
+                        gesture.parent.get_or_insert(id);
+                    }
+                }
             }
             Content::Clip { id, spec, child } if has_area => {
                 begin_clip(scene, id, bounds, spec, scrolls);

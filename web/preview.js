@@ -1,5 +1,5 @@
 import { createWebViews } from "./web-view.js";
-import { installDragGestures } from "./drag-gesture.js";
+import { installGestures } from "./drag-gesture.js";
 
 const canvas = document.querySelector("#preview");
 const status = document.querySelector("#status");
@@ -115,7 +115,8 @@ async function start(loadApp, embedded) {
       const motion = engine.setTree(
         JSON.stringify(tree), animation && JSON.stringify(animation), performance.now(), pageChanged,
       );
-      device.toggleAttribute("data-drag-gestures", engine.hasDragRegions());
+      device.toggleAttribute("data-drag-gestures", engine.hasGestureRegions());
+      device.toggleAttribute("data-multitouch-gestures", engine.hasMultitouchRegions());
       const viewport = JSON.parse(engine.scrollViewport());
       scrolling = undefined;
       scrollViewport.hidden = !viewport;
@@ -165,10 +166,10 @@ async function start(loadApp, embedded) {
     didRender?.();
   };
   render(app);
-  if (app.drag) {
-    installDragGestures(device, canvas, width, height,
-      (x, y) => JSON.parse(engine.dragRegion(x, y)),
-      (id, value) => act(() => app.drag(id, value)));
+  if (app.gesture) {
+    installGestures(device, canvas, width, height,
+      (x, y) => JSON.parse(engine.gestureRegions(x, y)),
+      (id, value) => act(() => app.gesture(id, value)));
   }
   app.onUpdate?.(act);
   const updateDisplayScale = () => {

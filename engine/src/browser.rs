@@ -379,20 +379,33 @@ impl BrowserEngine {
         serde_json::to_string(&nodes).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = hasDragRegions)]
-    pub fn has_drag_regions(&self) -> bool {
+    #[wasm_bindgen(js_name = hasGestureRegions)]
+    pub fn has_gesture_regions(&self) -> bool {
         self.scene
             .nodes()
             .iter()
-            .any(|node| node.minimum_drag_distance.is_some() && !node.hit_testing_disabled)
+            .any(|node| node.gesture.is_some() && !node.hit_testing_disabled)
     }
 
-    #[wasm_bindgen(js_name = dragRegion)]
-    pub fn drag_region(&self, x: f64, y: f64) -> Result<String, JsValue> {
+    #[wasm_bindgen(js_name = hasMultitouchRegions)]
+    pub fn has_multitouch_regions(&self) -> bool {
+        self.scene.nodes().iter().any(|node| {
+            !node.hit_testing_disabled
+                && node.gesture.as_ref().is_some_and(|gesture| {
+                    matches!(
+                        gesture.spec,
+                        crate::GestureSpec::Magnify { .. } | crate::GestureSpec::Rotate { .. }
+                    )
+                })
+        })
+    }
+
+    #[wasm_bindgen(js_name = gestureRegions)]
+    pub fn gesture_regions(&self, x: f64, y: f64) -> Result<String, JsValue> {
         let point = Point::new(x, y);
         let mut clips = Vec::new();
         let mut events = self.scene.clip_events.iter().peekable();
-        let mut hit = None;
+        let mut hits = Vec::new();
         if x >= 0.0 && x < f64::from(self.width) && y >= 0.0 && y < f64::from(self.height) {
             for (index, node) in self.scene.nodes().iter().enumerate() {
                 while let Some((_, event)) = events.next_if(|(position, _)| *position == index) {
@@ -412,7 +425,7 @@ impl BrowserEngine {
                         }
                     }
                 }
-                if let Some(minimum_distance) = node.minimum_drag_distance
+                if let Some(gesture) = &node.gesture
                     && !node.hit_testing_disabled
                     && clips.iter().all(|visible| *visible)
                 {
@@ -423,15 +436,24 @@ impl BrowserEngine {
                     };
                     let rect = scrolled_rect(&node.bounds, offset);
                     if rect.contains(point) {
-                        hit = Some(serde_json::json!({
-                            "id": node.id, "minimumDistance": minimum_distance,
-                            "left": rect.x0, "top": rect.y0,
-                        }));
+                        hits.push((node.id, gesture, rect));
                     }
                 }
             }
         }
-        serde_json::to_string(&hit).map_err(js_error)
+        let mut regions = Vec::new();
+        let mut next = hits.last().map(|(id, _, _)| *id);
+        for (id, gesture, rect) in hits.into_iter().rev() {
+            if next != Some(id) {
+                continue;
+            }
+            regions.push(serde_json::json!({
+                "id": id, "spec": gesture.spec, "priority": gesture.priority,
+                "left": rect.x0, "top": rect.y0, "width": rect.width(), "height": rect.height(),
+            }));
+            next = gesture.parent;
+        }
+        serde_json::to_string(&regions).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = scrollViewport)]

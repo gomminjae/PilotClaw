@@ -10,7 +10,7 @@ package indirect enum Element: Encodable {
     case accessibilityLabel(label: String, child: Element)
     case accessibilityHidden(child: Element)
     case hitTestingDisabled(child: Element)
-    case drag(id: UInt32, minimumDistance: Double, child: Element)
+    case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, child: Element)
     case offset(x: Double, y: Double, child: Element)
     case layer(front: Bool, horizontal: String, vertical: String, child: Element, decoration: Element)
     case color(id: UInt32, rgba: [UInt8])
@@ -177,33 +177,78 @@ package struct PositionedElement: Encodable {
 package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
-    case drag(@MainActor (_ start: CGPoint, _ location: CGPoint, _ ended: Bool) -> Void)
+    case gesture(@MainActor (GestureEvent) -> Void)
     case web(@MainActor (WebEvent) -> Void)
 }
 
-private struct DragEvent: Decodable {
-    let startX: Double
-    let startY: Double
-    let x: Double
-    let y: Double
-    let ended: Bool
+package enum GesturePriority: String, Encodable {
+    case normal, high, simultaneous, passive
 }
 
-@c(pilotclaw_app_drag)
-public func dragApp(_ id: UInt32, _ length: UInt32) -> Int32 {
-    MainActor.assumeIsolated {
-        guard case .drag(let action) = Preview.controls[id], length <= 1024 else { return 0 }
-        do {
-            guard let bytes = try readInput(length: Int(length)) else {
-                return Preview.failure("Incomplete drag event.")
-            }
-            let value = try JSONDecoder().decode(DragEvent.self, from: bytes)
-            action(CGPoint(x: value.startX, y: value.startY), CGPoint(x: value.x, y: value.y), value.ended)
-            return Preview.publish(onlyIfChanged: !value.ended)
-        } catch {
-            return Preview.failure("Invalid drag event: \(error)")
+package enum GestureSpec: Encodable {
+    case drag(minimumDistance: Double)
+    case tap(count: Int)
+    case swipe(directions: UInt8)
+    case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool)
+    case magnify(minimumScaleDelta: Double)
+    case rotate(minimumAngleDelta: Double)
+
+    var isValid: Bool {
+        func nonnegative(_ value: Double) -> Bool { value.isFinite && value >= 0 }
+        switch self {
+        case .drag(let distance): return nonnegative(distance)
+        case .tap(let count): return count > 0 && count <= Int(Int32.max)
+        case .swipe(let directions): return (1...15).contains(directions)
+        case .longPress(let duration, let distance, _): return nonnegative(duration) && nonnegative(distance)
+        case .magnify(let delta), .rotate(let delta): return nonnegative(delta)
         }
     }
+}
+
+package struct GestureEvent: Decodable {
+    package enum Phase: String, Decodable {
+        case began, changed, recognized, ended, released, cancelled
+    }
+
+    package let phase: Phase
+    package let startX: Double
+    package let startY: Double
+    package let x: Double
+    package let y: Double
+    package let left: Double
+    package let top: Double
+    package let width: Double
+    package let height: Double
+    package let time: Double
+    package let velocityX: Double
+    package let velocityY: Double
+    package let scale: Double
+    package let rotation: Double
+    package let scalarVelocity: Double
+
+    package var startLocation: CGPoint { CGPoint(x: startX - left, y: startY - top) }
+    package var location: CGPoint { CGPoint(x: x - left, y: y - top) }
+}
+
+@c(pilotclaw_app_gesture)
+public func gestureApp(_ id: UInt32, _ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        guard case .gesture(let action) = Preview.controls[id], length <= 1024 else { return 0 }
+        do {
+            guard let bytes = try readInput(length: Int(length)) else {
+                return Preview.failure("Incomplete gesture event.")
+            }
+            let value = try JSONDecoder().decode(GestureEvent.self, from: bytes)
+            action(value)
+            return Preview.publish(onlyIfChanged: value.phase == .changed)
+        } catch {
+            return Preview.failure("Invalid gesture event: \(error)")
+        }
+    }
+}
+
+package func validatePreviewGesture(_ spec: GestureSpec) throws {
+    guard spec.isValid else { throw PreviewFailure("Invalid gesture thresholds or tap count.") }
 }
 
 package struct WebDocument: Encodable {

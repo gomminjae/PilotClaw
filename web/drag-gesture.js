@@ -1,63 +1,306 @@
-export function installDragGestures(device, canvas, width, height, findRegion, dispatch) {
+const tapSlop = 10;
+const tapInterval = 350;
+
+function distance(a, b) {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+function center(a, b) {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+function angle(a, b) {
+  return Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+}
+
+export function installGestures(device, canvas, width, height, findRegions, dispatch) {
   let active;
   let suppressClick = false;
+  let tapSeries;
+  let tapTimer;
 
-  const point = (event) => {
+  function point(event) {
     const bounds = canvas.getBoundingClientRect();
     return {
       x: (event.clientX - bounds.left) * width / bounds.width,
       y: (event.clientY - bounds.top) * height / bounds.height,
+      timestamp: event.timeStamp,
     };
-  };
-  const send = (drag, next, ended) => dispatch(drag.id, {
-    startX: drag.start.x - drag.left, startY: drag.start.y - drag.top,
-    x: next.x - drag.left, y: next.y - drag.top, ended,
-  });
+  }
+
+  function send(candidate, phase, start, current, metrics = {}) {
+    const { id, left, top, width, height } = candidate;
+    dispatch(id, {
+      phase, left, top, width, height, startX: start.x, startY: start.y,
+      x: current.x, y: current.y, time: (performance.timeOrigin + current.timestamp) / 1000,
+      velocityX: metrics.velocityX ?? 0, velocityY: metrics.velocityY ?? 0,
+      scale: metrics.scale ?? 1, rotation: metrics.rotation ?? 0, scalarVelocity: metrics.scalarVelocity ?? 0,
+    });
+  }
+
+  function clearTapSeries() {
+    clearTimeout(tapTimer);
+    tapSeries = undefined;
+  }
+
+  function stopCandidate(sequence, candidate, current, released = false) {
+    clearTimeout(candidate.timer);
+    if (candidate.pressing) {
+      send(candidate, released ? "released" : "cancelled", sequence.start, current);
+      candidate.pressing = false;
+    }
+    candidate.failed = true;
+  }
+
+  function recognize(sequence, candidate, current) {
+    if (candidate.recognized) return true;
+    if (candidate.failed) return false;
+    if (candidate.priority !== "simultaneous") {
+      if (sequence.winner && sequence.winner !== candidate) return false;
+      sequence.winner = candidate;
+      if (candidate.priority !== "passive") suppressClick = true;
+      for (const other of sequence.candidates) {
+        if (other !== candidate && other.priority !== "simultaneous") stopCandidate(sequence, other, current);
+      }
+    }
+    candidate.recognized = true;
+    return true;
+  }
+
+  function armPress(sequence, candidate) {
+    const { minimumDuration, reportsPressing } = candidate.spec.longPress;
+    if (reportsPressing) {
+      candidate.pressing = true;
+      send(candidate, "began", sequence.start, sequence.start);
+    }
+    candidate.timer = setTimeout(() => {
+      if (active !== sequence || !recognize(sequence, candidate, sequence.current)) return;
+      clearTapSeries();
+      send(candidate, "recognized", sequence.start, { ...sequence.current, timestamp: performance.now() });
+    }, minimumDuration * 1000);
+  }
+
+  function discreteTap(sequence, current) {
+    const taps = sequence.candidates.filter((candidate) => candidate.spec.tap && !candidate.failed &&
+      (candidate.priority !== "normal" || !sequence.control));
+    const previous = tapSeries;
+    clearTapSeries();
+    const key = taps.map(({ id }) => id).join("/");
+    const sameSeries = previous && previous.key === key &&
+      current.timestamp - previous.current.timestamp <= tapInterval && distance(previous.current, current) <= tapSlop;
+    if (!sameSeries && previous?.commit) {
+      const currentClick = suppressClick;
+      previous.commit();
+      suppressClick = currentClick;
+    }
+    if (!taps.length) return;
+    const count = sameSeries ? previous.count + 1 : 1;
+    const winner = taps.find((candidate) => candidate.priority !== "simultaneous" && candidate.spec.tap.count === count);
+    const waiting = taps.some((candidate) => candidate.priority !== "simultaneous" && candidate.spec.tap.count > count);
+
+    for (const candidate of taps) {
+      if (candidate.priority === "simultaneous" && candidate.spec.tap.count === count) {
+        send(candidate, "ended", sequence.start, current);
+      }
+    }
+    const fire = () => {
+      if (winner && recognize(sequence, winner, current)) send(winner, "ended", sequence.start, current);
+    };
+    if (waiting) {
+      const intercepted = winner || taps.some((candidate) => candidate.priority === "high");
+      if (intercepted) suppressClick = true;
+      const commit = () => {
+        if (winner) fire();
+        else if (intercepted && sequence.control?.isConnected) sequence.control.click();
+      };
+      tapSeries = { key, count, current, commit };
+      tapTimer = setTimeout(() => {
+        clearTapSeries();
+        commit();
+        suppressClick = false;
+      }, tapInterval);
+    } else {
+      fire();
+      if (taps.some((candidate) => candidate.priority === "simultaneous" && candidate.spec.tap.count > count)) {
+        tapSeries = { key, count, current };
+        tapTimer = setTimeout(clearTapSeries, tapInterval);
+      }
+    }
+  }
+
+  function recognizeSwipe(sequence, current) {
+    const x = current.x - sequence.start.x;
+    const y = current.y - sequence.start.y;
+    if (Math.hypot(x, y) < 44 || current.timestamp - sequence.start.timestamp > 500) return;
+    const direction = Math.abs(x) >= Math.abs(y) ? (x >= 0 ? 1 : 2) : (y < 0 ? 4 : 8);
+    for (const candidate of sequence.candidates) {
+      if (candidate.spec.swipe && (candidate.spec.swipe.directions & direction) &&
+          recognize(sequence, candidate, current)) {
+        send(candidate, "ended", sequence.start, current);
+      }
+    }
+  }
+
+  function beginPair(sequence, current, pointer) {
+    const first = sequence.current;
+    const candidates = sequence.candidates.filter((candidate) => (candidate.spec.magnify || candidate.spec.rotate) &&
+      current.x >= candidate.left && current.x < candidate.left + candidate.width &&
+      current.y >= candidate.top && current.y < candidate.top + candidate.height);
+    if (sequence.winner || !candidates.length || distance(first, current) < 1) return false;
+    for (const candidate of sequence.candidates) {
+      if (!candidates.includes(candidate)) stopCandidate(sequence, candidate, current);
+    }
+    clearTapSeries();
+    suppressClick = true;
+    const origin = { ...center(first, current), timestamp: current.timestamp };
+    sequence.pair = {
+      pointer, second: current, origin, candidates, previousAngle: angle(first, current),
+      initialDistance: distance(first, current), scale: 1, rotation: 0, timestamp: current.timestamp,
+    };
+    return true;
+  }
+
+  function updatePair(sequence, phase, timestamp) {
+    const pair = sequence.pair;
+    const current = { ...center(sequence.current, pair.second), timestamp };
+    const scale = distance(sequence.current, pair.second) / pair.initialDistance;
+    const direction = angle(sequence.current, pair.second);
+    const rotation = pair.rotation + ((direction - pair.previousAngle + 540) % 360 - 180);
+    const dt = (timestamp - pair.timestamp) / 1000;
+    for (const candidate of pair.candidates) {
+      const zoom = candidate.spec.magnify;
+      const exceeded = zoom ? Math.abs(scale - 1) >= zoom.minimumScaleDelta
+        : Math.abs(rotation) >= candidate.spec.rotate.minimumAngleDelta;
+      if (phase === "ended" ? !candidate.recognized : !exceeded && !candidate.recognized) continue;
+      if (!recognize(sequence, candidate, current)) continue;
+      const delta = zoom ? scale - pair.scale : rotation - pair.rotation;
+      send(candidate, phase, pair.origin, current, { scale, rotation, scalarVelocity: dt > 0 ? delta / dt : 0 });
+    }
+    Object.assign(pair, { scale, rotation, previousAngle: direction, timestamp });
+  }
+
+  function sendPending(sequence) {
+    if (sequence.frame !== undefined) cancelAnimationFrame(sequence.frame);
+    sequence.frame = undefined;
+    if (!sequence.pending) return;
+    sequence.pending = false;
+    if (sequence.pair) {
+      const time = Math.max(sequence.current.timestamp, sequence.pair.second.timestamp);
+      updatePair(sequence, "changed", time);
+      return;
+    }
+    for (const candidate of sequence.candidates) {
+      if (candidate.recognized && candidate.spec.drag) {
+        send(candidate, "changed", sequence.start, sequence.current, sequence.velocity);
+      }
+    }
+  }
+
+  function capture(event) {
+    device.setPointerCapture(event.pointerId);
+  }
 
   device.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary || event.button !== 0 || active) return;
-    suppressClick = false;
-    if (!device.hasAttribute("data-drag-gestures")) return;
+    if (event.button !== 0 || !device.hasAttribute("data-drag-gestures")) return;
     const start = point(event);
-    const region = findRegion(start.x, start.y);
-    if (region) active = { ...region, start, pointer: event.pointerId, dragging: false };
+    if (active) {
+      if (event.pointerType === "touch" && active.pointerType === "touch" && !active.pair &&
+          beginPair(active, start, event.pointerId)) capture(event);
+      return;
+    }
+    if (!event.isPrimary) return;
+    suppressClick = false;
+    const candidates = findRegions(start.x, start.y).sort((a, b) =>
+      Number(b.priority === "high") - Number(a.priority === "high"));
+    if (!candidates.length) return;
+    const control = event.target.closest("button, input, select, textarea, a");
+    const sequence = { pointer: event.pointerId, pointerType: event.pointerType, control, start, current: start, candidates };
+    active = sequence;
+    for (const candidate of candidates) {
+      if (candidate.spec.longPress) armPress(sequence, candidate);
+    }
   }, true);
 
   addEventListener("pointermove", (event) => {
-    if (!active || event.pointerId !== active.pointer) return;
-    const next = point(event);
-    if (!active.dragging) {
-      if (Math.hypot(next.x - active.start.x, next.y - active.start.y) < active.minimumDistance) return;
-      active.dragging = true;
-      suppressClick = true;
-      device.setPointerCapture(event.pointerId);
+    const sequence = active;
+    if (!sequence || (event.pointerId !== sequence.pointer && event.pointerId !== sequence.pair?.pointer)) return;
+    const current = point(event);
+    if (sequence.pair) {
+      if (event.pointerId === sequence.pointer) sequence.current = current;
+      else sequence.pair.second = current;
+    } else {
+      const previous = sequence.current;
+      sequence.current = current;
+      const dt = (current.timestamp - previous.timestamp) / 1000;
+      sequence.velocity = dt > 0 ? { velocityX: (current.x - previous.x) / dt, velocityY: (current.y - previous.y) / dt } : {};
+      const movement = distance(sequence.start, current);
+      if (movement > tapSlop) sequence.moved = true;
+      for (const candidate of sequence.candidates) {
+        if (candidate.spec.longPress && !candidate.recognized &&
+            movement > candidate.spec.longPress.maximumDistance) stopCandidate(sequence, candidate, current);
+        if (!candidate.spec.drag || candidate.recognized || movement < candidate.spec.drag.minimumDistance) continue;
+        if (recognize(sequence, candidate, current)) {
+          clearTapSeries();
+          capture(event);
+        }
+      }
     }
+    if (!sequence.pair && !sequence.candidates.some((candidate) => candidate.recognized && candidate.spec.drag)) return;
     event.preventDefault();
-    active.next = next;
-    if (active.frame !== undefined) return;
-    active.frame = requestAnimationFrame(() => {
-      active.frame = undefined;
-      send(active, active.next, false);
-    });
+    sequence.pending = true;
+    sequence.frame ??= requestAnimationFrame(() => sendPending(sequence));
   }, { capture: true, passive: false });
 
-  const finish = (event) => {
-    if (!active || event.pointerId !== active.pointer) return;
-    const drag = active;
+  function cancelSequence(sequence, current) {
+    cancelAnimationFrame(sequence.frame);
+    clearTapSeries();
+    for (const candidate of sequence.candidates) {
+      if (candidate.recognized && (candidate.spec.drag || candidate.spec.magnify || candidate.spec.rotate)) {
+        send(candidate, "cancelled", sequence.pair?.origin ?? sequence.start, current);
+      }
+      stopCandidate(sequence, candidate, current);
+    }
+  }
+
+  function finish(event, ended) {
+    const sequence = active;
+    if (!sequence || (event.pointerId !== sequence.pointer && event.pointerId !== sequence.pair?.pointer)) return;
+    const current = point(event);
     active = undefined;
-    if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
-    if (!drag.dragging || event.type !== "pointerup") return;
-    if (drag.frame !== undefined) send(drag, drag.next, false);
-    send(drag, point(event), true);
-  };
-  addEventListener("pointerup", finish, true);
-  addEventListener("pointercancel", finish, true);
+    if (!ended) {
+      cancelSequence(sequence, current);
+      return;
+    }
+    sendPending(sequence);
+    if (sequence.pair) {
+      if (event.pointerId === sequence.pointer) sequence.current = current;
+      else sequence.pair.second = current;
+      updatePair(sequence, "ended", current.timestamp);
+    } else {
+      recognizeSwipe(sequence, current);
+      const drags = sequence.candidates.filter((candidate) => candidate.recognized && candidate.spec.drag);
+      for (const candidate of drags) {
+        const resting = current.timestamp - sequence.current.timestamp > 80;
+        send(candidate, "ended", sequence.start, current, resting ? {} : sequence.velocity);
+      }
+      if (!sequence.winner && !drags.length && !sequence.moved && distance(sequence.start, current) <= tapSlop) {
+        discreteTap(sequence, current);
+      }
+    }
+    for (const candidate of sequence.candidates) {
+      if (candidate.spec.longPress) stopCandidate(sequence, candidate, current, true);
+    }
+  }
+
+  addEventListener("pointerup", (event) => finish(event, true), true);
+  addEventListener("pointercancel", (event) => finish(event, false), true);
   device.addEventListener("lostpointercapture", (event) => {
-    if (event.target === device) finish(event);
+    if (event.target === device) finish(event, false);
   });
   addEventListener("blur", () => {
-    if (active?.frame !== undefined) cancelAnimationFrame(active.frame);
+    if (active) cancelSequence(active, active.current);
     active = undefined;
+    clearTapSeries();
     suppressClick = false;
   });
   device.addEventListener("click", (event) => {
@@ -65,5 +308,8 @@ export function installDragGestures(device, canvas, width, height, findRegion, d
     suppressClick = false;
     event.preventDefault();
     event.stopImmediatePropagation();
+  }, true);
+  device.addEventListener("contextmenu", (event) => {
+    if (active?.candidates.some((candidate) => candidate.spec.longPress && !candidate.failed)) event.preventDefault();
   }, true);
 }
