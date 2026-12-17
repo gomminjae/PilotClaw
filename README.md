@@ -212,9 +212,9 @@ python3 scripts/prepare_storyboard.py examples/uikit-storyboard/Main.storyboard 
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-storyboard/.build/StoryboardApp.swift 8004
 ```
 
-Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view containing **Open studio** and **Today at 10:00**. In the 320 × 420 preview, the blue view starts at (24, 72) and measures 272 × 104.
+Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view containing a 26-point semibold **Open studio** label and **Today at 10:00**. In the 320 × 420 preview, the blue view starts at (24, 72) and measures 272 × 104.
 
-The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames and sRGB colors, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
+The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames, sRGB colors, system font sizes and weights, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
 
 ## Embed a UIKit preview
 

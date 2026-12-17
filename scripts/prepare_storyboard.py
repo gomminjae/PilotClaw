@@ -168,9 +168,19 @@ class SwiftScene:
                 fail(element, f"only the default {key} ({default}) is supported")
         font = single(element, "fontDescription")
         if font is not None:
-            expect(font, "key type pointSize")
-            if font.get("key") != "fontDescription" or font.get("type") != "system" or number(font, "pointSize") != 17:
-                fail(font, "only the default 17-point system font is supported")
+            expect(font, "key type pointSize weight")
+            kind = font.get("type")
+            if font.get("key") != "fontDescription" or kind not in ("system", "boldSystem"):
+                fail(font, "expected a system font description")
+            weight = font.get("weight", "bold" if kind == "boldSystem" else "regular")
+            weights = ("ultraLight", "thin", "light", "regular", "medium", "semibold", "bold", "heavy", "black")
+            if weight not in weights or (kind == "boldSystem" and weight != "bold"):
+                fail(font, f"unsupported system font weight {weight!r}")
+            size = number(font, "pointSize")
+            if size <= 0:
+                fail(font, "font size must be positive")
+            if size != 17 or weight != "regular":
+                self.lines.append(f"{name}.font = .systemFont(ofSize: {size}, weight: .{weight})")
         nil = single(element, "nil")
         if nil is not None:
             expect(nil, "key")

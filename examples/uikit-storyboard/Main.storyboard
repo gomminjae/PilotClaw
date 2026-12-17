@@ -21,8 +21,8 @@
                                 <rect key="frame" x="24" y="72" width="327" height="104"/>
                                 <subviews>
                                     <label text="Open studio" translatesAutoresizingMaskIntoConstraints="NO" id="pc5-LB-002">
-                                        <rect key="frame" x="16" y="12" width="295" height="30"/>
-                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                        <rect key="frame" x="16" y="12" width="295" height="32"/>
+                                        <fontDescription key="fontDescription" type="system" weight="semibold" pointSize="26"/>
                                     </label>
                                     <label text="Today at 10:00" translatesAutoresizingMaskIntoConstraints="NO" id="pc5-LB-003">
                                         <rect key="frame" x="16" y="50" width="295" height="30"/>

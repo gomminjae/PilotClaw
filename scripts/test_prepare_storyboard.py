@@ -22,6 +22,17 @@ class StoryboardTests(unittest.TestCase):
         self.assertIn("view2.leadingAnchor.constraint(equalTo: view0.safeAreaLayoutGuide.leadingAnchor", source)
         self.assertLess(source.index("view0.addSubview(view3)"), source.index("constraint.isActive = true"))
 
+    def test_generates_system_label_font(self):
+        source = prepare(self.document)
+        self.assertIn("view4.font = .systemFont(ofSize: 26.0, weight: .semibold)", source)
+        self.assertNotIn("view2.font =", source)
+
+    def test_rejects_invalid_system_font_size(self):
+        font = self.document.find(".//label[@id='pc5-LB-002']/fontDescription")
+        font.set("pointSize", "0")
+        with self.assertRaisesRegex(ValueError, "font size must be positive"):
+            prepare(self.document)
+
     def test_reports_unsupported_connection_with_id_and_property(self):
         controller = self.document.find(".//viewController")
         connections = ET.SubElement(controller, "connections")

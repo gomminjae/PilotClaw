@@ -304,7 +304,10 @@ private struct WindowSnapshot {
     private mutating func content(of view: UIView, enabled: Bool) throws -> Element? {
         if let label = view as? UILabel {
             let id = Self.id(for: &view.previewContentID)
-            return .text(id: id, label: label.text ?? "", ink: Array(label.textColor.rgba.prefix(3)))
+            return .text(
+                id: id, label: label.text ?? "", ink: Array(label.textColor.rgba.prefix(3)),
+                font: label.previewFont
+            )
         }
         guard let control = view as? UIControl else { return nil }
         let id = Self.id(for: &view.previewContentID)
