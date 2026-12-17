@@ -1,0 +1,1 @@
+This file is excluded from the SynchronizedPreview target in Xcode.
