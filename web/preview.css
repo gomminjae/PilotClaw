@@ -31,17 +31,14 @@ output:not([hidden]) {
 .embedded output { margin: 0; }
 button { margin-top: 12px; }
 #app-controls { inset: 0; overflow: clip; pointer-events: none; position: absolute; }
-#scroll-viewport { overflow: hidden; position: absolute; }
-#scroll-viewport[data-scrollable] {
-  overflow: hidden auto;
-  pointer-events: auto;
-  scrollbar-width: none;
-}
-#control-layer { inset: 0; position: absolute; }
-#scroll-viewport > div { position: relative; }
-#device[data-drag-gestures], #device[data-drag-gestures] #scroll-viewport {
-  touch-action: pan-y pinch-zoom;
-}
+#control-layer, .scroll-overlay { inset: 0; position: absolute; pointer-events: none; }
+.scroll-viewport { overflow: hidden; position: absolute; scrollbar-width: none; }
+.scroll-viewport::-webkit-scrollbar { display: none; }
+.scroll-viewport[data-scroll-x] { overflow-x: auto; pointer-events: auto; }
+.scroll-viewport[data-scroll-y] { overflow-y: auto; pointer-events: auto; }
+.scroll-content { position: relative; }
+#device[data-drag-gestures] { touch-action: pan-x pan-y pinch-zoom; }
+#device[data-multitouch-gestures] { touch-action: pan-x pan-y; }
 .web-view { overflow: hidden; pointer-events: auto; position: absolute; }
 .web-view iframe { border: 0; display: block; transform-origin: top left; }
 #app-controls button, #app-controls input {
@@ -72,10 +69,3 @@ button { margin-top: 12px; }
   white-space: nowrap;
 }
 #app-controls input:not(:focus)::placeholder { color: transparent; }
-#device[data-drag-gestures]:has(#scroll-viewport[data-axis="horizontal"]) {
-  touch-action: pan-x pinch-zoom;
-}
-#device[data-drag-gestures][data-multitouch-gestures],
-#device[data-drag-gestures][data-multitouch-gestures] #scroll-viewport {
-  touch-action: pan-x pan-y;
-}

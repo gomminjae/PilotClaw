@@ -13,7 +13,8 @@ use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, SceneMotion};
 use crate::{
-    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeCap, StrokeJoin, raster,
+    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ScrollOffset, ShapeSpec, StrokeCap,
+    StrokeJoin, raster, viewport_offset,
 };
 
 #[wasm_bindgen]
@@ -32,7 +33,6 @@ pub struct BrowserEngine {
     label_fonts: BTreeMap<LabelFont, FontData>,
     scene: Scene,
     motion: SceneMotion,
-    scroll_offset: f64,
     width: u16,
     height: u16,
 }
@@ -102,7 +102,6 @@ impl BrowserEngine {
                 .collect(),
             scene: Scene::default(),
             motion: SceneMotion::default(),
-            scroll_offset: 0.0,
             width,
             height,
         })
@@ -126,7 +125,7 @@ impl BrowserEngine {
         self.surface_config.height = height.into();
         self.surface.configure(&self.device, &self.surface_config);
         let scene = std::mem::take(&mut self.scene);
-        let result = self.draw(&scene, self.scroll_offset);
+        let result = self.draw(&scene);
         self.scene = scene;
         result
     }
@@ -134,7 +133,7 @@ impl BrowserEngine {
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, json: &str) -> Result<(), JsValue> {
         let scene = Scene::from_json(json).map_err(js_error)?;
-        self.commit(scene)?;
+        self.commit(scene, false)?;
         self.motion = SceneMotion::default();
         Ok(())
     }
@@ -166,7 +165,7 @@ impl BrowserEngine {
             self.motion
                 .update(&mut self.scene, &mut scene, animation, timestamp)
         };
-        self.commit(scene)?;
+        self.commit(scene, !page_changed)?;
         self.motion = motion;
         Ok(self.motion.is_active())
     }
@@ -189,7 +188,7 @@ impl BrowserEngine {
         if self.motion.is_active() {
             let mut scene = std::mem::take(&mut self.scene);
             self.motion.advance(&mut scene, timestamp);
-            let result = self.draw(&scene, self.scroll_offset);
+            let result = self.draw(&scene);
             self.scene = scene;
             result?;
         }
@@ -406,6 +405,7 @@ impl BrowserEngine {
         let mut clips = Vec::new();
         let mut events = self.scene.clip_events.iter().peekable();
         let mut hits = Vec::new();
+        let offsets = self.scene.scroll_offsets();
         if x >= 0.0 && x < f64::from(self.width) && y >= 0.0 && y < f64::from(self.height) {
             for (index, node) in self.scene.nodes().iter().enumerate() {
                 while let Some((_, event)) = events.next_if(|(position, _)| *position == index) {
@@ -413,10 +413,10 @@ impl BrowserEngine {
                         ClipEvent::Begin {
                             bounds,
                             shape,
-                            scrolls,
+                            scroll_index,
                             ..
                         } => {
-                            let offset = if *scrolls { self.scroll_offset } else { 0.0 };
+                            let offset = viewport_offset(&offsets, *scroll_index);
                             let path = shape_path(scrolled_rect(bounds, offset), *shape, 0.0);
                             clips.push(path.contains(point));
                         }
@@ -429,11 +429,7 @@ impl BrowserEngine {
                     && !node.hit_testing_disabled
                     && clips.iter().all(|visible| *visible)
                 {
-                    let offset = if node.scrolls {
-                        self.scroll_offset
-                    } else {
-                        0.0
-                    };
+                    let offset = viewport_offset(&offsets, node.scroll_index);
                     let rect = scrolled_rect(&node.bounds, offset);
                     if rect.contains(point) {
                         hits.push((node.id, gesture, rect));
@@ -456,50 +452,68 @@ impl BrowserEngine {
         serde_json::to_string(&regions).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = scrollViewport)]
-    pub fn scroll_viewport(&self) -> Result<String, JsValue> {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ScrollViewport {
-            bounds: Bounds,
-            content_height: f64,
-        }
-
-        let viewport = self.scene.scroll_bounds.map(|bounds| ScrollViewport {
-            bounds,
-            content_height: bounds.bottom - bounds.top + self.scene.scroll_limit(),
-        });
-        serde_json::to_string(&viewport).map_err(js_error)
+    #[wasm_bindgen(js_name = scrollViewports)]
+    pub fn scroll_viewports(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.scene.scroll_viewports).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = setScrollOffset)]
-    pub fn set_scroll_offset(&mut self, offset: f64) -> Result<(), JsValue> {
-        if !offset.is_finite() {
-            return Err(js_error("Scroll offset must be finite"));
+    #[wasm_bindgen(js_name = setScrollOffsets)]
+    pub fn set_scroll_offsets(&mut self, json: &str) -> Result<(), JsValue> {
+        let mut offsets: Vec<ScrollOffset> = serde_json::from_str(json).map_err(js_error)?;
+        let viewports = &self.scene.scroll_viewports;
+        if offsets.len() != viewports.len() {
+            return Err(js_error("Scroll offsets must match the current viewports"));
         }
-        let offset = offset.clamp(0.0, self.scene.scroll_limit());
-        if offset != self.scroll_offset {
-            let scene = std::mem::take(&mut self.scene);
-            let result = self.draw(&scene, offset);
-            self.scene = scene;
-            result?;
-            self.scroll_offset = offset;
-        }
-        Ok(())
-    }
 
-    fn commit(&mut self, scene: Scene) -> Result<(), JsValue> {
-        let offset = self.scroll_offset.min(scene.scroll_limit());
-        self.draw(&scene, offset)?;
+        let mut changed = false;
+        for (viewport, offset) in viewports.iter().zip(&mut offsets) {
+            *offset = viewport.clamp_offset(*offset);
+            changed |= viewport.offset != *offset;
+        }
+        if !changed {
+            return Ok(());
+        }
+
+        let mut scene = std::mem::take(&mut self.scene);
+        for (viewport, offset) in scene.scroll_viewports.iter_mut().zip(&mut offsets) {
+            std::mem::swap(&mut viewport.offset, offset);
+        }
+        let result = self.draw(&scene);
+        if result.is_err() {
+            for (viewport, previously) in scene.scroll_viewports.iter_mut().zip(offsets) {
+                viewport.offset = previously;
+            }
+        }
         self.scene = scene;
-        self.scroll_offset = offset;
+        result
+    }
+
+    fn commit(&mut self, mut scene: Scene, retain_scroll: bool) -> Result<(), JsValue> {
+        if retain_scroll {
+            let previous: BTreeMap<_, _> = self
+                .scene
+                .scroll_viewports
+                .iter()
+                .map(|viewport| (viewport.id, viewport))
+                .collect();
+            for viewport in &mut scene.scroll_viewports {
+                if let Some(old) = previous.get(&viewport.id)
+                    && viewport.position.map(|position| position.revision)
+                        == old.position.map(|position| position.revision)
+                {
+                    viewport.offset = viewport.clamp_offset(old.offset);
+                }
+            }
+        }
+        self.draw(&scene)?;
+        self.scene = scene;
         Ok(())
     }
 
     #[wasm_bindgen(js_name = hitTest)]
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
         if (0.0..f64::from(self.width)).contains(&x) && (0.0..f64::from(self.height)).contains(&y) {
-            self.scene.hit_test_at_offset(x, y, self.scroll_offset)
+            self.scene.hit_test(x, y)
         } else {
             None
         }
@@ -507,7 +521,7 @@ impl BrowserEngine {
 }
 
 impl BrowserEngine {
-    fn draw(&mut self, scene: &Scene, offset: f64) -> Result<(), JsValue> {
+    fn draw(&mut self, scene: &Scene) -> Result<(), JsValue> {
         let pixel_width = self.surface_config.width as u16;
         let pixel_height = self.surface_config.height as u16;
         let mut drawing = DrawScene::new(pixel_width, pixel_height);
@@ -517,6 +531,7 @@ impl BrowserEngine {
         ));
         let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
         let mut clip_events = scene.clip_events.iter().peekable();
+        let offsets = scene.scroll_offsets();
 
         for index in 0..=scene.nodes().len() {
             while let Some((_, event)) = clip_events.next_if(|(at, _)| *at == index) {
@@ -524,10 +539,10 @@ impl BrowserEngine {
                     ClipEvent::Begin {
                         bounds,
                         shape,
-                        scrolls,
+                        scroll_index,
                         ..
                     } => {
-                        let scroll = if *scrolls { offset } else { 0.0 };
+                        let scroll = viewport_offset(&offsets, *scroll_index);
                         let path = shape_path(scrolled_rect(bounds, scroll), *shape, 0.0);
                         drawing.push_clip_layer(&path);
                     }
@@ -538,7 +553,7 @@ impl BrowserEngine {
                 self.draw_node(
                     &mut drawing,
                     node,
-                    if node.scrolls { offset } else { 0.0 },
+                    viewport_offset(&offsets, node.scroll_index),
                     viewport,
                 )?;
             }
@@ -577,7 +592,7 @@ impl BrowserEngine {
         &mut self,
         drawing: &mut DrawScene,
         node: &Node,
-        offset: f64,
+        offset: ScrollOffset,
         viewport: Rect,
     ) -> Result<(), JsValue> {
         let rect = scrolled_rect(&node.bounds, offset);
@@ -697,12 +712,12 @@ fn remote_image_name(id: u32) -> String {
     format!("pilotclaw:remote-image/{id}")
 }
 
-fn scrolled_rect(bounds: &Bounds, offset: f64) -> Rect {
+fn scrolled_rect(bounds: &Bounds, offset: ScrollOffset) -> Rect {
     Rect::new(
-        bounds.left,
-        bounds.top - offset,
-        bounds.right,
-        bounds.bottom - offset,
+        bounds.left - offset.x,
+        bounds.top - offset.y,
+        bounds.right - offset.x,
+        bounds.bottom - offset.y,
     )
 }
 

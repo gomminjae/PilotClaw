@@ -71,8 +71,8 @@ function documentBridge(channel, nonce) {
   addEventListener("wheel", (event) => {
     if (scrollEnabled) return;
     event.preventDefault();
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
-    notify("wheel", { pixels: event.deltaY * unit });
+    const scale = (pageSize) => event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pageSize : 1;
+    notify("wheel", { x: event.deltaX * scale(innerWidth), y: event.deltaY * scale(innerHeight) });
   }, { passive: false });
   const reportViewport = () => notify("viewport", { width: innerWidth });
   addEventListener("resize", reportViewport);
@@ -137,8 +137,8 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       if (Math.abs(outer - data.width) <= 1) entry.viewportScale = 1;
       else if (Math.abs(outer - data.width * density) <= density) entry.viewportScale = density;
       resize(entry);
-    } else if (data.kind === "wheel" && Number.isFinite(data.pixels)) {
-      if (entry.scrolls) scroll(data.pixels);
+    } else if (data.kind === "wheel" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+      scroll(entry.scrollIndex, data.x, data.y);
     } else if (["ready", "message", "link", "result"].includes(data.kind)) {
       if (data.kind === "ready") {
         entry.ready = true;
@@ -148,7 +148,7 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
     }
   });
 
-  return (nodes, fixed, scrolling) => {
+  return (nodes, layerFor) => {
     const visible = nodes.filter((node) => node.webView);
     const ids = new Set(visible.map((node) => node.id));
     for (const [id, entry] of active) {
@@ -157,8 +157,7 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       active.delete(id);
     }
     for (const node of visible) {
-      const layer = node.scrolls ? scrolling : fixed;
-      if (!layer) continue;
+      const layer = layerFor(node);
       let entry = active.get(node.id);
       if (!entry) {
         const element = document.createElement("div");
@@ -173,7 +172,7 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       }
       const previous = entry.document;
       entry.document = node.webView;
-      entry.scrolls = node.scrolls;
+      entry.scrollIndex = node.scrollIndex;
       if (entry.element.parentElement !== layer.element) layer.element.append(entry.element);
       setBounds(entry.element, node.bounds, layer);
       entry.width = node.bounds.right - node.bounds.left;

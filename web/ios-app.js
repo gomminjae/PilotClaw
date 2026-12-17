@@ -221,6 +221,7 @@ export async function loadIOSApp(width, height, engine) {
   return {
     ...await appFrame(guest.run("pilotclaw_app_mount", width, height)),
     tap: (id) => appFrame(guest.run("pilotclaw_app_tap", id)),
+    recordScroll: (id, revision, x, y) => guest.run("pilotclaw_app_record_scroll", id, revision, x, y),
     edit: (id, value) => appFrame(guest.run("pilotclaw_app_edit", id, guest.sendInput(value))),
     gesture: (id, value) => appFrame(guest.run("pilotclaw_app_gesture", id,
       guest.sendInput(JSON.stringify(value))), true),

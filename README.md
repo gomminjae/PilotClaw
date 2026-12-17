@@ -57,7 +57,7 @@ Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image se
 
 ### SwiftUI
 
-Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, `Button` with text or a view label, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and one vertical `ScrollView` per screen. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
+Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, `Button` with text or a view label, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and vertical, horizontal, and two-axis `ScrollView`. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
 
 SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`. Put a frame inside a button label to size the visible control. For an interactive preview at a different logical size, append `width` and `height` to the preview URL, for example `/?app=ios&width=560&height=240`.
 
@@ -70,6 +70,14 @@ For a standalone preview, place PNG and JPEG files under `Resources/` in the app
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-images 8014
 ```
+
+Scroll views can be nested or placed beside each other. Each viewport maintains its own scroll position, clips its content, and keeps browser controls aligned with the rendered views. Navigation restores the active page's scroll positions and focus. Run the nested scroll example and swipe a carousel or scroll the feed.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-scroll 8120
+```
+
+Open <http://127.0.0.1:8120/?app=ios>. [Nested SwiftUI scroll example](examples/ios-scroll/ScrollApp.swift)
 
 Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid measures each row from its tallest cell and uses a column's spacing after that column. Put a vertical `ScrollView` around the grid, including inside a stack with a fixed header. Buttons with image-and-text labels use the label's layout for drawing and input. The browser preview currently builds all grid cells upfront. [Apple LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
 
@@ -178,6 +186,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 Open <http://127.0.0.1:8002/?app=ios>. Enter a name, toggle Confirmed, and click Add guest. Use the width control to change an active constraint. The sample uses `UILabel`, `UITextField`, `UISwitch`, and `UIButton` with Auto Layout and `UIAction` handlers. Its source type-checks against the Apple iOS SDK with an iOS 14 deployment target.
 
 Use a Swift `@main UIApplicationDelegate`. The delegate can show a window directly or supply a `UIWindowSceneDelegate` through `UISceneConfiguration.delegateClass`. The window has one root `UIViewController`. PilotClaw sends its view frames and controls to the same Rust renderer used by SwiftUI. [Apple UIKit scene delegate](https://developer.apple.com/documentation/uikit/uiwindowscenedelegate)
+
+Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The browser reports offsets through `contentOffset`, and `setContentOffset(_:animated:)` applies the requested position immediately. [Nested UIKit scroll example](examples/uikit-scroll/ScrollApp.swift)
 
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 

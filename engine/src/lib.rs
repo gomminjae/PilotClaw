@@ -62,14 +62,82 @@ struct GestureRegion {
     parent: Option<u32>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum ScrollAxis {
+    Horizontal,
+    #[default]
+    Vertical,
+    Both,
+}
+
+impl ScrollAxis {
+    fn horizontal(self) -> bool {
+        matches!(self, Self::Horizontal | Self::Both)
+    }
+
+    fn vertical(self) -> bool {
+        matches!(self, Self::Vertical | Self::Both)
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ScrollOffset {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScrollPosition {
+    revision: u32,
+    x: f64,
+    y: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScrollViewport {
+    id: u64,
+    parent: Option<usize>,
+    bounds: Bounds,
+    axis: ScrollAxis,
+    content_width: f64,
+    content_height: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<ScrollPosition>,
+    #[serde(skip)]
+    offset: ScrollOffset,
+}
+
+impl ScrollViewport {
+    fn max_offset(&self) -> ScrollOffset {
+        ScrollOffset {
+            x: (self.content_width - (self.bounds.right - self.bounds.left)).max(0.0),
+            y: (self.content_height - (self.bounds.bottom - self.bounds.top)).max(0.0),
+        }
+    }
+
+    fn clamp_offset(&self, offset: ScrollOffset) -> ScrollOffset {
+        let limit = self.max_offset();
+        ScrollOffset {
+            x: offset.x.clamp(0.0, limit.x),
+            y: offset.y.clamp(0.0, limit.y),
+        }
+    }
+}
+
+fn viewport_offset(offsets: &[ScrollOffset], index: Option<usize>) -> ScrollOffset {
+    index.map_or_else(ScrollOffset::default, |index| offsets[index])
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     nodes: Vec<Node>,
     #[serde(skip)]
-    scroll_limit: f64,
-    #[serde(skip)]
-    scroll_bounds: Option<Bounds>,
+    scroll_viewports: Vec<ScrollViewport>,
     #[serde(skip)]
     clip_events: Vec<(usize, ClipEvent)>,
     #[serde(skip)]
@@ -82,7 +150,7 @@ enum ClipEvent {
         id: Option<u32>,
         bounds: Bounds,
         shape: ShapeSpec,
-        scrolls: bool,
+        scroll_index: Option<usize>,
     },
     End,
 }
@@ -149,8 +217,14 @@ pub struct Node {
     pub role: Role,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    scrolls: bool,
+    #[serde(
+        rename = "scrollIndex",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    scroll_index: Option<usize>,
+    #[serde(default, rename = "scrolls", skip_serializing)]
+    _legacy_scrolls: bool,
     #[serde(
         rename = "accessibilityHidden",
         default,
@@ -246,6 +320,21 @@ impl Scene {
                 return Err(format!("Invalid bounds for node {}", node.id));
             }
         }
+        let mut viewport_ids = HashSet::with_capacity(self.scroll_viewports.len());
+        for viewport in &self.scroll_viewports {
+            if !viewport_ids.insert(viewport.id) {
+                return Err(format!("Duplicate scroll viewport ID {}", viewport.id));
+            }
+            if !viewport.bounds.is_valid()
+                || !viewport.content_width.is_finite()
+                || !viewport.content_height.is_finite()
+            {
+                return Err(format!(
+                    "Invalid bounds for scroll viewport {}",
+                    viewport.id
+                ));
+            }
+        }
         Ok(self)
     }
 
@@ -254,19 +343,25 @@ impl Scene {
     }
 
     pub fn scroll_limit(&self) -> f64 {
-        self.scroll_limit
+        self.scroll_viewports
+            .first()
+            .map_or(0.0, |viewport| viewport.max_offset().y)
+    }
+
+    fn scroll_offsets(&self) -> Vec<ScrollOffset> {
+        let mut cumulative = Vec::with_capacity(self.scroll_viewports.len());
+        for viewport in &self.scroll_viewports {
+            let parent = viewport_offset(&cumulative, viewport.parent);
+            cumulative.push(ScrollOffset {
+                x: parent.x + viewport.offset.x,
+                y: parent.y + viewport.offset.y,
+            });
+        }
+        cumulative
     }
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
-        self.find_hit(x, y, None)
-    }
-
-    #[cfg(any(test, target_arch = "wasm32"))]
-    fn hit_test_at_offset(&self, x: f64, y: f64, offset: f64) -> Option<u32> {
-        self.find_hit(x, y, Some(offset))
-    }
-
-    fn find_hit(&self, x: f64, y: f64, offset: Option<f64>) -> Option<u32> {
+        let offsets = self.scroll_offsets();
         // The last painted node is on top.
         self.nodes
             .iter()
@@ -275,13 +370,20 @@ impl Scene {
                 if matches!(node.role, Role::Text | Role::Decoration) || node.hit_testing_disabled {
                     return false;
                 }
-                if let Some(offset) = offset.filter(|_| node.scrolls) {
-                    self.scroll_bounds
-                        .is_some_and(|bounds| bounds.contains(x, y))
-                        && node.bounds.contains(x, y + offset)
-                } else {
-                    node.bounds.contains(x, y)
+
+                // Each viewport moves with its ancestors, while its content also moves by its own offset.
+                let mut index = node.scroll_index;
+                while let Some(current) = index {
+                    let viewport = &self.scroll_viewports[current];
+                    let offset = viewport_offset(&offsets, viewport.parent);
+                    if !viewport.bounds.contains(x + offset.x, y + offset.y) {
+                        return false;
+                    }
+                    index = viewport.parent;
                 }
+
+                let offset = viewport_offset(&offsets, node.scroll_index);
+                node.bounds.contains(x + offset.x, y + offset.y)
             })
             .and_then(|node| node.enabled.then_some(node.id))
     }
@@ -301,7 +403,8 @@ impl Node {
             accessibility_label: None,
             role,
             enabled,
-            scrolls: false,
+            scroll_index: None,
+            _legacy_scrolls: false,
             accessibility_hidden: false,
             hit_testing_disabled: false,
             gesture: None,
@@ -595,16 +698,21 @@ mod tests {
                 0,
                 super::ClipEvent::Begin {
                     bounds: outer,
-                    scrolls: false,
+                    scroll_index: None,
                     ..
                 },
             ),
-            (0, super::ClipEvent::Begin { scrolls: false, .. }),
+            (
+                0,
+                super::ClipEvent::Begin {
+                    scroll_index: None, ..
+                },
+            ),
             (
                 0,
                 super::ClipEvent::Begin {
                     bounds: inner,
-                    scrolls: true,
+                    scroll_index: Some(0),
                     ..
                 },
             ),
@@ -728,13 +836,15 @@ mod tests {
                 {"textField":{"id":3,"label":"Destination","value":"Seoul","enabled":true}}
             ]}}
         }}}}"#;
-        let scene = Scene::from_tree(tree, 200, 80).expect("the scroll view should lay out");
+        let mut scene = Scene::from_tree(tree, 200, 80).expect("the scroll view should lay out");
         assert_eq!(scene.scroll_limit(), 76.0);
         assert_eq!(scene.hit_test(8.0, 10.0), None);
         assert_eq!(scene.hit_test(8.0, 46.0), None);
-        assert_eq!(scene.hit_test(8.0, 96.0), Some(3));
-        assert_eq!(scene.hit_test(191.0, 139.0), Some(3));
-        assert_eq!(scene.hit_test(192.0, 139.0), None);
+        assert_eq!(scene.hit_test(8.0, 96.0), None);
+        scene.scroll_viewports[0].offset.y = 76.0;
+        assert_eq!(scene.hit_test(8.0, 20.0), Some(3));
+        assert_eq!(scene.hit_test(191.0, 63.0), Some(3));
+        assert_eq!(scene.hit_test(192.0, 63.0), None);
         assert_eq!(scene.nodes()[2].value.as_deref(), Some("Seoul"));
     }
 
@@ -753,11 +863,46 @@ mod tests {
             ]
         }});
         let scene = Scene::from_tree(&tree.to_string(), 320, 100).unwrap();
-        let viewport = scene.scroll_bounds.unwrap();
+        let viewport = scene.scroll_viewports[0].bounds;
         assert_eq!((viewport.top, viewport.bottom), (44.0, 100.0));
-        assert_eq!(scene.hit_test_at_offset(160.0, 23.0, 44.0), Some(1));
-        assert_eq!(scene.hit_test_at_offset(160.0, 53.0, 44.0), Some(3));
-        assert_eq!(scene.hit_test_at_offset(160.0, 104.0, 44.0), None);
+        let mut scene = scene;
+        scene.scroll_viewports[0].offset.y = 44.0;
+        assert_eq!(scene.hit_test(160.0, 23.0), Some(1));
+        assert_eq!(scene.hit_test(160.0, 53.0), Some(3));
+        assert_eq!(scene.hit_test(160.0, 104.0), None);
+    }
+
+    #[test]
+    fn nested_scroll_offsets_compose_and_each_viewport_clips_hits() {
+        let tree = r#"{"positioned": {
+            "width": 220, "height": 200, "children": [
+                {"x": 10, "y": 10, "width": 160, "height": 100, "element": {"scroll": {
+                    "id": 1, "axis": "vertical", "child": {"positioned": {
+                        "width": 160, "height": 220, "children": [
+                            {"x": 20, "y": 90, "width": 100, "height": 40, "element": {"scroll": {
+                                "id": 2, "axis": "horizontal", "child": {"positioned": {
+                                    "width": 240, "height": 40, "children": [
+                                        {"x": 130, "y": 0, "width": 110, "height": 40, "element": {"button": {
+                                            "id": 3, "label": "Card", "enabled": true
+                                        }}}
+                                    ]
+                                }}
+                            }}}
+                        ]
+                    }}
+                }}}
+            ]
+        }}"#;
+        let mut scene = Scene::from_tree(tree, 220, 200).unwrap();
+        assert_eq!(scene.scroll_viewports[1].parent, Some(0));
+        assert_eq!(scene.hit_test(61.0, 31.0), None);
+        scene.scroll_viewports[0].offset.y = 70.0;
+        scene.scroll_viewports[1].offset.x = 100.0;
+        assert_eq!(scene.hit_test(61.0, 31.0), Some(3));
+        assert_eq!(scene.hit_test(130.0, 31.0), None);
+        scene.scroll_viewports[0].offset.y = 120.0;
+        assert_eq!(scene.hit_test(61.0, 15.0), Some(3));
+        assert_eq!(scene.hit_test(61.0, 5.0), None);
     }
 
     #[test]
@@ -774,10 +919,12 @@ mod tests {
         let scene = Scene::from_tree(&tree.to_string(), 200, 92).unwrap();
         assert_eq!(scene.scroll_limit(), 40.0);
         assert_eq!(scene.nodes()[2].bounds.top, 88.0);
-        assert_eq!(scene.hit_test_at_offset(10.0, 20.0, 40.0), None);
-        assert_eq!(scene.hit_test_at_offset(25.0, 10.0, 40.0), None);
-        assert_eq!(scene.hit_test_at_offset(25.0, 12.0, 40.0), Some(2));
-        assert_eq!(scene.hit_test_at_offset(205.0, 20.0, 40.0), None);
+        let mut scene = scene;
+        scene.scroll_viewports[0].offset.y = 40.0;
+        assert_eq!(scene.hit_test(10.0, 20.0), None);
+        assert_eq!(scene.hit_test(25.0, 10.0), None);
+        assert_eq!(scene.hit_test(25.0, 12.0), Some(2));
+        assert_eq!(scene.hit_test(205.0, 20.0), None);
     }
 
     #[test]
