@@ -1,13 +1,16 @@
 @_exported import SwiftOpenUI
 
 #if os(WASI)
-@_exported import protocol Combine.ObservableObject
+import Combine
 @_exported import typealias Combine.Published
 @_exported import struct Foundation.CGFloat
 @_exported import struct Foundation.CGSize
 @_exported import class UIKit.UIColor
 @_exported import class UIKit.UIImage
 @_exported import class UIKit.UIScreen
+
+// Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
+public typealias ObservableObject = Combine.ObservableObject
 
 extension RoundedRectangle {
     public init(cornerRadius: Double) {

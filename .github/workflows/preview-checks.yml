@@ -1,0 +1,79 @@
+name: Preview checks
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust renderer tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test the locked Rust workspace
+        run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
+
+  browser:
+    name: SwiftUI and UIKit browser tests (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Swift and its WebAssembly SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev libedit2 libncurses-dev libsqlite3-0 libxml2-dev libz3-dev zlib1g-dev
+          swift_release=swift-6.4.3-RELEASE
+          swift_dir="$RUNNER_TEMP/pilotclaw-swift"
+          mkdir -p "$swift_dir"
+          curl --fail --show-error --silent --location --retry 3 \
+            "https://download.swift.org/swift-6.4.3-release/ubuntu2404/$swift_release/$swift_release-ubuntu24.04.tar.gz" \
+            | tar -xz -C "$swift_dir" --strip-components=1
+          export PATH="$swift_dir/usr/bin:$PATH"
+          echo "$swift_dir/usr/bin" >> "$GITHUB_PATH"
+          swift --version
+          swift sdk install "https://download.swift.org/swift-6.4.3-release/wasm-sdk/$swift_release/${swift_release}_wasm.artifactbundle.tar.gz" \
+            --checksum 5f24408dc9737ce4cb23b7e3ed4306cabfa02cc02f22ab260b14579b955d4b12
+      - name: Install Rust WebAssembly tools
+        run: |
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Install Chromium and browser dependencies
+        working-directory: tests/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps --no-shell chromium
+      - name: Run browser smoke tests
+        working-directory: tests/browser
+        env:
+          DEBUG: pw:webserver
+          PILOTCLAW_BROWSER_GROUP: ${{ matrix.group }}
+        shell: bash
+        run: npm test 2>&1 | tee browser-run.log
+      - name: Upload browser failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failures-${{ matrix.group }}
+          path: |
+            tests/browser/test-results/
+            tests/browser/browser-run.log
+          if-no-files-found: ignore
+          retention-days: 7
