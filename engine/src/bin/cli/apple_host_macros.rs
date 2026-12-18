@@ -4,20 +4,23 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FOUNDATION_MACROS: &str = "libFoundationMacros.dylib";
+const PLUGINS: [&str; 2] = ["libFoundationMacros.dylib", "libSwiftDataMacros.dylib"];
 
 pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>> {
     let Some(platform) = xcrun_path(&["--show-sdk-platform-path"]) else {
         return Ok(None);
     };
-    let library = platform
-        .join("Developer/usr/lib/swift/host/plugins")
-        .join(FOUNDATION_MACROS);
-    if !library.is_file() {
+    let host_plugins = platform.join("Developer/usr/lib/swift/host/plugins");
+    let libraries: Vec<_> = PLUGINS
+        .iter()
+        .map(|name| (name, host_plugins.join(name)))
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    if libraries.is_empty() {
         return Ok(None);
     }
 
-    // Use the server from the same Xcode as the library, even when a standalone
+    // Use the server from the same Xcode as the libraries, even when a standalone
     // Swift toolchain is selected for the guest build.
     let Some(developer) = platform.parent().and_then(Path::parent) else {
         return Ok(None);
@@ -32,7 +35,7 @@ pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>>
         return Ok(None);
     };
 
-    let plugins = scratch.join("foundation-macros");
+    let plugins = scratch.join("apple-host-macros");
     let Some((directory, executable)) = plugins.to_str().zip(server.to_str()) else {
         return Ok(None);
     };
@@ -42,7 +45,9 @@ pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>>
 
     // Keep other macro modules on the standalone toolchain's search paths.
     fs::create_dir(&plugins)?;
-    symlink(library, plugins.join(FOUNDATION_MACROS))?;
+    for (name, library) in libraries {
+        symlink(library, plugins.join(name))?;
+    }
     Ok(Some(format!("{directory}#{executable}")))
 }
 

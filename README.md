@@ -221,6 +221,16 @@ SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage
 
 Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
+### SwiftData
+
+On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. PilotClaw uses the plugins and host server from the same selected Xcode. Run `pilotclaw run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
+
+Define final `@Model` classes with scalar fields, optional scalar fields, and `@Transient` properties. The store supports Boolean and numeric values, strings, dates, UUIDs, URLs, and data. Create a `Schema`, pass `ModelConfiguration(isStoredInMemoryOnly: true)` to `ModelContainer`, and use `ModelContext(container)` for inserts, property changes, deletes, and fetches with Foundation predicates and sort descriptors.
+
+Call `save()` to commit changes for other contexts on the same container. Each container starts empty and each context has its own model instances. Repeated fetches in a context keep model identity, and `rollback()` discards pending inserts and deletes and restores saved fields. Fetches include local pending changes by default. Set `FetchDescriptor.includePendingChanges` to `false` to filter and sort against saved values.
+
+Saved rows live only in the current preview instance and disappear on reload. Disk configurations, including the default configuration, throw when opening a container. The compatibility store accepts a single configuration and rejects unsupported stored field types such as relationships and collections. Schema annotations such as `@Attribute` and `@Relationship`, inheritance, migration, CloudKit, autosave, and SwiftUI `@Query` integration are outside this preview API. Observation tracks direct model property access and writes. A fetch refresh or rollback does not publish model changes.
+
 ### UIKit
 
 `UIImage(named:)` loads a bundled image for `UIImageView`. Image views use the image's intrinsic size in Auto Layout and honor `contentMode` and `clipsToBounds`. See [the UIKit image preview](examples/uikit-images/ImagesApp.swift).

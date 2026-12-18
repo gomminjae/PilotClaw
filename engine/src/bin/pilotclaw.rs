@@ -15,9 +15,9 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
     #[cfg(target_os = "macos")]
-    mod asset_catalog;
+    mod apple_host_macros;
     #[cfg(target_os = "macos")]
-    mod foundation_macros;
+    mod asset_catalog;
     #[cfg(target_os = "macos")]
     mod xcode;
 
@@ -861,6 +861,7 @@ try {
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
                 && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
@@ -935,7 +936,7 @@ let package = Package(
         };
         let mut command = swift_build();
         #[cfg(target_os = "macos")]
-        if let Some(plugin_path) = foundation_macros::external_plugin_path(package)? {
+        if let Some(plugin_path) = apple_host_macros::external_plugin_path(package)? {
             command
                 .args(["-Xswiftc", "-external-plugin-path", "-Xswiftc"])
                 .arg(plugin_path);
