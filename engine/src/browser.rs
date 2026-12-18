@@ -712,14 +712,14 @@ impl BrowserEngine {
         viewport: Rect,
     ) -> Result<(), JsValue> {
         let rect = scrolled_rect(&node.bounds, offset);
-        let color = Color::from_rgba8(
-            node.rgb[0],
-            node.rgb[1],
-            node.rgb[2],
-            node.alpha.unwrap_or(255),
-        );
+        let [red, green, blue, alpha] = node.rgba();
+        let color = Color::from_rgba8(red, green, blue, alpha);
         if let Some(shape) = &node.shape {
-            drawing.set_paint(color);
+            let fill = shape.animated_fill.map_or(color, |sample| {
+                let srgb = sample.un_premultiply().convert::<::color::Srgb>();
+                Color::new(srgb.components.map(|channel| channel.clamp(0.0, 1.0)))
+            });
+            drawing.set_paint(fill);
             draw_shape(drawing, rect, shape);
             return Ok(());
         }

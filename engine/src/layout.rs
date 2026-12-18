@@ -353,7 +353,12 @@ impl Element {
                     id,
                     rgba.or(proposal.foreground).unwrap_or([238, 242, 255, 255]),
                 );
-                node.shape = Some(PaintShape { spec, stroke });
+                node.shape = Some(PaintShape {
+                    spec,
+                    animatable_fill: rgba.is_some() && stroke.is_none(),
+                    stroke,
+                    animated_fill: None,
+                });
                 Layout {
                     width: proposal.width.unwrap_or(10.0),
                     height: proposal.height.unwrap_or(10.0),

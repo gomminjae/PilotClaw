@@ -180,6 +180,8 @@ struct ShapeSpec {
 struct PaintShape {
     spec: ShapeSpec,
     stroke: Option<StrokeSpec>,
+    animatable_fill: bool,
+    animated_fill: Option<motion::FillColor>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -405,6 +407,11 @@ impl Scene {
 }
 
 impl Node {
+    fn rgba(&self) -> [u8; 4] {
+        let [red, green, blue] = self.rgb;
+        [red, green, blue, self.alpha.unwrap_or(255)]
+    }
+
     fn visual_bounds(&self) -> Bounds {
         self.bounds.translated(self.translation)
     }

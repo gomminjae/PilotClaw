@@ -94,6 +94,8 @@ export default defineConfig({
     previewProject("ios-list", 8118),
     previewProject("ios-transitions", 8134),
     previewProject("ios-transitions", 8135, { exported: true }),
+    previewProject("ios-paint-animation", 8160),
+    previewProject("ios-paint-animation", 8161, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 

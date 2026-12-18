@@ -4,8 +4,11 @@ use serde::Deserialize;
 
 use crate::{Bounds, PaintEvent, Scene};
 
+mod paint;
 mod transition;
 
+pub(crate) use paint::FillColor;
+use paint::PaintMotion;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use transition::Departure;
 use transition::TransitionMotion;
@@ -60,12 +63,16 @@ impl AnimationSpec {
         self.duration.is_finite() && self.duration > 0.0
     }
 
-    fn blend(self, start: f64, timestamp: f64) -> (impl Fn(f64, f64) -> f64, bool) {
+    fn progress(self, start: f64, timestamp: f64) -> (f64, bool) {
         let time = ((timestamp - start) / 1000.0 / self.duration).clamp(0.0, 1.0);
-        let weight = self.curve.value(time);
+        (self.curve.value(time), time == 1.0)
+    }
+
+    fn blend(self, start: f64, timestamp: f64) -> (impl Fn(f64, f64) -> f64, bool) {
+        let (weight, finished) = self.progress(start, timestamp);
         (
             move |from, target| (1.0 - weight) * from + weight * target,
-            time == 1.0,
+            finished,
         )
     }
 }
@@ -137,14 +144,38 @@ enum Part {
 }
 
 #[derive(Clone, Copy)]
-struct Track {
-    from: Bounds,
-    target: Bounds,
+struct Track<T> {
+    from: T,
+    target: T,
     animation: AnimationSpec,
     start: f64,
 }
 
-impl Track {
+impl<T: Copy + PartialEq> Track<T> {
+    fn resolve(
+        ongoing: Option<&Self>,
+        previous: Option<T>,
+        target: T,
+        animation: Option<AnimationSpec>,
+        timestamp: f64,
+    ) -> Option<Self> {
+        ongoing
+            .filter(|track| track.target == target)
+            .copied()
+            .or_else(|| {
+                let animation = animation?;
+                let from = previous?;
+                (from != target).then_some(Self {
+                    from,
+                    target,
+                    animation,
+                    start: timestamp,
+                })
+            })
+    }
+}
+
+impl Track<Bounds> {
     fn sample(self, timestamp: f64) -> (Bounds, bool) {
         let (blend, finished) = self.animation.blend(self.start, timestamp);
         let bounds = Bounds {
@@ -159,13 +190,14 @@ impl Track {
 
 #[derive(Default)]
 pub(super) struct SceneMotion {
-    tracks: HashMap<Part, Track>,
+    tracks: HashMap<Part, Track<Bounds>>,
+    paint: PaintMotion,
     transitions: TransitionMotion,
 }
 
 impl SceneMotion {
     pub(super) fn is_active(&self) -> bool {
-        !self.tracks.is_empty() || self.transitions.is_active()
+        !self.tracks.is_empty() || self.paint.is_active() || self.transitions.is_active()
     }
 
     pub(super) fn update(
@@ -180,27 +212,20 @@ impl SceneMotion {
             return Self::default();
         }
         let transitions = self.transitions.update(previous, next, &scopes, timestamp);
+        let paint = self.paint.update(previous, next, &scopes, timestamp);
         let previous: HashMap<_, _> = parts(previous)
             .map(|(part, bounds, _)| (part, *bounds))
             .collect();
         let mut tracks = HashMap::new();
         for (part, bounds, scope) in parts(next) {
             let target = *bounds;
-            let track = self
-                .tracks
-                .get(&part)
-                .filter(|track| track.target == target)
-                .copied()
-                .or_else(|| {
-                    let animation = scopes.for_scope(scope)?;
-                    let from = *previous.get(&part)?;
-                    (from != target).then_some(Track {
-                        from,
-                        target,
-                        animation,
-                        start: timestamp,
-                    })
-                });
+            let track = Track::resolve(
+                self.tracks.get(&part),
+                previous.get(&part).copied(),
+                target,
+                scopes.for_scope(scope),
+                timestamp,
+            );
             if let Some(track) = track {
                 let (current, finished) = track.sample(timestamp);
                 *bounds = current;
@@ -211,6 +236,7 @@ impl SceneMotion {
         }
         Self {
             tracks,
+            paint,
             transitions,
         }
     }
@@ -225,6 +251,7 @@ impl SceneMotion {
                 }
             }
         }
+        self.paint.advance(scene, timestamp);
         self.transitions.advance(scene, timestamp);
     }
 
