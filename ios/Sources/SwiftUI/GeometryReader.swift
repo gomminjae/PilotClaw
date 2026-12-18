@@ -14,11 +14,13 @@ extension EnvironmentValues {
     }
 }
 
+@MainActor
 protocol PreviewGeometryReader {
     func previewContent(in proxy: GeometryProxy) -> any View
 }
 
 extension GeometryReader: PreviewGeometryReader {
+    @MainActor
     func previewContent(in proxy: GeometryProxy) -> any View { content(proxy) }
 }
 #endif
