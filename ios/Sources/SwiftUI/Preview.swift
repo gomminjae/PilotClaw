@@ -352,6 +352,15 @@ extension ScrollView: PreviewScroll {
     fileprivate var scrollContent: any View { content }
 }
 
+extension List: PreviewScroll {
+    fileprivate var axes: Axis { .vertical }
+    fileprivate var scrollContent: any View {
+        VStack(alignment: .leading) { content }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .padding()
+    }
+}
+
 private protocol PreviewPadding {
     var paddedContent: any View { get }
     var top: Int { get }
