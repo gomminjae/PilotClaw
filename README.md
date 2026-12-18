@@ -115,6 +115,14 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 Open <http://127.0.0.1:8120/?app=ios>. [Nested SwiftUI scroll example](examples/ios-scroll/ScrollApp.swift)
 
+Use `List { ... }` for a vertically scrolling collection of static and `ForEach` rows. The preview lays out all rows upfront, aligns them to the leading edge, and keeps row state as you scroll. Click a row to increment its counter in the [List preview](examples/ios-list/ListApp.swift).
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-list 8118
+```
+
+Open <http://127.0.0.1:8118/?app=ios>.
+
 Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid measures each row from its tallest cell and uses a column's spacing after that column. Put a vertical `ScrollView` around the grid, including inside a stack with a fixed header. Buttons with image-and-text labels use the label's layout for drawing and input. The browser preview currently builds all grid cells upfront. [Apple LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
 
 ```sh
