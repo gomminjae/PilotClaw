@@ -375,9 +375,6 @@ impl<'a> Importer<'a> {
                 "Target {name:?} has an unsupported Swift package product {label:?}."
             ));
         }
-        if !target.file_system_synchronized_groups.is_empty() {
-            inputs.issues.push(format!("Target {name:?} uses file system synchronized folders. Use explicit Compile Sources entries."));
-        }
         if !target.build_rules.is_empty() {
             inputs.issues.push(format!(
                 "Target {name:?} uses unsupported custom build rules."

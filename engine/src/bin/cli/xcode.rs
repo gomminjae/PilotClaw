@@ -1,3 +1,4 @@
+mod synchronized;
 mod workspace;
 
 use super::{Result, Sources, SwiftLanguageMode, SwiftModule, checked};
@@ -62,6 +63,24 @@ struct Object {
     package_product_dependencies: Vec<String>,
     #[serde(default)]
     file_system_synchronized_groups: Vec<String>,
+    #[serde(default)]
+    exceptions: Vec<String>,
+    #[serde(default)]
+    explicit_file_types: HashMap<PathBuf, Value>,
+    #[serde(default)]
+    explicit_folders: Vec<PathBuf>,
+    #[serde(default)]
+    membership_exceptions: Vec<PathBuf>,
+    #[serde(default)]
+    additional_compiler_flags_by_relative_path: HashMap<PathBuf, Value>,
+    #[serde(default)]
+    attributes_by_relative_path: HashMap<PathBuf, Value>,
+    #[serde(default)]
+    platform_filters_by_relative_path: HashMap<PathBuf, Value>,
+    #[serde(default)]
+    public_headers: Vec<PathBuf>,
+    #[serde(default)]
+    private_headers: Vec<PathBuf>,
     #[serde(default)]
     files: Vec<String>,
 }
@@ -169,11 +188,15 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         let target = project.object(id.id)?;
         let label = target.name.as_deref().unwrap_or(id.id);
         let project_paths = &importer.paths[id.project];
+        let synchronized =
+            project.synchronized_inputs(id.id, target, project_paths, id == app_id)?;
         if !workspace
             && !(inputs.catalogs.is_empty()
                 && inputs.fonts.is_empty()
                 && inputs.privacy_manifests.is_empty()
-                && inputs.bundle_files.is_empty())
+                && inputs.bundle_files.is_empty()
+                && synchronized.catalogs.is_empty()
+                && synchronized.fonts.is_empty())
             && !scope.starts_with(parent)
         {
             return Err("Xcode resource paths must stay inside the project directory.".into());
@@ -245,6 +268,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
             .filter_map(|file| project.source_path(file, project_paths).transpose())
             .collect::<Result<Vec<_>>>()
             .map_err(|error| format!("Xcode target {label:?} ({name}): {error}"))?;
+        paths.extend(synchronized.sources);
         paths.sort();
         paths.dedup();
         if paths.is_empty() {
@@ -276,6 +300,8 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
             language_mode,
         };
         if id == app_id {
+            catalogs.extend(synchronized.catalogs);
+            fonts.extend(synchronized.fonts);
             for file in inputs.catalogs {
                 catalogs.push(project.catalog_path(file, project_paths)?);
             }
@@ -632,6 +658,27 @@ mod tests {
             .join("../examples/xcode-dependencies/DependencyPreview.xcodeproj")
             .canonicalize()
             .unwrap()
+    }
+
+    #[test]
+    fn imports_synchronized_swift_sources_and_catalogs_with_membership_exceptions() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/xcode-synchronized/SynchronizedPreview.xcodeproj")
+            .canonicalize()
+            .unwrap();
+        let source = sources(&project, "SynchronizedPreview").unwrap();
+        assert_eq!(
+            source.app.paths,
+            [
+                PathBuf::from("App/PreviewApp.swift"),
+                PathBuf::from("App/Views/PreviewScreen.swift"),
+            ]
+        );
+        assert_eq!(
+            source.catalogs.unwrap(),
+            [PathBuf::from("App/Assets.xcassets")]
+        );
+        assert!(source.bundle_files.is_empty());
     }
 
     #[test]
