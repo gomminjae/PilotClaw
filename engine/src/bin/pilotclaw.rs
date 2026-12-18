@@ -17,6 +17,8 @@ mod cli {
     #[cfg(target_os = "macos")]
     mod asset_catalog;
     #[cfg(target_os = "macos")]
+    mod foundation_macros;
+    #[cfg(target_os = "macos")]
     mod xcode;
 
     use pilotclaw_engine::{Scene, raster};
@@ -931,7 +933,14 @@ let package = Package(
                 ]);
             command
         };
-        let output = swift_build()
+        let mut command = swift_build();
+        #[cfg(target_os = "macos")]
+        if let Some(plugin_path) = foundation_macros::external_plugin_path(package)? {
+            command
+                .args(["-Xswiftc", "-external-plugin-path", "-Xswiftc"])
+                .arg(plugin_path);
+        }
+        let output = command
             .args([
                 "-Xswiftc",
                 "-Osize",

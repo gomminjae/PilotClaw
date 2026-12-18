@@ -45,6 +45,8 @@ Each `run` serves its own build from a temporary directory. It defaults to port 
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
+On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when the Xcode selected by `xcode-select` or `DEVELOPER_DIR` provides `FoundationMacros` and `swift-plugin-server`. Try the [filtering example](examples/ios-foundation-macros/FoundationMacrosApp.swift) with `pilotclaw run examples/ios-foundation-macros`. Ordinary Wasm previews can run without Xcode.
+
 ### Xcode projects
 
 On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
