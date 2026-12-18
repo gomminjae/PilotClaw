@@ -3,11 +3,7 @@
 #if os(WASI)
 import Combine
 @_exported import typealias Combine.Published
-@_exported import struct Foundation.CGFloat
-@_exported import struct Foundation.CGSize
-@_exported import class UIKit.UIColor
-@_exported import class UIKit.UIImage
-@_exported import class UIKit.UIScreen
+@_exported import UIKit
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject

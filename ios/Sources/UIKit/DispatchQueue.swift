@@ -1,3 +1,3 @@
 #if os(WASI)
-@_exported import Dispatch
+@_exported import PilotClawDispatch
 #endif

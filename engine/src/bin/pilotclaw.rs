@@ -859,7 +859,7 @@ try {
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
-                r#".product(name: "Dispatch", package: "ios")"#.to_owned(),
+                r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
             ];
             if static_kingfisher
                 && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
@@ -880,8 +880,14 @@ try {
             } else {
                 "target"
             };
+            // Apple's Foundation exposes Dispatch to each importing file. The
+            // WASI SDK's Foundation is already built, so supply Dispatch in
+            // the generated targets without replacing Foundation or editing sources.
             declarations.push(format!(
-                ".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [.swiftLanguageMode({})])",
+                r#".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [
+                    .swiftLanguageMode({}),
+                    .unsafeFlags(["-Xfrontend", "-import-module", "-Xfrontend", "Dispatch"], .when(platforms: [.wasi]))
+                ])"#,
                 serde_json::to_string(&module.name)?,
                 dependencies.join(", "),
                 serde_json::to_string(relative)?,
