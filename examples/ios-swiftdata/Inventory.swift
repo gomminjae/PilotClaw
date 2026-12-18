@@ -51,6 +51,7 @@ final class Inventory {
             sortBy: [SortDescriptor(\.priority, order: .reverse), SortDescriptor(\.title)]
         )
         descriptor.includePendingChanges = includePending
+        descriptor.fetchLimit = 0
         return try context.fetch(descriptor)
     }
 

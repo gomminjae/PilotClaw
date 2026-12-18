@@ -100,8 +100,9 @@ public final class ModelContext: Equatable {
         if !descriptor.sortBy.isEmpty {
             candidates.sort(using: descriptor.sortBy)
         }
+        let limit = descriptor.fetchLimit ?? 0
         let page = candidates.dropFirst(max(0, descriptor.fetchOffset ?? 0))
-            .prefix(max(0, descriptor.fetchLimit ?? Int.max))
+            .prefix(limit == 0 ? Int.max : max(0, limit))
         return page.map { registeredModel(for: $0.persistentModelID) ?? $0 }
     }
 
