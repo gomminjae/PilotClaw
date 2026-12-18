@@ -66,7 +66,7 @@ async function start(loadApp, embedded) {
       entry.reportedOffset = undefined;
     }
     const offsets = readScroll(scale);
-    engine.setScrollOffsets(JSON.stringify(offsets));
+    if (engine.setScrollOffsets(JSON.stringify(offsets))) app.onScrollGeometryChange?.();
     for (const [index, entry] of scrolling.entries()) {
       if (!entry.position) continue;
       const offset = offsets[index];

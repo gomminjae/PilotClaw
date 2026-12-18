@@ -93,7 +93,7 @@ private final class Session {
         fullScreenCovers = render.fullScreenCovers
         return Screen(title: title, root: tree, controls: render.controls,
                       navigationPages: render.navigationPages, animation: animation ?? render.asyncImageAnimation,
-                      hasUIViews: !uiViews.isEmpty) { published in
+                      needsLayoutFeedback: !uiViews.isEmpty || render.hasGeometryReaders) { published in
             lifecycle.update(effects, published: published)
             if !dismissals.isEmpty {
                 Task { @MainActor in
@@ -511,6 +511,7 @@ private struct Render {
     let previousNavigationPaths: [ViewIdentity: Binding<NavigationPath>]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
     var controls: [UInt32: Control] = [:]
@@ -694,6 +695,18 @@ private struct Render {
                           child: child, decoration: decoration)
         case let frame as any PreviewFrame:
             return try .frame(spec: frame.previewFrame, child: render(frame.previewContent, at: childPath, enabled: enabled, typography: typography))
+        case let reader as any PreviewGeometryReader:
+            hasGeometryReaders = true
+            let id = id(for: identity)
+            // The reader reserves its own space before its builder can run.
+            guard let frame = Preview.geometryFrame(id) else {
+                return .geometryReader(id: id, children: [])
+            }
+            let proxy = GeometryProxy(frame: frame, safeAreaInsets: getCurrentEnvironment().safeAreaInsets)
+            let content = reader.previewContent(in: proxy)
+            let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
+            return .geometryReader(id: id, children: children)
         case let spacer as Spacer:
             return .spacer(minLength: spacer.minLength)
         case let toggle as Toggle:

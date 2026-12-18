@@ -6,8 +6,8 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
-    raster::ImageResources,
+    Bounds, ClipEvent, Node, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, StrokeSpec,
+    UIViewProposal, raster::ImageResources,
 };
 use crate::{
     GesturePriority, GestureRegion, GestureSpec, ScrollAxis, ScrollOffset, ScrollPosition,
@@ -177,6 +177,10 @@ enum Element {
         flexible: bool,
         child: Box<Element>,
     },
+    GeometryReader {
+        id: u32,
+        children: Vec<Element>,
+    },
     WebView {
         id: u32,
         document: serde_json::Value,
@@ -220,6 +224,10 @@ struct Layout {
     content: Content,
 }
 
+// SwiftUI's GeometryReader takes the proposed length, or ten points on an
+// unspecified axis. Its content receives the same proposal and cannot size it.
+const GEOMETRY_IDEAL_LENGTH: f64 = 10.0;
+
 enum Content {
     Leaf(Node),
     Gesture {
@@ -239,6 +247,10 @@ enum Content {
     UiView {
         proposal: UIViewProposal,
         child: Box<Layout>,
+    },
+    GeometryReader {
+        id: u32,
+        children: Vec<Layout>,
     },
     Button {
         node: Node,
@@ -753,6 +765,25 @@ impl Element {
                     },
                 }
             }
+            Self::GeometryReader { id, children } => {
+                let width = proposal.width.unwrap_or(GEOMETRY_IDEAL_LENGTH);
+                let height = proposal.height.unwrap_or(GEOMETRY_IDEAL_LENGTH);
+                let content_proposal = Proposal {
+                    width: Some(width),
+                    height: Some(height),
+                    spacer_axis: None,
+                    ..proposal
+                };
+                let children = children
+                    .into_iter()
+                    .map(|child| child.measure(content_proposal))
+                    .collect::<Result<_, _>>()?;
+                Layout {
+                    width,
+                    height,
+                    content: Content::GeometryReader { id, children },
+                }
+            }
             Self::Positioned {
                 width,
                 height,
@@ -1206,7 +1237,10 @@ impl Element {
             Self::HitTestingDisabled { child } | Self::Gesture { child, .. } => {
                 child.limits(axis, proposal)
             }
-            Self::UiView { .. } | Self::WebView { .. } => Limits {
+            Self::GeometryReader { .. } if proposal.along(axis).is_none() => {
+                Limits::fixed(GEOMETRY_IDEAL_LENGTH)
+            }
+            Self::UiView { .. } | Self::WebView { .. } | Self::GeometryReader { .. } => Limits {
                 min: 0.0,
                 max: f64::INFINITY,
             },
@@ -1407,6 +1441,19 @@ impl Layout {
             Content::UiView { proposal, child } => {
                 scene.ui_view_proposals.push(proposal);
                 if has_area {
+                    child.place(left, top, scene, scroll_index)?;
+                }
+            }
+            Content::GeometryReader { id, children } => {
+                scene.geometry_readers.push(PlacedGeometry {
+                    id,
+                    x: left,
+                    y: top,
+                    width: self.width,
+                    height: self.height,
+                    scroll_index,
+                });
+                for child in children {
                     child.place(left, top, scene, scroll_index)?;
                 }
             }

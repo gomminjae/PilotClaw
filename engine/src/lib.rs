@@ -142,6 +142,8 @@ pub struct Scene {
     clip_events: Vec<(usize, ClipEvent)>,
     #[serde(skip)]
     ui_view_proposals: Vec<UIViewProposal>,
+    #[serde(skip)]
+    geometry_readers: Vec<PlacedGeometry>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -260,6 +262,24 @@ struct UIViewProposal {
     height: Option<f64>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct PlacedGeometry {
+    id: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(skip)]
+    scroll_index: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LayoutFeedback<'a> {
+    ui_views: &'a [UIViewProposal],
+    geometry: Vec<PlacedGeometry>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -358,6 +378,30 @@ impl Scene {
             });
         }
         cumulative
+    }
+
+    pub fn layout_feedback_json(&self) -> Result<String, serde_json::Error> {
+        let offsets = if self.geometry_readers.is_empty() {
+            Vec::new()
+        } else {
+            self.scroll_offsets()
+        };
+        let geometry = self
+            .geometry_readers
+            .iter()
+            .map(|reader| {
+                let offset = viewport_offset(&offsets, reader.scroll_index);
+                PlacedGeometry {
+                    x: reader.x - offset.x,
+                    y: reader.y - offset.y,
+                    ..*reader
+                }
+            })
+            .collect();
+        serde_json::to_string(&LayoutFeedback {
+            ui_views: &self.ui_view_proposals,
+            geometry,
+        })
     }
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
@@ -475,6 +519,36 @@ mod tests {
         text::{FontResources, LabelFont},
     };
     use serde_json::json;
+
+    #[test]
+    fn geometry_feedback_uses_placement_and_composes_scroll_offsets() {
+        let reader = json!({"geometryReader": {
+            "id": 7,
+            "children": [{"positioned": {"width": 500, "height": 500, "children": []}}]
+        }});
+        let tree = json!({"scroll": {
+            "id": 1, "axis": "vertical", "position": {"revision": 1, "x": 0, "y": 30},
+            "child": {"positioned": {"width": 100, "height": 200, "children": [{
+                "x": 10, "y": 60, "width": 80, "height": 35,
+                "element": {"scroll": {
+                    "id": 2, "axis": "horizontal", "position": {"revision": 1, "x": 15, "y": 0},
+                    "child": {"stack": {"axis": "horizontal", "alignment": "start", "spacing": 0,
+                        "children": [reader, {"positioned": {"width": 180, "height": 35, "children": []}}]
+                    }}
+                }}
+            }]}}
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 100, 100).unwrap();
+        let feedback: serde_json::Value =
+            serde_json::from_str(&scene.layout_feedback_json().unwrap()).unwrap();
+        assert_eq!(
+            feedback,
+            json!({
+                "uiViews": [],
+                "geometry": [{"id": 7, "x": -5.0, "y": 30.0, "width": 10.0, "height": 35.0}]
+            })
+        );
+    }
 
     #[test]
     fn mixed_text_uses_the_canvas_advance_for_swiftui_and_uikit() {
