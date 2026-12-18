@@ -1,4 +1,7 @@
 mod grid;
+pub(super) mod safe_area;
+
+use safe_area::{Edge, SafeArea, SafeAreaRegions};
 
 use pilotclaw_layout::text::{
     FontResources, LabelStyle, TextConstraints, TextSpan, shape_text, shape_with_style,
@@ -6,7 +9,7 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, Scene, ShapeSpec, StrokeSpec,
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, StrokeSpec,
     UIViewProposal,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
@@ -16,9 +19,12 @@ use crate::{
     ScrollViewport,
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Element {
+    SafeAreaRoot {
+        child: Box<Element>,
+    },
     Image {
         id: u32,
         path: String,
@@ -98,6 +104,19 @@ enum Element {
     Frame {
         spec: FrameSpec,
         child: Box<Element>,
+    },
+    IgnoresSafeArea {
+        container: bool,
+        keyboard: bool,
+        edges: Vec<Edge>,
+        child: Box<Element>,
+    },
+    SafeAreaInset {
+        edge: Edge,
+        alignment: Alignment,
+        spacing: f64,
+        child: Box<Element>,
+        inset: Box<Element>,
     },
     FixedSize {
         horizontal: bool,
@@ -195,20 +214,24 @@ enum Element {
         flexible: bool,
         child: Box<Element>,
     },
+    GeometryReader {
+        id: u32,
+        children: Vec<Element>,
+    },
     WebView {
         id: u32,
         document: serde_json::Value,
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum ContentMode {
     Fit,
     Fill,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct PositionedElement {
     x: f64,
     y: f64,
@@ -232,45 +255,67 @@ enum Alignment {
     End,
 }
 
-struct Layout {
+struct Layout<'a> {
     width: f64,
     height: f64,
-    content: Content,
+    content: Content<'a>,
 }
 
-enum Content {
+// SwiftUI's GeometryReader takes the proposed length, or ten points on an
+// unspecified axis. Its content receives the same proposal and cannot size it.
+const GEOMETRY_IDEAL_LENGTH: f64 = 10.0;
+
+enum Content<'a> {
     Leaf(Node),
     Gesture {
         node: Node,
-        child: Box<Layout>,
+        child: Box<Layout<'a>>,
     },
-    Group(Vec<(f64, f64, Layout)>),
+    Group(Vec<(f64, f64, Layout<'a>)>),
+    IgnoresSafeArea {
+        container: bool,
+        keyboard: bool,
+        edges: Vec<Edge>,
+        element: Box<Element>,
+        proposal: Proposal<'a>,
+        child: Box<Layout<'a>>,
+    },
+    SafeAreaInset {
+        edge: Edge,
+        reserved: f64,
+        content: (f64, f64, Box<Layout<'a>>),
+        inset: (f64, f64, Box<Layout<'a>>),
+    },
     Scroll {
         id: Option<u32>,
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
-        child: Box<Layout>,
+        child: Box<Layout<'a>>,
     },
-    AccessibilityLabel(String, Box<Layout>),
-    AccessibilityHidden(Box<Layout>),
-    HitTestingDisabled(Box<Layout>),
+    AccessibilityLabel(String, Box<Layout<'a>>),
+    AccessibilityHidden(Box<Layout<'a>>),
+    HitTestingDisabled(Box<Layout<'a>>),
     UiView {
         proposal: UIViewProposal,
-        child: Box<Layout>,
+        child: Box<Layout<'a>>,
+    },
+    GeometryReader {
+        id: u32,
+        children: Vec<Layout<'a>>,
     },
     Button {
         node: Node,
-        child: Box<Layout>,
+        child: Box<Layout<'a>>,
         inset: (f64, f64),
     },
     Clip {
         id: Option<u32>,
         spec: ShapeSpec,
-        child: Box<Layout>,
+        child: Box<Layout<'a>>,
     },
-    Transition(String, TransitionSpec, Box<Layout>),
-    Opacity(u32, f64, Box<Layout>),
-    AnimationScope(AnimationScope, Box<Layout>),
+    Transition(String, TransitionSpec, Box<Layout<'a>>),
+    Opacity(u32, f64, Box<Layout<'a>>),
+    AnimationScope(AnimationScope, Box<Layout<'a>>),
 }
 
 pub(super) fn layout(
@@ -279,13 +324,26 @@ pub(super) fn layout(
     height: u16,
     images: &ImageResources,
     fonts: &FontResources,
+    regions: SafeAreaRegions,
 ) -> Result<Scene, String> {
     let root: Element = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    let full_width = f64::from(width);
-    let full_height = f64::from(height);
+    let viewport = Bounds {
+        left: 0.0,
+        top: 0.0,
+        right: f64::from(width),
+        bottom: f64::from(height),
+    };
+    let (root, regions) = match root {
+        Element::SafeAreaRoot { child } => (*child, regions),
+        root => (root, SafeAreaRegions::default()),
+    };
+    let safe_area = SafeArea::new(viewport, regions)?;
+    let insets = safe_area.viewport_insets();
+    let width = viewport.right - insets.horizontal();
+    let height = viewport.bottom - insets.vertical();
     let layout = root.measure(Proposal {
-        width: Some(full_width),
-        height: Some(full_height),
+        width: Some(width),
+        height: Some(height),
         spacer_axis: None,
         images,
         fonts,
@@ -294,16 +352,17 @@ pub(super) fn layout(
     if !layout.width.is_finite() || !layout.height.is_finite() {
         return Err("SwiftUI layout produced non-finite bounds.".into());
     }
-    let left = ((full_width - layout.width) / 2.0).max(0.0);
-    let top = ((full_height - layout.height) / 2.0).max(0.0);
+    let left = insets.leading + ((width - layout.width) / 2.0).max(0.0);
+    let top = insets.top + ((height - layout.height) / 2.0).max(0.0);
     let mut scene = Scene::default();
-    layout.place(left, top, &mut scene, Placement::default())?;
+    layout.place(left, top, &mut scene, Placement::default(), safe_area)?;
     Ok(scene)
 }
 
 impl Element {
-    fn measure(self, proposal: Proposal<'_>) -> Result<Layout, String> {
+    fn measure<'a>(self, proposal: Proposal<'a>) -> Result<Layout<'a>, String> {
         Ok(match self {
+            Self::SafeAreaRoot { child } => child.measure(proposal)?,
             Self::Image {
                 id,
                 path,
@@ -499,6 +558,33 @@ impl Element {
                 let child = child.measure(spec.child_proposal(proposal)?)?;
                 spec.wrap(proposal, child)
             }
+            Self::IgnoresSafeArea {
+                container,
+                keyboard,
+                edges,
+                child,
+            } => {
+                let layout = child.as_ref().clone().measure(proposal)?;
+                Layout {
+                    width: layout.width,
+                    height: layout.height,
+                    content: Content::IgnoresSafeArea {
+                        container,
+                        keyboard,
+                        edges,
+                        element: child,
+                        proposal,
+                        child: Box::new(layout),
+                    },
+                }
+            }
+            Self::SafeAreaInset {
+                edge,
+                alignment,
+                spacing,
+                child,
+                inset,
+            } => measure_safe_area_inset(edge, alignment, spacing, *child, *inset, proposal)?,
             Self::FixedSize {
                 horizontal,
                 vertical,
@@ -816,6 +902,25 @@ impl Element {
                     },
                 }
             }
+            Self::GeometryReader { id, children } => {
+                let width = proposal.width.unwrap_or(GEOMETRY_IDEAL_LENGTH);
+                let height = proposal.height.unwrap_or(GEOMETRY_IDEAL_LENGTH);
+                let content_proposal = Proposal {
+                    width: Some(width),
+                    height: Some(height),
+                    spacer_axis: None,
+                    ..proposal
+                };
+                let children = children
+                    .into_iter()
+                    .map(|child| child.measure(content_proposal))
+                    .collect::<Result<_, _>>()?;
+                Layout {
+                    width,
+                    height,
+                    content: Content::GeometryReader { id, children },
+                }
+            }
             Self::Positioned {
                 width,
                 height,
@@ -851,12 +956,12 @@ fn decoration(id: u32, [r, g, b, alpha]: [u8; 4]) -> Node {
     node
 }
 
-fn leaf(mut node: Node, proposal: Proposal<'_>, font: Option<&LabelStyle>) -> Layout {
+fn leaf<'a>(mut node: Node, proposal: Proposal<'a>, font: Option<&LabelStyle>) -> Layout<'a> {
     node.shape_label(font, Some(proposal.fonts));
     measured_leaf(node, proposal.width)
 }
 
-fn measured_leaf(node: Node, available: Option<f64>) -> Layout {
+fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
     let advance = node.shaped_label.advance;
     let (width, height) = match node.role {
         Role::Text => (advance.max(1.0), node.shaped_label.height),
@@ -922,7 +1027,7 @@ impl Proposal<'_> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextLayoutSpec {
     line_limit: Option<i64>,
@@ -935,7 +1040,7 @@ impl TextLayoutSpec {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FrameSpec {
     horizontal: FrameDimension,
@@ -944,7 +1049,7 @@ struct FrameSpec {
     vertical_alignment: Alignment,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrameDimension {
     fixed: Option<f64>,
@@ -1050,7 +1155,7 @@ impl FrameSpec {
         })
     }
 
-    fn wrap(&self, parent: Proposal<'_>, child: Layout) -> Layout {
+    fn wrap<'a>(&self, parent: Proposal<'a>, child: Layout<'a>) -> Layout<'a> {
         let width = self.horizontal.size(parent.width, child.width);
         let height = self.vertical.size(parent.height, child.height);
         let x = self.horizontal_alignment.offset(width - child.width);
@@ -1186,6 +1291,30 @@ impl Element {
             },
             Self::Toggle { .. } | Self::TextField { .. } | Self::Fill { .. } => Limits::fixed(44.0),
             Self::Frame { spec, child } => spec.along(axis).limits(child.limits(axis, proposal)),
+            Self::SafeAreaRoot { child } | Self::IgnoresSafeArea { child, .. } => {
+                child.limits(axis, proposal)
+            }
+            Self::SafeAreaInset {
+                edge,
+                spacing,
+                child,
+                inset,
+                ..
+            } => {
+                let child = child.limits(axis, proposal);
+                let inset = inset.limits(axis, proposal);
+                if edge.axis() == axis {
+                    Limits {
+                        min: (child.min + inset.min + spacing).max(0.0),
+                        max: (child.max + inset.max + spacing).max(0.0),
+                    }
+                } else {
+                    Limits {
+                        min: child.min.max(inset.min),
+                        max: child.max.max(inset.max),
+                    }
+                }
+            }
             Self::FixedSize {
                 horizontal,
                 vertical,
@@ -1272,7 +1401,10 @@ impl Element {
             Self::HitTestingDisabled { child } | Self::Gesture { child, .. } => {
                 child.limits(axis, proposal)
             }
-            Self::UiView { .. } | Self::WebView { .. } => Limits {
+            Self::GeometryReader { .. } if proposal.along(axis).is_none() => {
+                Limits::fixed(GEOMETRY_IDEAL_LENGTH)
+            }
+            Self::UiView { .. } | Self::WebView { .. } | Self::GeometryReader { .. } => Limits {
                 min: 0.0,
                 max: f64::INFINITY,
             },
@@ -1333,13 +1465,82 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
     })
 }
 
-fn measure_stack(
+fn measure_safe_area_inset<'a>(
+    edge: Edge,
+    alignment: Alignment,
+    spacing: f64,
+    child: Element,
+    inset: Element,
+    proposal: Proposal<'a>,
+) -> Result<Layout<'a>, String> {
+    let axis = edge.axis();
+    let inset = inset.measure(Proposal {
+        spacer_axis: None,
+        ..proposal.with_length(
+            axis,
+            proposal
+                .along(axis)
+                .map(|length| (length - spacing).max(0.0)),
+        )
+    })?;
+    let reserved = inset.length(axis) + spacing;
+    let child = child.measure(
+        proposal.with_length(
+            axis,
+            proposal
+                .along(axis)
+                .map(|length| (length - reserved).max(0.0)),
+        ),
+    )?;
+    let cross = axis.cross();
+    let cross_length = child.length(cross).max(inset.length(cross));
+    // Center the content in the reported size, then align the inset to
+    // the content's own edges, even when the inset is wider than the content.
+    let child_cross = (cross_length - child.length(cross)) / 2.0;
+    let inset_cross = child_cross + alignment.offset(child.length(cross) - inset.length(cross));
+    let (child_main, inset_main) = if edge.is_start() {
+        (reserved, 0.0)
+    } else {
+        (0.0, child.length(axis) + spacing)
+    };
+    let (width, height) = axis.coordinates((child.length(axis) + reserved).max(0.0), cross_length);
+    let (child_x, child_y) = axis.coordinates(child_main, child_cross);
+    let (inset_x, inset_y) = axis.coordinates(inset_main, inset_cross);
+    Ok(Layout {
+        width,
+        height,
+        content: Content::SafeAreaInset {
+            edge,
+            reserved,
+            content: (child_x, child_y, Box::new(child)),
+            inset: (inset_x, inset_y, Box::new(inset)),
+        },
+    })
+}
+
+impl Axis {
+    fn cross(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+
+    fn coordinates(self, main: f64, cross: f64) -> (f64, f64) {
+        match self {
+            Self::Horizontal => (main, cross),
+            Self::Vertical => (cross, main),
+        }
+    }
+}
+
+fn measure_stack<'a>(
     children: Vec<Element>,
     axis: Axis,
     alignment: Alignment,
     spacing: Option<f64>,
-    proposal: Proposal<'_>,
-) -> Result<Layout, String> {
+    proposal: Proposal<'a>,
+) -> Result<Layout<'a>, String> {
     let gaps: Vec<_> = stack_gaps(&children, spacing).collect();
     let mut children: Vec<_> = children
         .into_iter()
@@ -1390,11 +1591,13 @@ fn measure_stack(
     ))
 }
 
-fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gaps: &[f64]) -> Layout {
-    let cross_axis = match axis {
-        Axis::Vertical => Axis::Horizontal,
-        Axis::Horizontal => Axis::Vertical,
-    };
+fn stack<'a>(
+    children: Vec<Layout<'a>>,
+    axis: Axis,
+    alignment: Alignment,
+    gaps: &[f64],
+) -> Layout<'a> {
+    let cross_axis = axis.cross();
     let cross = children
         .iter()
         .map(|child| child.length(cross_axis))
@@ -1428,7 +1631,7 @@ struct Placement {
     opacity: Option<usize>,
 }
 
-impl Layout {
+impl Layout<'_> {
     fn length(&self, axis: Axis) -> f64 {
         match axis {
             Axis::Horizontal => self.width,
@@ -1442,6 +1645,7 @@ impl Layout {
         top: f64,
         scene: &mut Scene,
         placement: Placement,
+        safe_area: SafeArea,
     ) -> Result<(), String> {
         let scroll_index = placement.scroll;
         let bounds = Bounds {
@@ -1472,7 +1676,7 @@ impl Layout {
                 node.scope = placement.scope;
                 scene.nodes.push(node);
                 let first_child = scene.nodes.len();
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 for node in &mut scene.nodes[first_child..] {
                     if let Some(gesture) = &mut node.gesture {
                         gesture.parent.get_or_insert(id);
@@ -1481,7 +1685,7 @@ impl Layout {
             }
             Content::Clip { id, spec, child } if has_area => {
                 begin_clip(scene, id, bounds, spec, placement);
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 scene
                     .paint_events
                     .push((scene.nodes.len(), PaintEvent::EndClip));
@@ -1496,7 +1700,7 @@ impl Layout {
                 scene
                     .paint_events
                     .push((nodes, PaintEvent::BeginGroup(PaintGroup::Transition(index))));
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 let group = &mut scene.transitions[index];
                 group.nodes = nodes..scene.nodes.len();
                 group.events = events + 1..scene.paint_events.len();
@@ -1526,6 +1730,7 @@ impl Layout {
                         opacity: Some(index),
                         ..placement
                     },
+                    safe_area,
                 )?;
                 if value == 0.0 {
                     for node in &mut scene.nodes[first_node..] {
@@ -1551,17 +1756,75 @@ impl Layout {
                         scope: Some(index),
                         ..placement
                     },
+                    safe_area,
                 )?;
             }
             Content::UiView { proposal, child } => {
                 scene.ui_view_proposals.push(proposal);
                 if has_area {
-                    child.place(left, top, scene, placement)?;
+                    child.place(left, top, scene, placement, safe_area)?;
+                }
+            }
+            Content::IgnoresSafeArea {
+                container,
+                keyboard,
+                edges,
+                element,
+                proposal,
+                child,
+            } => {
+                let (child_area, expansion) =
+                    safe_area.ignoring(bounds, &edges, container, keyboard);
+                // Edge contact is known only after placement. A larger child
+                // proposal leaves the wrapper's reported size intact.
+                let child = if expansion.horizontal() > 0.0 || expansion.vertical() > 0.0 {
+                    element
+                        .measure(proposal.inset(-expansion.horizontal(), -expansion.vertical()))?
+                } else {
+                    *child
+                };
+                child.place(
+                    left - expansion.leading,
+                    top - expansion.top,
+                    scene,
+                    placement,
+                    child_area,
+                )?;
+            }
+            Content::SafeAreaInset {
+                edge,
+                reserved,
+                content,
+                inset,
+            } => {
+                let (x, y, child) = content;
+                child.place(
+                    left + x,
+                    top + y,
+                    scene,
+                    placement,
+                    safe_area.reserving(edge, bounds, reserved),
+                )?;
+                let (x, y, inset) = inset;
+                inset.place(left + x, top + y, scene, placement, safe_area)?;
+            }
+            Content::GeometryReader { id, children } => {
+                scene.geometry_readers.push(PlacedGeometry {
+                    id,
+                    x: left,
+                    y: top,
+                    width: self.width,
+                    height: self.height,
+                    safe_area_insets: safe_area.insets(bounds),
+                    scroll_index,
+                });
+                for child in children {
+                    child.place(left, top, scene, placement, safe_area)?;
                 }
             }
             Content::AccessibilityLabel(label, child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 let mut elements = scene.nodes[start..].iter_mut().filter(|node| {
                     node.role != Role::Decoration
                         && !node.accessibility_hidden
@@ -1573,14 +1836,14 @@ impl Layout {
             }
             Content::AccessibilityHidden(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 for node in &mut scene.nodes[start..] {
                     node.accessibility_hidden = true;
                 }
             }
             Content::HitTestingDisabled(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, placement)?;
+                child.place(left, top, scene, placement, safe_area)?;
                 for node in &mut scene.nodes[start..] {
                     node.hit_testing_disabled = true;
                 }
@@ -1640,6 +1903,7 @@ impl Layout {
                         scroll: Some(index),
                         ..placement
                     },
+                    safe_area,
                 )?;
                 scene
                     .paint_events
@@ -1656,7 +1920,7 @@ impl Layout {
                 node.opacity_group = placement.opacity;
                 let button_index = scene.nodes.len();
                 scene.nodes.push(node);
-                child.place(left + inset.0, top + inset.1, scene, placement)?;
+                child.place(left + inset.0, top + inset.1, scene, placement, safe_area)?;
                 let (button, label) = scene.nodes[button_index..].split_at_mut(1);
                 let mut text = Vec::new();
                 for node in label {
@@ -1684,7 +1948,7 @@ impl Layout {
             }
             Content::Group(children) => {
                 for (x, y, child) in children {
-                    child.place(left + x, top + y, scene, placement)?;
+                    child.place(left + x, top + y, scene, placement, safe_area)?;
                 }
             }
             _ => {}

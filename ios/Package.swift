@@ -1,6 +1,11 @@
 // swift-tools-version: 6.4
 
 import PackageDescription
+import Foundation
+
+guard let swiftOpenUI = ProcessInfo.processInfo.environment["PILOTCLAW_SWIFTOPENUI_PATH"] else {
+    fatalError("Set PILOTCLAW_SWIFTOPENUI_PATH using scripts/prepare_swift_open_ui.py before building PilotClawIOS.")
+}
 
 let package = Package(
     name: "PilotClawIOS",
@@ -16,10 +21,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", exact: "0.14.0"),
-        .package(
-            url: "https://github.com/codelynx/SwiftOpenUI.git",
-            revision: "be517e1c1b5a4e296ac1446ccfe319fe983b5ffe"
-        )
+        .package(path: swiftOpenUI)
     ],
     targets: [
         .systemLibrary(name: "PilotClawLayoutABI"),

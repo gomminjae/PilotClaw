@@ -19,7 +19,7 @@ use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::{
-    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, Scene, ScrollOffset, ShapeSpec,
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions, Scene, ScrollOffset, ShapeSpec,
     StrokeCap, StrokeJoin, raster, viewport_offset,
 };
 
@@ -43,6 +43,7 @@ pub struct BrowserEngine {
     released_images: BTreeSet<String>,
     width: u16,
     height: u16,
+    safe_area: SafeAreaRegions,
 }
 
 #[wasm_bindgen]
@@ -114,7 +115,14 @@ impl BrowserEngine {
             released_images: BTreeSet::new(),
             width,
             height,
+            safe_area: SafeAreaRegions::default(),
         })
+    }
+
+    #[wasm_bindgen(js_name = setSafeArea)]
+    pub fn set_safe_area(&mut self, json: &str) -> Result<(), JsValue> {
+        self.safe_area = serde_json::from_str(json).map_err(js_error)?;
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = setDisplayScale)]
@@ -156,12 +164,13 @@ impl BrowserEngine {
         timestamp: f64,
         page_changed: bool,
     ) -> Result<bool, JsValue> {
-        let mut scene = Scene::from_tree_with_resources(
+        let mut scene = Scene::from_tree_with_safe_area(
             json,
             self.width,
             self.height,
             &self.images,
             &self.fonts,
+            self.safe_area,
         )
         .map_err(js_error)?;
         let motion = if page_changed || !self.has_tree {
@@ -180,17 +189,26 @@ impl BrowserEngine {
         Ok(self.motion.is_active())
     }
 
-    #[wasm_bindgen(js_name = measureUIViews)]
-    pub fn measure_ui_views(&self, json: &str) -> Result<String, JsValue> {
-        let scene = Scene::from_tree_with_resources(
+    #[wasm_bindgen(js_name = measureLayout)]
+    pub fn measure_layout(&self, json: &str, retain_scroll: bool) -> Result<String, JsValue> {
+        let mut scene = Scene::from_tree_with_safe_area(
             json,
             self.width,
             self.height,
             &self.images,
             &self.fonts,
+            self.safe_area,
         )
         .map_err(js_error)?;
-        serde_json::to_string(&scene.ui_view_proposals).map_err(js_error)
+        if retain_scroll {
+            self.retain_scroll(&mut scene);
+        }
+        scene.layout_feedback_json().map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = currentLayoutFeedback)]
+    pub fn current_layout_feedback(&self) -> Result<String, JsValue> {
+        self.scene.layout_feedback_json().map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = advanceAnimation)]
@@ -504,7 +522,7 @@ impl BrowserEngine {
     }
 
     #[wasm_bindgen(js_name = setScrollOffsets)]
-    pub fn set_scroll_offsets(&mut self, json: &str) -> Result<(), JsValue> {
+    pub fn set_scroll_offsets(&mut self, json: &str) -> Result<bool, JsValue> {
         let mut offsets: Vec<ScrollOffset> = serde_json::from_str(json).map_err(js_error)?;
         let viewports = &self.scene.scroll_viewports;
         if offsets.len() != viewports.len() {
@@ -517,7 +535,7 @@ impl BrowserEngine {
             changed |= viewport.offset != *offset;
         }
         if !changed {
-            return Ok(());
+            return Ok(false);
         }
 
         let mut scene = std::mem::take(&mut self.scene);
@@ -531,7 +549,29 @@ impl BrowserEngine {
             }
         }
         self.scene = scene;
-        result
+        result.map(|()| {
+            self.scene
+                .geometry_readers
+                .iter()
+                .any(|reader| reader.scroll_index.is_some())
+        })
+    }
+
+    fn retain_scroll(&self, scene: &mut Scene) {
+        let previous: BTreeMap<_, _> = self
+            .scene
+            .scroll_viewports
+            .iter()
+            .map(|viewport| (viewport.id, viewport))
+            .collect();
+        for viewport in &mut scene.scroll_viewports {
+            if let Some(old) = previous.get(&viewport.id)
+                && viewport.position.map(|position| position.revision)
+                    == old.position.map(|position| position.revision)
+            {
+                viewport.offset = viewport.clamp_offset(old.offset);
+            }
+        }
     }
 
     fn commit(
@@ -541,20 +581,7 @@ impl BrowserEngine {
         motion: SceneMotion,
     ) -> Result<(), JsValue> {
         if retain_scroll {
-            let previous: BTreeMap<_, _> = self
-                .scene
-                .scroll_viewports
-                .iter()
-                .map(|viewport| (viewport.id, viewport))
-                .collect();
-            for viewport in &mut scene.scroll_viewports {
-                if let Some(old) = previous.get(&viewport.id)
-                    && viewport.position.map(|position| position.revision)
-                        == old.position.map(|position| position.revision)
-                {
-                    viewport.offset = viewport.clamp_offset(old.offset);
-                }
-            }
+            self.retain_scroll(&mut scene);
         }
         self.draw(&scene, motion.departures())?;
         self.scene = scene;

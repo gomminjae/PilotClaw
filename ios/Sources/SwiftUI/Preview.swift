@@ -94,9 +94,9 @@ private final class Session {
         let remaining = Set(render.fullScreenCovers.map(\.identity))
         let dismissals = fullScreenCovers.reversed().filter { !remaining.contains($0.identity) }.compactMap(\.onDismiss)
         fullScreenCovers = render.fullScreenCovers
-        return Screen(title: title, root: tree, controls: render.controls,
+        return Screen(title: title, root: .safeAreaRoot(child: tree), controls: render.controls,
                       navigationPages: render.navigationPages, animation: animation ?? render.asyncImageAnimation,
-                      hasUIViews: !uiViews.isEmpty) { published in
+                      needsLayoutFeedback: !uiViews.isEmpty || render.hasGeometryReaders) { published in
             lifecycle.update(effects, published: published)
             if !dismissals.isEmpty {
                 Task { @MainActor in
@@ -151,13 +151,6 @@ private protocol PreviewZStack {
 extension ZStack: PreviewZStack {
     fileprivate var stackAlignment: Alignment { alignment }
     fileprivate var stackContent: any View { content }
-}
-
-extension IgnoresSafeAreaView: PreviewEnvironmentModifier {
-    var environmentContent: any View { content }
-
-    // The browser device viewport has no system-reserved insets.
-    func applying(to environment: EnvironmentValues) -> EnvironmentValues { environment }
 }
 
 extension VerticalAlignment {
@@ -534,6 +527,7 @@ private struct Render {
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
     let previousAnimationValues: [ViewIdentity: AnimationValue]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
     var animationValues: [ViewIdentity: AnimationValue] = [:]
@@ -748,6 +742,34 @@ private struct Render {
                           child: child, decoration: decoration)
         case let frame as any PreviewFrame:
             return try .frame(spec: frame.previewFrame, child: render(frame.previewContent, at: childPath, enabled: enabled, typography: typography))
+        case let modifier as any PreviewIgnoresSafeArea:
+            return try .ignoresSafeArea(
+                container: modifier.previewRegions.contains(.container),
+                keyboard: modifier.previewRegions.contains(.keyboard),
+                edges: modifier.previewEdges,
+                child: render(modifier.previewContent, at: childPath, enabled: enabled, typography: typography)
+            )
+        case let modifier as any PreviewSafeAreaInset:
+            return try .safeAreaInset(
+                edge: modifier.previewEdge, alignment: modifier.previewAlignment, spacing: modifier.previewSpacing,
+                child: render(modifier.previewContent, at: childPath, enabled: enabled, typography: typography),
+                inset: render(modifier.previewInset, at: path.appending(.child(1)), enabled: enabled, typography: typography)
+            )
+        case let reader as any PreviewGeometryReader:
+            hasGeometryReaders = true
+            let id = id(for: identity)
+            // The reader reserves its own space before its builder can run.
+            guard let geometry = Preview.geometry(id) else {
+                return .geometryReader(id: id, children: [])
+            }
+            let insets = geometry.safeAreaInsets
+            let safeAreaInsets = getCurrentEnvironment().explicitSafeAreaInsets
+                ?? EdgeInsets(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
+            let proxy = GeometryProxy(frame: geometry.rect, safeAreaInsets: safeAreaInsets)
+            let content = reader.previewContent(in: proxy)
+            let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
+            return .geometryReader(id: id, children: children)
         case let spacer as Spacer:
             return .spacer(minLength: spacer.minLength)
         case let toggle as Toggle:

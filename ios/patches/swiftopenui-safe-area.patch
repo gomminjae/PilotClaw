@@ -1,0 +1,43 @@
+--- a/Sources/SwiftOpenUI/Modifiers/SafeAreaModifiers.swift
++++ b/Sources/SwiftOpenUI/Modifiers/SafeAreaModifiers.swift
+@@ -1,2 +1,4 @@
++import Foundation
++
+ /// A view that opts out of safe-area reservation on specified edges.
+ public struct IgnoresSafeAreaView<Content: View>: View, PrimitiveView {
+@@ -18,5 +20,6 @@
+     public let edge: SafeAreaInsetEdge
+     public let alignment: SafeAreaInsetAlignment
+-    public let spacing: Int
++    public let proposedSpacing: CGFloat?
++    public var spacing: Int { Int(proposedSpacing ?? 0) }
+
+     public var body: Never { fatalError("SafeAreaInsetView is a primitive view") }
+@@ -47,5 +50,5 @@
+         edge: VerticalEdge,
+         alignment: HorizontalAlignment = .center,
+-        spacing: Int? = nil,
++        spacing: CGFloat? = nil,
+         @ViewBuilder content: () -> V
+     ) -> SafeAreaInsetView<Self, V> {
+@@ -55,5 +58,5 @@
+             edge: edge == .top ? .top : .bottom,
+             alignment: .horizontal(alignment),
+-            spacing: spacing ?? 0
++            proposedSpacing: spacing
+         )
+     }
+@@ -63,5 +66,5 @@
+         edge: HorizontalEdge,
+         alignment: VerticalAlignment = .center,
+-        spacing: Int? = nil,
++        spacing: CGFloat? = nil,
+         @ViewBuilder content: () -> V
+     ) -> SafeAreaInsetView<Self, V> {
+@@ -71,5 +74,5 @@
+             edge: edge == .leading ? .leading : .trailing,
+             alignment: .vertical(alignment),
+-            spacing: spacing ?? 0
++            proposedSpacing: spacing
+         )
+     }

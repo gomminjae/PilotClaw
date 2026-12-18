@@ -4,6 +4,9 @@ import Synchronization
 import WASILibc
 
 package indirect enum Element: Encodable {
+    case safeAreaRoot(child: Element)
+    case ignoresSafeArea(container: Bool, keyboard: Bool, edges: [String], child: Element)
+    case safeAreaInset(edge: String, alignment: String, spacing: Double, child: Element, inset: Element)
     case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
     case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
@@ -24,6 +27,7 @@ package indirect enum Element: Encodable {
     case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil, child: Element)
     case grid(columns: [GridColumn], alignment: String, spacing: Double, children: [Element])
     case frame(spec: FrameSpec, child: Element)
+    case geometryReader(id: UInt32, children: [Element])
     case fixedSize(horizontal: Bool, vertical: Bool, child: Element)
     case spacer(minLength: Int?)
     case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
@@ -340,12 +344,12 @@ package struct Screen {
     let controls: [UInt32: Control]
     let navigationPages: [UInt32]?
     let animation: AnimationSpec?
-    let hasUIViews: Bool
+    let needsLayoutFeedback: Bool
     let didPublish: (@MainActor (_ published: Bool) -> Void)?
 
     package init(
         title: String, root: Element, controls: [UInt32: Control],
-        navigationPages: [UInt32]? = nil, animation: AnimationSpec? = nil, hasUIViews: Bool = false,
+        navigationPages: [UInt32]? = nil, animation: AnimationSpec? = nil, needsLayoutFeedback: Bool = false,
         didPublish: (@MainActor (_ published: Bool) -> Void)? = nil
     ) {
         self.title = title
@@ -353,7 +357,7 @@ package struct Screen {
         self.controls = controls
         self.navigationPages = navigationPages
         self.animation = animation
-        self.hasUIViews = hasUIViews
+        self.needsLayoutFeedback = needsLayoutFeedback
         self.didPublish = didPublish
     }
 }
@@ -444,6 +448,7 @@ package enum PreviewFonts {
 package enum Preview {
     private static var nextViewID: UInt32 = 1
     private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
+    private static var geometry: [UInt32: PreviewGeometry] = [:]
     private nonisolated static let openURLs = Mutex<[String]>([])
     package static var viewportSize: CGSize { viewport }
 
@@ -462,8 +467,13 @@ package enum Preview {
         uiViewProposals[id]
     }
 
-    fileprivate static func publish(withUIProposals proposals: [UIViewProposal]) -> Int32 {
-        uiViewProposals = Dictionary(proposals.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+    package static func geometry(_ id: UInt32) -> PreviewGeometry? {
+        geometry[id]
+    }
+
+    fileprivate static func publish(with feedback: LayoutFeedback) -> Int32 {
+        uiViewProposals = Dictionary(feedback.uiViews.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        geometry = Dictionary(feedback.geometry.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         return publish()
     }
     private static var render: (@MainActor (CGSize) throws -> Screen)?
@@ -480,6 +490,7 @@ package enum Preview {
         self.render = render
         controls = [:]
         uiViewProposals = [:]
+        geometry = [:]
         openURLs.withLock { $0.removeAll() }
         lastPublished = nil
     }
@@ -492,7 +503,7 @@ package enum Preview {
             let screen = try render(viewport)
             let bitmaps = PreviewBitmaps.finishFrame()
             var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages)
-            if screen.hasUIViews { frame.hasUIViews = true }
+            if screen.needsLayoutFeedback { frame.needsLayoutFeedback = true }
             frame.remoteImages = PreviewRemoteImages.finishFrame()
             frame.bitmapIDs = bitmaps.ids
             frame.httpRequests = PreviewHTTP.requests()
@@ -536,7 +547,7 @@ private struct Frame: Encodable {
     var title: String?
     var root: Element?
     var navigationPages: [UInt32]?
-    var hasUIViews: Bool?
+    var needsLayoutFeedback: Bool?
     var error: String?
     var animation: AnimationSpec?
     var remoteImages: [RemoteImageRequest]?
@@ -568,17 +579,39 @@ package struct UIViewProposal: Decodable {
     package let height: Double?
 }
 
+package struct PreviewGeometry: Decodable {
+    package struct Insets: Decodable {
+        package let top: Double
+        package let leading: Double
+        package let bottom: Double
+        package let trailing: Double
+    }
+
+    fileprivate let id: UInt32
+    private let x: Double
+    private let y: Double
+    private let width: Double
+    private let height: Double
+    package let safeAreaInsets: Insets
+
+    package var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+private struct LayoutFeedback: Decodable {
+    let uiViews: [UIViewProposal]
+    let geometry: [PreviewGeometry]
+}
+
 @c(pilotclaw_app_layout_views)
 public func layoutAppViews(_ length: UInt32) -> Int32 {
     MainActor.assumeIsolated {
         do {
             guard let length = Int(exactly: length), let bytes = try readInput(length: length) else {
-                return Preview.failure("Incomplete UIKit view layout proposals.")
+                return Preview.failure("Incomplete view layout feedback.")
             }
-            let proposals = try JSONDecoder().decode([UIViewProposal].self, from: bytes)
-            return Preview.publish(withUIProposals: proposals)
+            return Preview.publish(with: try JSONDecoder().decode(LayoutFeedback.self, from: bytes))
         } catch {
-            return Preview.failure("Invalid UIKit view layout proposals: \(error)")
+            return Preview.failure("Invalid view layout feedback: \(error)")
         }
     }
 }

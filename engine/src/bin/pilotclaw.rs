@@ -27,7 +27,7 @@ mod cli {
     use std::env;
     use std::error::Error;
     use std::fs;
-    use std::io::BufReader;
+    use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::process::{self, Command, ExitCode, Output, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,12 +65,24 @@ finally:
     shutil.rmtree(directory, ignore_errors=True)
 "#;
     const PROBE: &str = r#"
-import { fstatSync, readFileSync } from 'node:fs';
+import { readFileSync, readSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { WASI } from 'node:wasi';
 
 const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
 const scheduler = createTaskScheduler(() => {});
+// The host sends a length, followed by exactly that many bytes for the guest
+// to consume from WASI stdin. EOF (or zero length) ends the layout exchange.
+function readLength() {
+    const header = Buffer.alloc(4);
+    let offset = 0;
+    while (offset < header.length) {
+        const count = readSync(0, header, offset, header.length - offset);
+        if (count === 0) return 0;
+        offset += count;
+    }
+    return header.readUInt32LE();
+}
 try {
     const wasi = new WASI({
         version: 'preview1',
@@ -82,11 +94,14 @@ try {
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();
-    if (app.exports.pilotclaw_app_set_images(fstatSync(0).size) !== 0) {
+    if (app.exports.pilotclaw_app_set_images(readLength()) !== 0) {
         process.exitCode = 1;
     } else {
         app.exports.__main_argc_argv(0, 0);
         if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
+        for (let length; !process.exitCode && (length = readLength()) !== 0;) {
+            if (app.exports.pilotclaw_app_layout_views(length) !== 0) process.exitCode = 1;
+        }
     }
 } finally {
     scheduler.dispose();
@@ -914,10 +929,20 @@ let package = Package(
             ),
         )?;
 
+        let swift_open_ui = checked(
+            Command::new("python3")
+                .arg(workspace.join("scripts/prepare_swift_open_ui.py"))
+                .output()?,
+            "Preparing PilotClaw's SwiftOpenUI dependency",
+        )?;
         let swift_build = || {
             let mut command = Command::new("swift");
             command
                 .env("TMPDIR", package)
+                .env(
+                    "PILOTCLAW_SWIFTOPENUI_PATH",
+                    swift_open_ui.trim_end_matches('\n'),
+                )
                 .args(["build", "--package-path"])
                 .arg(package)
                 .arg("--scratch-path")
@@ -1025,24 +1050,21 @@ let package = Package(
         workspace: &Path,
         bundle: &Path,
     ) -> Result<usize> {
-        let output = Command::new("node")
-            .env("TMPDIR", app.parent().ok_or("Missing app build directory")?)
+        let directory = app.parent().ok_or("Missing app build directory")?;
+        let probe_errors = directory.join("probe-stderr");
+        let mut child = Command::new("node")
+            .env("TMPDIR", directory)
             .args(["--no-warnings", "--input-type=module", "-e", PROBE])
             .arg(app)
             .arg(workspace.join("web/swift-tasks.mjs"))
             .arg(bundle)
-            .stdin(fs::File::open(index)?)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let frames: Vec<Value> = stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix("PILOTCLAW_FRAME "))
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        if output.status.success()
-            && let Some(frame) = frames.last()
-            && let Some(root) = frame.get("root")
-        {
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(&probe_errors)?)
+            .spawn()?;
+        let mut input = child.stdin.take().ok_or("Missing probe input pipe")?;
+        let mut output = BufReader::new(child.stdout.take().ok_or("Missing probe output pipe")?);
+        let result = (|| -> Result<usize> {
             #[derive(Deserialize)]
             struct Bitmap {
                 id: u32,
@@ -1050,33 +1072,77 @@ let package = Package(
                 height: u32,
                 scale: f64,
             }
-            if let Some(uploads) = frame.get("bitmapUploads") {
-                let bitmaps = Vec::<Bitmap>::deserialize(uploads)?;
-                for bitmap in bitmaps {
-                    images.insert(
-                        raster::bitmap_name(bitmap.id),
-                        raster::ImageResource::Raster(raster::Raster {
-                            pixels: (bitmap.width, bitmap.height),
-                            catalog_size: Some((
-                                f64::from(bitmap.width) / bitmap.scale,
-                                f64::from(bitmap.height) / bitmap.scale,
-                            )),
-                        }),
-                    );
+            fn send(input: &mut impl Write, bytes: &[u8]) -> Result<()> {
+                input.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
+                input.write_all(bytes)?;
+                Ok(())
+            }
+
+            send(&mut input, &fs::read(index)?)?;
+            let mut previous = String::new();
+            for pass in 0..=4 {
+                let mut line = Vec::new();
+                let frame: Value = loop {
+                    if output.read_until(b'\n', &mut line)? == 0 {
+                        return Err("The guest did not publish a view tree.".into());
+                    }
+                    if let Some(frame) = line.strip_prefix(b"PILOTCLAW_FRAME ") {
+                        break serde_json::from_slice(frame)?;
+                    }
+                    line.clear();
+                };
+                if let Some(error) = frame.get("error").and_then(Value::as_str) {
+                    return Err(error.to_owned().into());
+                }
+                if let Some(uploads) = frame.get("bitmapUploads") {
+                    for bitmap in Vec::<Bitmap>::deserialize(uploads)? {
+                        images.insert(
+                            raster::bitmap_name(bitmap.id),
+                            raster::ImageResource::Raster(raster::Raster {
+                                pixels: (bitmap.width, bitmap.height),
+                                catalog_size: Some((
+                                    f64::from(bitmap.width) / bitmap.scale,
+                                    f64::from(bitmap.height) / bitmap.scale,
+                                )),
+                            }),
+                        );
+                    }
+                }
+                let root = frame
+                    .get("root")
+                    .ok_or("The guest did not publish a view tree.")?;
+                let scene =
+                    Scene::from_tree_with_resources(&root.to_string(), 320, 420, images, fonts)
+                        .map_err(|error| format!("Could not lay out the first screen. {error}"))?;
+                if frame.get("needsLayoutFeedback").and_then(Value::as_bool) != Some(true) {
+                    return Ok(scene.nodes().len());
+                }
+                let feedback = scene.layout_feedback_json()?;
+                if feedback == previous {
+                    return Ok(scene.nodes().len());
+                }
+                if pass < 4 {
+                    send(&mut input, feedback.as_bytes())?;
+                    previous = feedback;
                 }
             }
-            let scene = Scene::from_tree_with_resources(&root.to_string(), 320, 420, images, fonts)
-                .map_err(|error| format!("Could not lay out the first screen. {error}"))?;
-            return Ok(scene.nodes().len());
+            Err("View layout feedback did not settle.".into())
+        })();
+        drop(input);
+        // Drain stdout before waiting so a guest's trailing diagnostics can finish.
+        let _ = std::io::copy(&mut output, &mut std::io::sink());
+        let status = child.wait()?;
+        match result {
+            Ok(nodes) if status.success() => Ok(nodes),
+            result => {
+                let stderr = fs::read_to_string(probe_errors).unwrap_or_default();
+                let reason = result.err().map_or_else(
+                    || format!("Node exited with {status}"),
+                    |error| error.to_string(),
+                );
+                Err(format!("iOS app could not render its first screen. {reason}\n{stderr}").into())
+            }
         }
-        let failure = frames
-            .iter()
-            .find_map(|frame| frame.get("error").and_then(Value::as_str));
-        Err(format!(
-            "iOS app could not render its first screen. {}",
-            failure.unwrap_or(&String::from_utf8_lossy(&output.stderr))
-        )
-        .into())
     }
 
     fn build_browser_assets(

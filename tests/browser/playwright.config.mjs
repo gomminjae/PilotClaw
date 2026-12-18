@@ -97,6 +97,10 @@ export default defineConfig({
     previewProject("ios-paint-animation", 8160),
     previewProject("ios-paint-animation", 8161, { exported: true }),
     previewProject("ios-opacity", 8162, { exported: true }),
+    previewProject("ios-safe-area", 8163),
+    previewProject("ios-safe-area", 8164, { exported: true }),
+    previewProject("ios-geometry-reader", 8125),
+    previewProject("ios-geometry-reader", 8126, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
