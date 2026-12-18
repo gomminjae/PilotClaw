@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fmt::Display, io::Cursor, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    io::Cursor,
+    sync::Arc,
+};
 
 use glifo::Glyph;
 use pilotclaw_layout::text::{FontResources, LabelFont, ShapedLabel};
@@ -11,9 +17,9 @@ use vello_gpu::{
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::motion::{AnimationSpec, SceneMotion};
+use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::{
-    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ScrollOffset, ShapeSpec, StrokeCap,
+    Bounds, Node, PaintEvent, PaintShape, Role, Scene, ScrollOffset, ShapeSpec, StrokeCap,
     StrokeJoin, raster, viewport_offset,
 };
 
@@ -33,6 +39,8 @@ pub struct BrowserEngine {
     label_fonts: BTreeMap<LabelFont, FontData>,
     scene: Scene,
     motion: SceneMotion,
+    has_tree: bool,
+    released_images: BTreeSet<String>,
     width: u16,
     height: u16,
 }
@@ -102,6 +110,8 @@ impl BrowserEngine {
                 .collect(),
             scene: Scene::default(),
             motion: SceneMotion::default(),
+            has_tree: false,
+            released_images: BTreeSet::new(),
             width,
             height,
         })
@@ -125,7 +135,7 @@ impl BrowserEngine {
         self.surface_config.height = height.into();
         self.surface.configure(&self.device, &self.surface_config);
         let scene = std::mem::take(&mut self.scene);
-        let result = self.draw(&scene);
+        let result = self.draw(&scene, &self.motion.departures().to_vec());
         self.scene = scene;
         result
     }
@@ -133,8 +143,8 @@ impl BrowserEngine {
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, json: &str) -> Result<(), JsValue> {
         let scene = Scene::from_json(json).map_err(js_error)?;
-        self.commit(scene, false)?;
-        self.motion = SceneMotion::default();
+        self.commit(scene, false, SceneMotion::default())?;
+        self.has_tree = false;
         Ok(())
     }
 
@@ -154,7 +164,7 @@ impl BrowserEngine {
             &self.fonts,
         )
         .map_err(js_error)?;
-        let motion = if page_changed {
+        let motion = if page_changed || !self.has_tree {
             SceneMotion::default()
         } else {
             let animation = animation
@@ -165,8 +175,8 @@ impl BrowserEngine {
             self.motion
                 .update(&mut self.scene, &mut scene, animation, timestamp)
         };
-        self.commit(scene, !page_changed)?;
-        self.motion = motion;
+        self.commit(scene, !page_changed, motion)?;
+        self.has_tree = true;
         Ok(self.motion.is_active())
     }
 
@@ -188,8 +198,9 @@ impl BrowserEngine {
         if self.motion.is_active() {
             let mut scene = std::mem::take(&mut self.scene);
             self.motion.advance(&mut scene, timestamp);
-            let result = self.draw(&scene);
+            let result = self.draw(&scene, &self.motion.departures().to_vec());
             self.scene = scene;
+            self.collect_released_images();
             result?;
         }
         Ok(self.motion.is_active())
@@ -232,7 +243,8 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = releaseRemoteImage)]
     pub fn release_remote_image(&mut self, id: u32) {
-        self.remove_image(&remote_image_name(id));
+        self.released_images.insert(remote_image_name(id));
+        self.collect_released_images();
     }
 
     #[wasm_bindgen(js_name = registerBitmap)]
@@ -251,14 +263,27 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = releaseBitmap)]
     pub fn release_bitmap(&mut self, id: u32) {
-        self.remove_image(&raster::bitmap_name(id));
+        self.released_images.insert(raster::bitmap_name(id));
+        self.collect_released_images();
     }
 
-    fn remove_image(&mut self, name: &str) {
-        if let Some(texture) = self.image_ids.remove(name) {
-            self.image_textures.remove(texture);
-            self.images.remove(name);
-        }
+    fn collect_released_images(&mut self) {
+        self.released_images.retain(|name| {
+            if self
+                .motion
+                .departures()
+                .iter()
+                .flat_map(|departure| &departure.snapshot.nodes)
+                .any(|node| node.image.as_ref() == Some(name))
+            {
+                return true;
+            }
+            if let Some(texture) = self.image_ids.remove(name) {
+                self.image_textures.remove(texture);
+                self.images.remove(name);
+            }
+            false
+        });
     }
 
     #[wasm_bindgen(js_name = registerCatalogImage)]
@@ -328,6 +353,7 @@ impl BrowserEngine {
             height,
             depth_or_array_layers: 1,
         };
+        self.released_images.remove(name);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(name),
             size,
@@ -374,6 +400,15 @@ impl BrowserEngine {
                 (node.role != Role::Decoration || node.web_view.is_some())
                     && !node.merged_button_label
             })
+            .map(|node| {
+                if node.translation == ScrollOffset::default() {
+                    Cow::Borrowed(node)
+                } else {
+                    let mut moved = node.clone();
+                    moved.bounds = node.visual_bounds();
+                    Cow::Owned(moved)
+                }
+            })
             .collect();
         serde_json::to_string(&nodes).map_err(js_error)
     }
@@ -403,26 +438,32 @@ impl BrowserEngine {
     pub fn gesture_regions(&self, x: f64, y: f64) -> Result<String, JsValue> {
         let point = Point::new(x, y);
         let mut clips = Vec::new();
-        let mut events = self.scene.clip_events.iter().peekable();
+        let mut events = self.scene.paint_events.iter().peekable();
         let mut hits = Vec::new();
         let offsets = self.scene.scroll_offsets();
         if x >= 0.0 && x < f64::from(self.width) && y >= 0.0 && y < f64::from(self.height) {
             for (index, node) in self.scene.nodes().iter().enumerate() {
                 while let Some((_, event)) = events.next_if(|(position, _)| *position == index) {
                     match event {
-                        ClipEvent::Begin {
+                        PaintEvent::BeginClip {
                             bounds,
                             shape,
                             scroll_index,
+                            translation,
                             ..
                         } => {
                             let offset = viewport_offset(&offsets, *scroll_index);
-                            let path = shape_path(scrolled_rect(bounds, offset), *shape, 0.0);
+                            let path = shape_path(
+                                scrolled_rect(&bounds.translated(*translation), offset),
+                                *shape,
+                                0.0,
+                            );
                             clips.push(path.contains(point));
                         }
-                        ClipEvent::End => {
+                        PaintEvent::EndClip => {
                             clips.pop();
                         }
+                        PaintEvent::BeginTransition(_) | PaintEvent::EndTransition => {}
                     }
                 }
                 if let Some(gesture) = &node.gesture
@@ -430,7 +471,7 @@ impl BrowserEngine {
                     && clips.iter().all(|visible| *visible)
                 {
                     let offset = viewport_offset(&offsets, node.scroll_index);
-                    let rect = scrolled_rect(&node.bounds, offset);
+                    let rect = scrolled_rect(&node.visual_bounds(), offset);
                     if rect.contains(point) {
                         hits.push((node.id, gesture, rect));
                     }
@@ -478,7 +519,7 @@ impl BrowserEngine {
         for (viewport, offset) in scene.scroll_viewports.iter_mut().zip(&mut offsets) {
             std::mem::swap(&mut viewport.offset, offset);
         }
-        let result = self.draw(&scene);
+        let result = self.draw(&scene, &self.motion.departures().to_vec());
         if result.is_err() {
             for (viewport, previously) in scene.scroll_viewports.iter_mut().zip(offsets) {
                 viewport.offset = previously;
@@ -488,7 +529,12 @@ impl BrowserEngine {
         result
     }
 
-    fn commit(&mut self, mut scene: Scene, retain_scroll: bool) -> Result<(), JsValue> {
+    fn commit(
+        &mut self,
+        mut scene: Scene,
+        retain_scroll: bool,
+        motion: SceneMotion,
+    ) -> Result<(), JsValue> {
         if retain_scroll {
             let previous: BTreeMap<_, _> = self
                 .scene
@@ -505,8 +551,10 @@ impl BrowserEngine {
                 }
             }
         }
-        self.draw(&scene)?;
+        self.draw(&scene, motion.departures())?;
         self.scene = scene;
+        self.motion = motion;
+        self.collect_released_images();
         Ok(())
     }
 
@@ -521,7 +569,7 @@ impl BrowserEngine {
 }
 
 impl BrowserEngine {
-    fn draw(&mut self, scene: &Scene) -> Result<(), JsValue> {
+    fn draw(&mut self, scene: &Scene, departures: &[Departure]) -> Result<(), JsValue> {
         let pixel_width = self.surface_config.width as u16;
         let pixel_height = self.surface_config.height as u16;
         let mut drawing = DrawScene::new(pixel_width, pixel_height);
@@ -529,33 +577,55 @@ impl BrowserEngine {
             f64::from(pixel_width) / f64::from(self.width),
             f64::from(pixel_height) / f64::from(self.height),
         ));
-        let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
-        let mut clip_events = scene.clip_events.iter().peekable();
         let offsets = scene.scroll_offsets();
+        self.draw_list(
+            &mut drawing,
+            PaintList {
+                nodes: scene.nodes(),
+                events: &scene.paint_events,
+                offsets: &offsets,
+                translation: ScrollOffset::default(),
+            },
+            |index| scene.transitions[index].effect.opacity,
+        )?;
 
-        for index in 0..=scene.nodes().len() {
-            while let Some((_, event)) = clip_events.next_if(|(at, _)| *at == index) {
-                match event {
-                    ClipEvent::Begin {
-                        bounds,
-                        shape,
-                        scroll_index,
-                        ..
-                    } => {
-                        let scroll = viewport_offset(&offsets, *scroll_index);
-                        let path = shape_path(scrolled_rect(bounds, scroll), *shape, 0.0);
-                        drawing.push_clip_layer(&path);
-                    }
-                    ClipEvent::End => drawing.pop_layer(),
+        if !departures.is_empty() {
+            let live_scroll: BTreeMap<_, _> = scene
+                .scroll_viewports
+                .iter()
+                .map(|viewport| viewport.id)
+                .zip(offsets)
+                .collect();
+            for departure in departures {
+                let snapshot = &departure.snapshot;
+                let offsets: Vec<_> = snapshot
+                    .scroll_anchors
+                    .iter()
+                    .map(|(id, fallback)| live_scroll.get(id).copied().unwrap_or(*fallback))
+                    .collect();
+                for clip in &snapshot.ancestors {
+                    push_clip(&mut drawing, clip, &offsets, ScrollOffset::default());
                 }
-            }
-            if let Some(node) = scene.nodes().get(index) {
-                self.draw_node(
+                let opacity = departure.effect.opacity;
+                if opacity < 1.0 {
+                    drawing.push_opacity_layer(opacity);
+                }
+                self.draw_list(
                     &mut drawing,
-                    node,
-                    viewport_offset(&offsets, node.scroll_index),
-                    viewport,
+                    PaintList {
+                        nodes: &snapshot.nodes,
+                        events: &snapshot.events,
+                        offsets: &offsets,
+                        translation: departure.effect.offset,
+                    },
+                    |index| snapshot.opacities[index],
                 )?;
+                if opacity < 1.0 {
+                    drawing.pop_layer();
+                }
+                for _ in &snapshot.ancestors {
+                    drawing.pop_layer();
+                }
             }
         }
 
@@ -585,6 +655,52 @@ impl BrowserEngine {
             .map_err(js_error)?;
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        Ok(())
+    }
+
+    fn draw_list(
+        &mut self,
+        drawing: &mut DrawScene,
+        list: PaintList<'_>,
+        opacity: impl Fn(usize) -> f32,
+    ) -> Result<(), JsValue> {
+        let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
+        let mut events = list.events.iter().peekable();
+        let mut layers = Vec::new();
+        for index in 0..=list.nodes.len() {
+            while let Some((_, event)) = events.next_if(|(at, _)| *at == index) {
+                match event {
+                    PaintEvent::BeginClip { .. } => {
+                        push_clip(drawing, event, list.offsets, list.translation)
+                    }
+                    PaintEvent::EndClip => drawing.pop_layer(),
+                    PaintEvent::BeginTransition(index) => {
+                        let opacity = opacity(*index);
+                        layers.push(opacity < 1.0);
+                        if opacity < 1.0 {
+                            drawing.push_opacity_layer(opacity);
+                        }
+                    }
+                    PaintEvent::EndTransition => {
+                        if layers.pop() == Some(true) {
+                            drawing.pop_layer();
+                        }
+                    }
+                }
+            }
+            if let Some(node) = list.nodes.get(index) {
+                let scroll = viewport_offset(list.offsets, node.scroll_index);
+                self.draw_node(
+                    drawing,
+                    node,
+                    ScrollOffset {
+                        x: scroll.x - node.translation.x - list.translation.x,
+                        y: scroll.y - node.translation.y - list.translation.y,
+                    },
+                    viewport,
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -710,6 +826,39 @@ fn backing_size(width: u16, height: u16, scale: f64, device_limit: u32) -> (u16,
 
 fn remote_image_name(id: u32) -> String {
     format!("pilotclaw:remote-image/{id}")
+}
+
+struct PaintList<'a> {
+    nodes: &'a [Node],
+    events: &'a [(usize, PaintEvent)],
+    offsets: &'a [ScrollOffset],
+    translation: ScrollOffset,
+}
+
+fn push_clip(
+    drawing: &mut DrawScene,
+    clip: &PaintEvent,
+    offsets: &[ScrollOffset],
+    extra: ScrollOffset,
+) {
+    if let PaintEvent::BeginClip {
+        bounds,
+        shape,
+        scroll_index,
+        translation,
+        ..
+    } = clip
+    {
+        let scroll = viewport_offset(offsets, *scroll_index);
+        let rect = scrolled_rect(
+            bounds,
+            ScrollOffset {
+                x: scroll.x - translation.x - extra.x,
+                y: scroll.y - translation.y - extra.y,
+            },
+        );
+        drawing.push_clip_layer(&shape_path(rect, *shape, 0.0));
+    }
 }
 
 fn scrolled_rect(bounds: &Bounds, offset: ScrollOffset) -> Rect {

@@ -5,7 +5,7 @@ use std::{borrow::Cow, collections::HashSet};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod layout;
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 mod motion;
 pub mod raster;
 
@@ -20,7 +20,7 @@ pub enum Role {
     TextField,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum GestureSpec {
     Drag {
@@ -45,7 +45,7 @@ enum GestureSpec {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum GesturePriority {
     Normal,
@@ -54,6 +54,7 @@ enum GesturePriority {
     Passive,
 }
 
+#[derive(Clone)]
 struct GestureRegion {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     spec: GestureSpec,
@@ -139,20 +140,29 @@ pub struct Scene {
     #[serde(skip)]
     scroll_viewports: Vec<ScrollViewport>,
     #[serde(skip)]
-    clip_events: Vec<(usize, ClipEvent)>,
+    paint_events: Vec<(usize, PaintEvent)>,
+    #[serde(skip)]
+    animation_scopes: Vec<motion::AnimationScope>,
+    #[serde(skip)]
+    transitions: Vec<motion::TransitionGroup>,
     #[serde(skip)]
     ui_view_proposals: Vec<UIViewProposal>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-enum ClipEvent {
-    Begin {
+#[derive(Clone)]
+enum PaintEvent {
+    BeginClip {
         id: Option<u32>,
         bounds: Bounds,
+        #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
         shape: ShapeSpec,
         scroll_index: Option<usize>,
+        scope: Option<usize>,
+        translation: ScrollOffset,
     },
-    End,
+    EndClip,
+    BeginTransition(usize),
+    EndTransition,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -166,12 +176,13 @@ struct ShapeSpec {
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Clone)]
 struct PaintShape {
     spec: ShapeSpec,
     stroke: Option<StrokeSpec>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct StrokeSpec {
     width: f64,
@@ -182,7 +193,7 @@ struct StrokeSpec {
     phase: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeCap {
     Butt,
@@ -190,7 +201,7 @@ enum StrokeCap {
     Square,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeJoin {
     Miter,
@@ -198,13 +209,17 @@ enum StrokeJoin {
     Bevel,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: u32,
     pub bounds: Bounds,
     #[serde(skip)]
     label_bounds: Option<Bounds>,
+    #[serde(skip)]
+    scope: Option<usize>,
+    #[serde(skip)]
+    translation: ScrollOffset,
     pub rgb: [u8; 3],
     pub alpha: Option<u8>,
     pub ink: Option<[u8; 3]>,
@@ -248,7 +263,7 @@ pub struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
     #[serde(skip)]
-    shaped_label: ShapedLabel,
+    shaped_label: std::sync::Arc<ShapedLabel>,
     #[serde(skip)]
     shape: Option<PaintShape>,
 }
@@ -383,13 +398,17 @@ impl Scene {
                 }
 
                 let offset = viewport_offset(&offsets, node.scroll_index);
-                node.bounds.contains(x + offset.x, y + offset.y)
+                node.visual_bounds().contains(x + offset.x, y + offset.y)
             })
             .and_then(|node| node.enabled.then_some(node.id))
     }
 }
 
 impl Node {
+    fn visual_bounds(&self) -> Bounds {
+        self.bounds.translated(self.translation)
+    }
+
     fn new(id: u32, label: String, role: Role, enabled: bool) -> Self {
         let rgb = match role {
             Role::Text => [0, 0, 0],
@@ -419,7 +438,9 @@ impl Node {
             image: None,
             bounds: Bounds::default(),
             label_bounds: None,
-            shaped_label: ShapedLabel::default(),
+            scope: None,
+            translation: ScrollOffset::default(),
+            shaped_label: Default::default(),
             shape: None,
         }
     }
@@ -449,11 +470,20 @@ impl Node {
             ),
             _ => Cow::Borrowed(label),
         };
-        self.shaped_label = shape_with_style(&display, style, fonts);
+        self.shaped_label = shape_with_style(&display, style, fonts).into();
     }
 }
 
 impl Bounds {
+    fn translated(self, offset: ScrollOffset) -> Self {
+        Self {
+            left: self.left + offset.x,
+            top: self.top + offset.y,
+            right: self.right + offset.x,
+            bottom: self.bottom + offset.y,
+        }
+    }
+
     fn is_valid(&self) -> bool {
         [self.left, self.top, self.right, self.bottom]
             .into_iter()
@@ -696,7 +726,7 @@ mod tests {
         let [
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     bounds: outer,
                     scroll_index: None,
                     ..
@@ -704,22 +734,22 @@ mod tests {
             ),
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     scroll_index: None, ..
                 },
             ),
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     bounds: inner,
                     scroll_index: Some(0),
                     ..
                 },
             ),
-            (2, super::ClipEvent::End),
-            (2, super::ClipEvent::End),
-            (2, super::ClipEvent::End),
-        ] = scene.clip_events.as_slice()
+            (2, super::PaintEvent::EndClip),
+            (2, super::PaintEvent::EndClip),
+            (2, super::PaintEvent::EndClip),
+        ] = scene.paint_events.as_slice()
         else {
             panic!("expected a stationary clip around the two scrolling controls");
         };

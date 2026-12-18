@@ -5,6 +5,7 @@ import Combine
 @_exported import typealias Combine.Published
 @_exported import struct Foundation.CGFloat
 @_exported import struct Foundation.CGSize
+@_exported import typealias Foundation.TimeInterval
 @_exported import class UIKit.UIColor
 @_exported import class UIKit.UIImage
 @_exported import class UIKit.UIScreen

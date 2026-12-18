@@ -12,6 +12,8 @@ package indirect enum Element: Encodable {
     case hitTestingDisabled(child: Element)
     case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, child: Element)
     case offset(x: Double, y: Double, child: Element)
+    case transition(id: String, spec: TransitionSpec, child: Element)
+    case animationScope(id: UInt32, revision: UInt32?, animation: AnimationSpec?, child: Element)
     case layer(front: Bool, horizontal: String, vertical: String, child: Element, decoration: Element)
     case color(id: UInt32, rgba: [UInt8])
     case foreground(rgba: [UInt8], child: Element)
@@ -119,6 +121,18 @@ package struct AnimationSpec: Encodable {
     package init(curve: Curve, duration: Double) {
         self.curve = curve
         self.duration = duration
+    }
+}
+
+package struct TransitionSpec: Encodable {
+    package let x: Int
+    package let y: Int
+    package let fades: Bool
+
+    package init(x: Int, y: Int, fades: Bool) {
+        self.x = x
+        self.y = y
+        self.fades = fades
     }
 }
 

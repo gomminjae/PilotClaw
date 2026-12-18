@@ -2,7 +2,14 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::{Bounds, ClipEvent, Scene};
+use crate::{Bounds, PaintEvent, Scene};
+
+mod transition;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use transition::Departure;
+use transition::TransitionMotion;
+pub(crate) use transition::{TransitionGroup, TransitionSpec};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +55,80 @@ pub(super) struct AnimationSpec {
     duration: f64,
 }
 
+impl AnimationSpec {
+    fn valid(self) -> bool {
+        self.duration.is_finite() && self.duration > 0.0
+    }
+
+    fn blend(self, start: f64, timestamp: f64) -> (impl Fn(f64, f64) -> f64, bool) {
+        let time = ((timestamp - start) / 1000.0 / self.duration).clamp(0.0, 1.0);
+        let weight = self.curve.value(time);
+        (
+            move |from, target| (1.0 - weight) * from + weight * target,
+            time == 1.0,
+        )
+    }
+}
+
+pub(crate) struct AnimationScope {
+    pub(crate) id: u32,
+    pub(crate) revision: Option<u32>,
+    pub(crate) animation: Option<AnimationSpec>,
+    pub(crate) parent: Option<usize>,
+}
+
+struct ScopeAnimations {
+    global: Option<AnimationSpec>,
+    active: HashMap<u32, Option<AnimationSpec>>,
+    next: Vec<Option<AnimationSpec>>,
+}
+
+impl ScopeAnimations {
+    fn new(previous: &Scene, next: &Scene, global: Option<AnimationSpec>) -> Self {
+        let global = global.filter(|spec| spec.valid());
+        let revisions: HashMap<_, _> = previous
+            .animation_scopes
+            .iter()
+            .map(|scope| (scope.id, scope.revision))
+            .collect();
+        let mut resolved = Self {
+            global,
+            active: HashMap::new(),
+            next: Vec::new(),
+        };
+        for scope in &next.animation_scopes {
+            let selected = if scope.revision.is_none()
+                || revisions
+                    .get(&scope.id)
+                    .is_some_and(|previous| *previous != scope.revision)
+            {
+                let animation = scope.animation.filter(|spec| spec.valid());
+                resolved.active.insert(scope.id, animation);
+                animation
+            } else {
+                resolved.for_scope(scope.parent)
+            };
+            resolved.next.push(selected);
+        }
+        resolved
+    }
+
+    fn for_scope(&self, scope: Option<usize>) -> Option<AnimationSpec> {
+        scope.map_or(self.global, |index| self.next[index])
+    }
+
+    fn for_departure(&self, previous: &Scene, mut scope: Option<usize>) -> Option<AnimationSpec> {
+        while let Some(index) = scope {
+            let old = &previous.animation_scopes[index];
+            if let Some(animation) = self.active.get(&old.id) {
+                return *animation;
+            }
+            scope = old.parent;
+        }
+        self.global
+    }
+}
+
 #[derive(Hash, PartialEq, Eq)]
 enum Part {
     Node(u32, Option<u64>),
@@ -65,27 +146,26 @@ struct Track {
 
 impl Track {
     fn sample(self, timestamp: f64) -> (Bounds, bool) {
-        let time = ((timestamp - self.start) / 1000.0 / self.animation.duration).clamp(0.0, 1.0);
-        let weight = self.animation.curve.value(time);
-        let blend = |from, target| (1.0 - weight) * from + weight * target;
+        let (blend, finished) = self.animation.blend(self.start, timestamp);
         let bounds = Bounds {
             left: blend(self.from.left, self.target.left),
             top: blend(self.from.top, self.target.top),
             right: blend(self.from.right, self.target.right),
             bottom: blend(self.from.bottom, self.target.bottom),
         };
-        (bounds, time == 1.0)
+        (bounds, finished)
     }
 }
 
 #[derive(Default)]
 pub(super) struct SceneMotion {
     tracks: HashMap<Part, Track>,
+    transitions: TransitionMotion,
 }
 
 impl SceneMotion {
     pub(super) fn is_active(&self) -> bool {
-        !self.tracks.is_empty()
+        !self.tracks.is_empty() || self.transitions.is_active()
     }
 
     pub(super) fn update(
@@ -95,15 +175,16 @@ impl SceneMotion {
         animation: Option<AnimationSpec>,
         timestamp: f64,
     ) -> Self {
-        let animation = animation.filter(|spec| spec.duration.is_finite() && spec.duration > 0.0);
-        if animation.is_none() && !self.is_active() {
+        let scopes = ScopeAnimations::new(previous, next, animation);
+        if scopes.global.is_none() && scopes.active.is_empty() && !self.is_active() {
             return Self::default();
         }
+        let transitions = self.transitions.update(previous, next, &scopes, timestamp);
         let previous: HashMap<_, _> = parts(previous)
-            .map(|(part, bounds)| (part, *bounds))
+            .map(|(part, bounds, _)| (part, *bounds))
             .collect();
         let mut tracks = HashMap::new();
-        for (part, bounds) in parts(next) {
+        for (part, bounds, scope) in parts(next) {
             let target = *bounds;
             let track = self
                 .tracks
@@ -111,7 +192,7 @@ impl SceneMotion {
                 .filter(|track| track.target == target)
                 .copied()
                 .or_else(|| {
-                    let animation = animation?;
+                    let animation = scopes.for_scope(scope)?;
                     let from = *previous.get(&part)?;
                     (from != target).then_some(Track {
                         from,
@@ -128,11 +209,14 @@ impl SceneMotion {
                 }
             }
         }
-        Self { tracks }
+        Self {
+            tracks,
+            transitions,
+        }
     }
 
     pub(super) fn advance(&mut self, scene: &mut Scene, timestamp: f64) {
-        for (part, bounds) in parts(scene) {
+        for (part, bounds, _) in parts(scene) {
             if let Some(track) = self.tracks.get(&part) {
                 let (current, finished) = track.sample(timestamp);
                 *bounds = current;
@@ -141,31 +225,38 @@ impl SceneMotion {
                 }
             }
         }
+        self.transitions.advance(scene, timestamp);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn departures(&self) -> &[Departure] {
+        &self.transitions.departures
     }
 }
 
-fn parts(scene: &mut Scene) -> impl Iterator<Item = (Part, &mut Bounds)> {
+fn parts(scene: &mut Scene) -> impl Iterator<Item = (Part, &mut Bounds, Option<usize>)> {
     let viewports = &scene.scroll_viewports;
     let scroll_id = move |index: Option<usize>| index.map(|index| viewports[index].id);
     let nodes = scene.nodes.iter_mut().flat_map(move |node| {
         let id = node.id;
         let scroll = scroll_id(node.scroll_index);
-        let bounds = std::iter::once((Part::Node(id, scroll), &mut node.bounds));
+        let bounds = std::iter::once((Part::Node(id, scroll), &mut node.bounds, node.scope));
         bounds.chain(
             node.label_bounds
                 .as_mut()
-                .map(|label| (Part::Label(id, scroll), label)),
+                .map(|label| (Part::Label(id, scroll), label, node.scope)),
         )
     });
-    let clips = scene.clip_events.iter_mut().filter_map(move |(_, event)| {
-        if let ClipEvent::Begin {
+    let clips = scene.paint_events.iter_mut().filter_map(move |(_, event)| {
+        if let PaintEvent::BeginClip {
             id: Some(id),
             bounds,
             scroll_index,
+            scope,
             ..
         } = event
         {
-            Some((Part::Clip(*id, scroll_id(*scroll_index)), bounds))
+            Some((Part::Clip(*id, scroll_id(*scroll_index)), bounds, *scope))
         } else {
             None
         }
@@ -226,7 +317,7 @@ mod tests {
         assert_eq!(next.nodes[0].bounds.left, left + 60.0);
         assert_eq!(next.hit_test(left + 70.0, 210.0), Some(8));
         assert_eq!(next.hit_test(left + 10.0, 210.0), None);
-        for (part, bounds) in parts(&mut next) {
+        for (part, bounds, _) in parts(&mut next) {
             if part == Part::Clip(7, None) {
                 assert_eq!(bounds.left, left + 60.0);
             }
@@ -243,6 +334,68 @@ mod tests {
         assert_eq!(reversed.nodes[0].bounds.left, left + 30.0);
         motion.advance(&mut reversed, 1510.0);
         assert_eq!(reversed.nodes[0].bounds.left, left);
+        assert!(!motion.is_active());
+    }
+
+    #[test]
+    fn a_changed_scope_drives_both_transition_phases_without_retaining_live_nodes() {
+        let scene = |shown, revision| {
+            let children = if shown {
+                vec![json!({"transition": {
+                    "id": "panel", "spec": {"x": 0, "y": -1, "fades": true},
+                    "child": {"transition": {
+                        "id": "nested", "spec": {"x": 0, "y": 0, "fades": true},
+                        "child": {"button": {"id": 2, "label": "Panel", "enabled": true}}
+                    }}
+                }})]
+            } else {
+                Vec::new()
+            };
+            Scene::from_tree(
+                &json!({"animationScope": {
+                    "id": 4, "revision": revision, "animation": {"curve": "linear", "duration": 1},
+                    "child": {"scroll": {"id": 7, "child": {"zStack": {
+                        "horizontal": "center", "vertical": "center", "children": children
+                    }}}}
+                }})
+                .to_string(),
+                320,
+                420,
+            )
+            .unwrap()
+        };
+        let mut absent = scene(false, 0);
+        let mut immediate = scene(true, 0);
+        let motion = SceneMotion::default().update(&mut absent, &mut immediate, None, 0.0);
+        assert!(!motion.is_active());
+        assert_eq!(immediate.transitions[0].effect.opacity, 1.0);
+
+        let mut entering = scene(true, 1);
+        let mut motion = motion.update(&mut absent, &mut entering, None, 0.0);
+        motion.advance(&mut entering, 250.0);
+        assert_eq!(entering.transitions[0].effect.opacity, 0.25);
+        assert_eq!(entering.transitions[1].effect.opacity, 1.0);
+
+        let mut leaving = scene(false, 2);
+        let mut motion = motion.update(&mut entering, &mut leaving, None, 250.0);
+        assert!(leaving.nodes().is_empty());
+        assert_eq!(motion.transitions.departures.len(), 1);
+        let departure = &motion.transitions.departures[0];
+        assert_eq!(departure.effect.opacity, 0.25);
+        assert_eq!(departure.snapshot.nodes[0].id, 2);
+        assert_eq!(departure.snapshot.ancestors.len(), 1);
+        assert_eq!(departure.snapshot.events.len(), 2);
+        assert_eq!(departure.snapshot.opacities, [1.0]);
+        assert_eq!(departure.snapshot.scroll_anchors[0].0, 7);
+
+        motion.advance(&mut leaving, 500.0);
+        let mut reversing = scene(true, 3);
+        let expected = motion.transitions.departures[0].effect;
+        let mut motion = motion.update(&mut leaving, &mut reversing, None, 500.0);
+        assert!(motion.transitions.departures.is_empty());
+        assert!(reversing.transitions[0].effect == expected);
+        motion.advance(&mut reversing, 1500.0);
+        assert_eq!(reversing.transitions[0].effect.opacity, 1.0);
         assert!(!motion.is_active());
     }
 }

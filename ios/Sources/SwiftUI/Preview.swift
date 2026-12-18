@@ -53,6 +53,7 @@ private final class Session {
     let lifecycle = PreviewLifecycle()
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
+    var animationValues: [ViewIdentity: AnimationValue] = [:]
     var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     var fullScreenCovers: [ActiveFullScreenCover] = []
@@ -66,7 +67,8 @@ private final class Session {
     func screen(viewport: CGSize) throws -> Screen {
         let animation = consumePendingAnimation()?.previewSpec
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
-                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews)
+                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
+                            previousAnimationValues: animationValues)
         var environment = getCurrentEnvironment().setting(
             \.colorScheme, to: PreviewPreferences.darkAppearance ? .dark : .light
         ).setting(\.horizontalSizeClass, to: viewport.width < 600 ? .compact : .regular)
@@ -83,6 +85,7 @@ private final class Session {
         }
         storage = render.storage
         controlIDs = render.ids
+        animationValues = render.animationValues
         localNavigationPaths = render.localNavigationPaths
         for (identity, view) in uiViews where render.uiViews[identity] == nil { view.dismantle() }
         uiViews = render.uiViews
@@ -256,6 +259,10 @@ extension RoundedRectangle: PreviewPrimitiveShape {
 
 extension Circle: PreviewPrimitiveShape {
     fileprivate var previewShape: ShapeSpec { ShapeSpec(isCircle: true) }
+}
+
+extension Capsule: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { ShapeSpec(radius: .greatestFiniteMagnitude) }
 }
 
 extension FilledShape: PreviewShape where S: PreviewPrimitiveShape {
@@ -504,15 +511,22 @@ private struct PendingFullScreenCover {
     let typography: FontContext
 }
 
+private struct AnimationValue {
+    let value: Any
+    let revision: UInt32
+}
+
 @MainActor
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
     let previousIDs: [ViewIdentity: UInt32]
     let previousNavigationPaths: [ViewIdentity: Binding<NavigationPath>]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
+    let previousAnimationValues: [ViewIdentity: AnimationValue]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
+    var animationValues: [ViewIdentity: AnimationValue] = [:]
     var controls: [UInt32: Control] = [:]
     var plainButtons = false
     var gesturesEnabled = true
@@ -552,6 +566,31 @@ private struct Render {
         case let offset as any PreviewOffset:
             let child = try render(offset.contentToOffset, at: childPath, enabled: enabled, typography: typography)
             return .offset(x: offset.x, y: offset.y, child: child)
+        case let modifier as any PreviewTransition:
+            let content = modifier.transitionContent
+            let transitionPath = (content as? any PreviewExplicitIdentity).map {
+                path.appending(.element($0.explicitIdentity))
+            } ?? path
+            // Transition keys outlive the view's state and control IDs during removal.
+            let identity = ViewIdentity(path: transitionPath, type: V.self)
+            var secondary = Hasher()
+            secondary.combine(1)
+            secondary.combine(identity)
+            let key = "\(identity.hashValue):\(secondary.finalize())"
+            let spec = modifier.transition.previewSpec(in: getCurrentEnvironment().layoutDirection)
+            let child = try render(content, at: childPath, enabled: enabled, typography: typography)
+            return .transition(id: key, spec: spec, child: child)
+        case let modifier as any PreviewAnimationScope:
+            let previous = previousAnimationValues[identity]
+            let revision = previous.map { modifier.matches($0.value) ? $0.revision : $0.revision &+ 1 } ?? 0
+            animationValues[identity] = AnimationValue(value: modifier.observedValue, revision: revision)
+            let child = try render(modifier.animationContent, at: childPath, enabled: enabled, typography: typography)
+            return .animationScope(id: id(for: identity), revision: revision,
+                                   animation: modifier.animation?.previewSpec, child: child)
+        case let modifier as any PreviewUnconditionalAnimation:
+            let child = try render(modifier.animationContent, at: childPath, enabled: enabled, typography: typography)
+            return .animationScope(id: id(for: identity), revision: nil,
+                                   animation: modifier.animation?.previewSpec, child: child)
         case let color as Color:
             return .color(id: id(for: identity), rgba: color.previewRGBA)
         case let image as any PreviewAsyncImage:

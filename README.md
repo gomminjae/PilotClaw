@@ -181,6 +181,12 @@ Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to an
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
 ```
 
+SwiftUI browser previews animate insertion and removal with `.transition(.opacity)` and `.transition(.move(edge:))`. Combine them with `.combined(with:)`. Use `withAnimation` or attach `.animation(_:value:)` to a container that remains present when its children change. Removed views leave hit testing and accessibility immediately, while the renderer finishes drawing their transition. [Apple SwiftUI transitions](https://developer.apple.com/documentation/swiftui/anytransition)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-transitions 8134
+```
+
 Read the browser's motion preference through `@Environment(\.accessibilityReduceMotion)`. SwiftUI updates when the preference changes, so views can adjust their own movement. Use `.accessibilityHidden(true)` to omit a view from accessibility and keyboard navigation while keeping its drawing and pointer interactions. [Apple accessibility modifiers](https://developer.apple.com/documentation/swiftui/view-accessibility)
 
 `Color(uiColor:)` converts UIKit color components, including opacity. Dynamic UIKit providers receive the browser's light or dark appearance when SwiftUI constructs the color. Construct adaptive colors in the view body so they resolve again when the appearance changes.

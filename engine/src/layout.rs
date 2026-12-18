@@ -6,7 +6,8 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
+    Bounds, Node, PaintEvent, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
+    motion::{AnimationScope, AnimationSpec, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
 use crate::{
@@ -55,6 +56,17 @@ enum Element {
     Offset {
         x: f64,
         y: f64,
+        child: Box<Element>,
+    },
+    Transition {
+        id: String,
+        spec: TransitionSpec,
+        child: Box<Element>,
+    },
+    AnimationScope {
+        id: u32,
+        revision: Option<u32>,
+        animation: Option<AnimationSpec>,
         child: Box<Element>,
     },
     Layer {
@@ -250,6 +262,8 @@ enum Content {
         spec: ShapeSpec,
         child: Box<Layout>,
     },
+    Transition(String, TransitionSpec, Box<Layout>),
+    AnimationScope(AnimationScope, Box<Layout>),
 }
 
 pub(super) fn layout(
@@ -276,7 +290,7 @@ pub(super) fn layout(
     let left = ((full_width - layout.width) / 2.0).max(0.0);
     let top = ((full_height - layout.height) / 2.0).max(0.0);
     let mut scene = Scene::default();
-    layout.place(left, top, &mut scene, None)?;
+    layout.place(left, top, &mut scene, Placement::default())?;
     Ok(scene)
 }
 
@@ -382,6 +396,35 @@ impl Element {
                     content: Content::Group(vec![(x, y, child)]),
                 }
             }
+            Self::Transition { id, spec, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Transition(id, spec, Box::new(child)),
+                }
+            }
+            Self::AnimationScope {
+                id,
+                revision,
+                animation,
+                child,
+            } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::AnimationScope(
+                        AnimationScope {
+                            id,
+                            revision,
+                            animation,
+                            parent: None,
+                        },
+                        Box::new(child),
+                    ),
+                }
+            }
             Self::Layer {
                 front,
                 horizontal,
@@ -484,7 +527,7 @@ impl Element {
                 node.ink = ink;
                 node.foreground = proposal.foreground;
                 if let Some(shaped) = shaped {
-                    node.shaped_label = shaped;
+                    node.shaped_label = shaped.into();
                     measured_leaf(node, proposal.width)
                 } else {
                     leaf(node, proposal, font.as_ref())
@@ -1044,6 +1087,8 @@ impl Element {
             | Self::AccessibilityLabel { child, .. }
             | Self::AccessibilityHidden { child }
             | Self::Offset { child, .. }
+            | Self::Transition { child, .. }
+            | Self::AnimationScope { child, .. }
             | Self::Layer { child, .. } => child.limits(axis, proposal),
             Self::Text {
                 label,
@@ -1248,6 +1293,8 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
             spacing
         } else if pair.iter().any(|mut child| {
             while let Element::Offset { child: content, .. }
+            | Element::Transition { child: content, .. }
+            | Element::AnimationScope { child: content, .. }
             | Element::AccessibilityLabel { child: content, .. }
             | Element::AccessibilityHidden { child: content }
             | Element::HitTestingDisabled { child: content }
@@ -1352,6 +1399,12 @@ fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gaps: &[f64]) 
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    scroll: Option<usize>,
+    scope: Option<usize>,
+}
+
 impl Layout {
     fn length(&self, axis: Axis) -> f64 {
         match axis {
@@ -1365,8 +1418,9 @@ impl Layout {
         left: f64,
         top: f64,
         scene: &mut Scene,
-        scroll_index: Option<usize>,
+        placement: Placement,
     ) -> Result<(), String> {
+        let scroll_index = placement.scroll;
         let bounds = Bounds {
             left,
             top,
@@ -1378,6 +1432,7 @@ impl Layout {
             Content::Leaf(mut node) if has_area => {
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
+                node.scope = placement.scope;
                 if let Some(label) = &mut node.label_bounds {
                     label.left += left;
                     label.right += left;
@@ -1390,9 +1445,10 @@ impl Layout {
                 let id = node.id;
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
+                node.scope = placement.scope;
                 scene.nodes.push(node);
                 let first_child = scene.nodes.len();
-                child.place(left, top, scene, scroll_index)?;
+                child.place(left, top, scene, placement)?;
                 for node in &mut scene.nodes[first_child..] {
                     if let Some(gesture) = &mut node.gesture {
                         gesture.parent.get_or_insert(id);
@@ -1400,19 +1456,53 @@ impl Layout {
                 }
             }
             Content::Clip { id, spec, child } if has_area => {
-                begin_clip(scene, id, bounds, spec, scroll_index);
-                child.place(left, top, scene, scroll_index)?;
-                scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
+                begin_clip(scene, id, bounds, spec, placement);
+                child.place(left, top, scene, placement)?;
+                scene
+                    .paint_events
+                    .push((scene.nodes.len(), PaintEvent::EndClip));
+            }
+            Content::Transition(id, spec, child) => {
+                let nodes = scene.nodes.len();
+                let events = scene.paint_events.len();
+                let index = scene.transitions.len();
+                scene
+                    .transitions
+                    .push(TransitionGroup::new(id, spec, bounds, placement.scope));
+                scene
+                    .paint_events
+                    .push((nodes, PaintEvent::BeginTransition(index)));
+                child.place(left, top, scene, placement)?;
+                let group = &mut scene.transitions[index];
+                group.nodes = nodes..scene.nodes.len();
+                group.events = events + 1..scene.paint_events.len();
+                scene
+                    .paint_events
+                    .push((scene.nodes.len(), PaintEvent::EndTransition));
+            }
+            Content::AnimationScope(mut scope, child) => {
+                scope.parent = placement.scope;
+                let index = scene.animation_scopes.len();
+                scene.animation_scopes.push(scope);
+                child.place(
+                    left,
+                    top,
+                    scene,
+                    Placement {
+                        scope: Some(index),
+                        ..placement
+                    },
+                )?;
             }
             Content::UiView { proposal, child } => {
                 scene.ui_view_proposals.push(proposal);
                 if has_area {
-                    child.place(left, top, scene, scroll_index)?;
+                    child.place(left, top, scene, placement)?;
                 }
             }
             Content::AccessibilityLabel(label, child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scroll_index)?;
+                child.place(left, top, scene, placement)?;
                 let mut elements = scene.nodes[start..].iter_mut().filter(|node| {
                     node.role != Role::Decoration
                         && !node.accessibility_hidden
@@ -1424,14 +1514,14 @@ impl Layout {
             }
             Content::AccessibilityHidden(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scroll_index)?;
+                child.place(left, top, scene, placement)?;
                 for node in &mut scene.nodes[start..] {
                     node.accessibility_hidden = true;
                 }
             }
             Content::HitTestingDisabled(child) => {
                 let start = scene.nodes.len();
-                child.place(left, top, scene, scroll_index)?;
+                child.place(left, top, scene, placement)?;
                 for node in &mut scene.nodes[start..] {
                     node.hit_testing_disabled = true;
                 }
@@ -1471,7 +1561,7 @@ impl Layout {
                     });
                 }
                 scene.scroll_viewports.push(viewport);
-                begin_clip(scene, None, bounds, ShapeSpec::default(), scroll_index);
+                begin_clip(scene, None, bounds, ShapeSpec::default(), placement);
                 let x = if axis.horizontal() {
                     0.0
                 } else {
@@ -1482,8 +1572,18 @@ impl Layout {
                 } else {
                     (self.height - child.height) / 2.0
                 };
-                child.place(left + x, top + y, scene, Some(index))?;
-                scene.clip_events.push((scene.nodes.len(), ClipEvent::End));
+                child.place(
+                    left + x,
+                    top + y,
+                    scene,
+                    Placement {
+                        scroll: Some(index),
+                        ..placement
+                    },
+                )?;
+                scene
+                    .paint_events
+                    .push((scene.nodes.len(), PaintEvent::EndClip));
             }
             Content::Button {
                 mut node,
@@ -1492,9 +1592,10 @@ impl Layout {
             } if has_area => {
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
+                node.scope = placement.scope;
                 let button_index = scene.nodes.len();
                 scene.nodes.push(node);
-                child.place(left + inset.0, top + inset.1, scene, scroll_index)?;
+                child.place(left + inset.0, top + inset.1, scene, placement)?;
                 let (button, label) = scene.nodes[button_index..].split_at_mut(1);
                 let mut text = Vec::new();
                 for node in label {
@@ -1522,7 +1623,7 @@ impl Layout {
             }
             Content::Group(children) => {
                 for (x, y, child) in children {
-                    child.place(left + x, top + y, scene, scroll_index)?;
+                    child.place(left + x, top + y, scene, placement)?;
                 }
             }
             _ => {}
@@ -1536,15 +1637,17 @@ fn begin_clip(
     id: Option<u32>,
     bounds: Bounds,
     shape: ShapeSpec,
-    scroll_index: Option<usize>,
+    placement: Placement,
 ) {
-    scene.clip_events.push((
+    scene.paint_events.push((
         scene.nodes.len(),
-        ClipEvent::Begin {
+        PaintEvent::BeginClip {
             id,
             bounds,
             shape,
-            scroll_index,
+            scroll_index: placement.scroll,
+            scope: placement.scope,
+            translation: ScrollOffset::default(),
         },
     ));
 }
