@@ -91,7 +91,7 @@ struct AutoLayout {
         }
         return Intrinsic(
             label: size.label, padding: size.padding, minimumWidth: size.minimumWidth, height: size.height,
-            hugging: view.layoutHugging.map { Double($0.rawValue) },
+            font: (view as? UILabel)?.previewFont, hugging: view.layoutHugging.map { Double($0.rawValue) },
             compression: view.layoutCompression.map { Double($0.rawValue) }
         )
     }
@@ -114,6 +114,7 @@ private struct Intrinsic: Encodable {
     let padding: Double
     let minimumWidth: Double
     let height: Double
+    let font: FontSpec?
     let hugging: [Double]
     let compression: [Double]
 }

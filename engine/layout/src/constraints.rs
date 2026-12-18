@@ -1,4 +1,4 @@
-use crate::text::shape_label;
+use crate::text::{LabelStyle, shape_with_style};
 use cassowary::{
     AddConstraintError, Expression, Solver, Variable,
     WeightedRelation::{EQ, GE, LE},
@@ -27,6 +27,7 @@ struct Intrinsic {
     padding: f64,
     minimum_width: f64,
     height: f64,
+    font: Option<LabelStyle>,
     hugging: [f64; 2],
     compression: [f64; 2],
 }
@@ -120,10 +121,16 @@ impl Layout {
                     });
                 }
                 if let Some(intrinsic) = &item.intrinsic {
-                    let content_width = (shape_label(&intrinsic.label).advance + intrinsic.padding)
-                        .max(intrinsic.minimum_width);
+                    let shaped = shape_with_style(&intrinsic.label, intrinsic.font.as_ref(), None);
+                    let content_width =
+                        (shaped.advance + intrinsic.padding).max(intrinsic.minimum_width);
+                    let content_height = if intrinsic.font.is_some() {
+                        shaped.height
+                    } else {
+                        intrinsic.height
+                    };
                     for (axis, (size, content)) in
-                        [(width, content_width), (height, intrinsic.height)]
+                        [(width, content_width), (height, content_height)]
                             .into_iter()
                             .enumerate()
                     {
@@ -400,6 +407,25 @@ mod tests {
         assert_eq!(frames[1], [20.0, 30.0, 250.0, 90.0]);
         assert_eq!(frames[2], [6.0, 8.0, 40.0, 22.0]);
         assert_eq!(frames[3], [71.0, 64.0, 120.0, 44.0]);
+    }
+
+    #[test]
+    fn intrinsic_size_uses_the_label_font_and_preserves_unstyled_height() {
+        let mut items = json!([
+            {"fixed": true, "frame": [0, 0, 320, 420]},
+            {
+                "parent": 0, "fixed": false, "frame": [0, 0, 0, 0],
+                "intrinsic": {
+                    "label": "Open studio", "padding": 0, "minimumWidth": 1, "height": 30,
+                    "hugging": [250, 250], "compression": [750, 750]
+                }
+            }
+        ]);
+        let unstyled = solve(items.clone(), vec![]).unwrap()[1];
+        items[1]["intrinsic"]["font"] = json!({"size": 36, "weight": 600});
+        let styled = solve(items, vec![]).unwrap()[1];
+        assert_eq!(unstyled[3], 30.0);
+        assert!(styled[2] > unstyled[2] && styled[3] > unstyled[3]);
     }
 
     #[test]

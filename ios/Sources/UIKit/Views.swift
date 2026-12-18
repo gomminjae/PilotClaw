@@ -342,6 +342,20 @@ open class UIViewController: UIResponder {
 open class UILabel: UIView {
     open var text: String? { didSet { if oldValue != text { setNeedsLayout() } } }
     open var textColor: UIColor = .label
+
+    private var assignedFont: UIFont?
+    open var font: UIFont! {
+        get { assignedFont ?? .systemFont(ofSize: 17) }
+        set {
+            assignedFont = newValue
+            setNeedsLayout()
+        }
+    }
+
+    var previewFont: FontSpec? {
+        guard let font = assignedFont, Float(font.pointSize).isFinite, font.pointSize > 0 else { return nil }
+        return FontSpec(size: font.pointSize, name: nil, weight: font.previewWeight)
+    }
 }
 
 open class UIControl: UIView {
