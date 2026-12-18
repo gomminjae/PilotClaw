@@ -31,7 +31,7 @@ let package = Package(
         .target(name: "SwiftUI", dependencies: ["Combine", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         .target(name: "UIKit", dependencies: ["PilotClawRuntime", "PilotClawLayoutABI", "CoreGraphics", "QuartzCore"]),
         .target(name: "QuartzCore", dependencies: ["CoreGraphics"]),
-        .target(name: "SwiftData"),
+        .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
         .target(name: "Combine", dependencies: [.product(name: "OpenCombine", package: "OpenCombine")]),
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),

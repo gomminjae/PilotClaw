@@ -63,9 +63,9 @@ public final class ModelContext: Equatable {
     public func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>) throws -> [T] {
         let type = ObjectIdentifier(T.self)
         guard container.schema.modelIdentifiers.contains(type) else {
-            throw MemoryStoreError.unsupported("fetching \(T.self) outside the container's schema")
+            throw StoreError.unsupported("fetching \(T.self) outside the container's schema")
         }
-        let rows = container.snapshot()
+        let rows = try container.snapshot()
         let removed = registered.filter { id, entry in
             ObjectIdentifier(Swift.type(of: entry.model)) == type && !entry.storage.hasChanges && rows[id] == nil
         }
@@ -117,7 +117,7 @@ public final class ModelContext: Equatable {
     public func save() throws {
         let changes = registered.filter { $0.value.storage.hasChanges }
         guard !changes.isEmpty else { return }
-        guard container.allowsSave else { throw MemoryStoreError.readOnly }
+        guard container.allowsSave else { throw StoreError.readOnly }
 
         let committed = try container.commit { rows in
             for (id, entry) in changes {
@@ -127,7 +127,7 @@ public final class ModelContext: Equatable {
                 } else if data.isInserted {
                     rows[id] = StoredModel(type: ObjectIdentifier(type(of: entry.model)), values: data.values)
                 } else {
-                    guard var row = rows[id] else { throw MemoryStoreError.deleted(id) }
+                    guard var row = rows[id] else { throw StoreError.deleted(id) }
                     for key in data.editedKeys {
                         row.values[key] = data.values[key]
                     }
@@ -141,8 +141,9 @@ public final class ModelContext: Equatable {
     }
 
     public func rollback() {
-        let rows = container.snapshot()
         let changes = registered.filter { $0.value.storage.hasChanges }
+        guard !changes.isEmpty else { return }
+        let rows = container.rollbackSnapshot()
         for (id, entry) in changes {
             restore(entry, id: id, from: rows)
         }

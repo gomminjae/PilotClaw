@@ -54,16 +54,21 @@ public final class Schema: Hashable, Sendable {
 
     func validate() throws {
         guard !entities.isEmpty, entitiesByName.count == entities.count else {
-            throw MemoryStoreError.unsupported("an empty schema or duplicate entity names")
+            throw StoreError.unsupported("an empty schema or duplicate entity names")
         }
         for model in modelTypes {
-            for property in model.schemaMetadata {
+            let properties = model.schemaMetadata
+            guard Set(properties.map(\.name)).count == properties.count,
+                  Set(properties.map(\.keypath)).count == properties.count else {
+                throw StoreError.unsupported("duplicate schema properties for \(model)")
+            }
+            for property in properties {
                 let pathType = type(of: property.keypath)
                 let valueType = pathType.valueType
                 let scalarType = (valueType as? any OptionalProperty.Type)?.wrappedType ?? valueType
                 guard pathType.rootType == model,
                       scalarTypes.contains(ObjectIdentifier(scalarType)), !property.hasCustomMetadata else {
-                    throw MemoryStoreError.unsupported("schema property \(model).\(property.name) (\(valueType))")
+                    throw StoreError.unsupported("schema property \(model).\(property.name) (\(valueType))")
                 }
             }
         }

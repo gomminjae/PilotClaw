@@ -41,4 +41,7 @@ test("saves, filters, sorts, and rolls back SwiftData records", async ({ page })
   await remove.click();
   await save.click();
   await expectReport("Pending: Paper", "Saved: Paper", "Isolated: empty", "Changes: false");
+
+  await page.reload();
+  await expectReport("Pending: Paper, Pencil", "Saved: empty", "Isolated: empty", "Changes: true");
 });

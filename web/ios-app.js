@@ -141,8 +141,7 @@ export async function loadIOSApp(width, height, engine) {
 
   const index = readImageIndex();
   const [instance, images] = await Promise.all([
-    loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", { pilotclaw_tasks: tasks.imports },
-      index.then(({ bundleFiles = [] }) => bundleFiles)),
+    loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", { pilotclaw_tasks: tasks.imports }, index),
     index.then((manifest) => prepareImages(engine, manifest)),
   ]);
   guest = instance;

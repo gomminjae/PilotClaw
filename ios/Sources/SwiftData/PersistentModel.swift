@@ -24,9 +24,15 @@ public struct PersistentIdentifier: Hashable, Identifiable, Comparable, Sendable
     public let entityName: String
 
     init(entityName: String) {
-        self.id = ID(value: UUID())
+        self.init(entityName: entityName, uuid: UUID())
+    }
+
+    init(entityName: String, uuid: UUID) {
+        self.id = ID(value: uuid)
         self.entityName = entityName
     }
+
+    var uuid: UUID { id.value }
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.id.value.uuidString < rhs.id.value.uuidString

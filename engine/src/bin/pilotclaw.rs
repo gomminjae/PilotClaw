@@ -25,6 +25,7 @@ mod cli {
     use pilotclaw_layout::text::FontResources;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::env;
     use std::error::Error;
@@ -72,6 +73,7 @@ import { pathToFileURL } from 'node:url';
 import { WASI } from 'node:wasi';
 
 const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
+const { ephemeralStoreImports } = await import(pathToFileURL(process.argv[4]));
 const scheduler = createTaskScheduler(() => {});
 try {
     const wasi = new WASI({
@@ -80,7 +82,9 @@ try {
         preopens: { '/App.app': process.argv[3] },
     });
     const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
-        ...wasi.getImportObject(), pilotclaw_tasks: scheduler.imports
+        ...wasi.getImportObject(),
+        pilotclaw_tasks: scheduler.imports,
+        pilotclaw_store: ephemeralStoreImports(() => app.exports.memory),
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();
@@ -118,6 +122,7 @@ try {
     struct Sources {
         root: PathBuf,
         app: SwiftModule,
+        target_name: Option<String>,
         libraries: Vec<SwiftModule>,
         #[cfg(target_os = "macos")]
         catalogs: Option<Vec<PathBuf>>,
@@ -187,6 +192,7 @@ try {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ImageIndex<'a> {
+        preview_storage_id: String,
         files: &'a [PublishedImage],
         names: std::collections::BTreeMap<String, raster::NamedImage<'a>>,
         fonts: &'a [PathBuf],
@@ -327,7 +333,8 @@ try {
         let mut phase = "source";
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
-            let mut sources = sources(&source.canonicalize()?, target.as_deref(), &scratch.0)?;
+            let input = source.canonicalize()?;
+            let mut sources = sources(&input, target.as_deref(), &scratch.0)?;
             if static_kingfisher {
                 sources
                     .libraries
@@ -371,6 +378,7 @@ try {
             fs::write(
                 &index,
                 serde_json::to_vec(&ImageIndex {
+                    preview_storage_id: preview_storage_id(&input, sources.target_name.as_deref()),
                     files: &images.manifest,
                     names,
                     fonts: &fonts.paths,
@@ -529,6 +537,7 @@ try {
             "downloads.js",
             "guest.js",
             "swift-tasks.mjs",
+            "swiftdata-store.mjs",
         ] {
             fs::copy(web.join(file), preview.join(file))?;
         }
@@ -536,6 +545,16 @@ try {
         fs::rename(&preview, output)
             .map_err(|error| format!("Could not export to {}. {error}", output.display()))?;
         Ok(size)
+    }
+
+    fn preview_storage_id(input: &Path, target_name: Option<&str>) -> String {
+        // Source content and the output path can change between builds of the same app.
+        // Publish the digest so exported previews do not expose the local source path.
+        let mut hash = Sha256::new();
+        hash.update(input.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(target_name.unwrap_or_default().as_bytes());
+        format!("{:x}", hash.finalize())
     }
 
     fn sources(input: &Path, target: Option<&str>, scratch: &Path) -> Result<Sources> {
@@ -568,6 +587,7 @@ try {
             return Ok(Sources {
                 root,
                 app: SwiftModule::standalone(vec![path]),
+                target_name: None,
                 libraries: Vec::new(),
                 #[cfg(target_os = "macos")]
                 catalogs: None,
@@ -578,7 +598,7 @@ try {
             });
         }
 
-        let (root, entries, exclude) = if input.join("Package.swift").is_file() {
+        let (root, entries, exclude, target_name) = if input.join("Package.swift").is_file() {
             let output = Command::new("swift")
                 .args(["package", "--package-path"])
                 .arg(input)
@@ -604,7 +624,7 @@ try {
                 .join(
                     target
                         .path
-                        .unwrap_or_else(|| Path::new("Sources").join(target.name)),
+                        .unwrap_or_else(|| Path::new("Sources").join(&target.name)),
                 )
                 .canonicalize()?;
             if !root.starts_with(input) {
@@ -616,9 +636,10 @@ try {
                 root,
                 target.sources.unwrap_or_else(|| vec![PathBuf::from(".")]),
                 target.exclude,
+                Some(target.name),
             )
         } else {
-            (input.to_owned(), vec![PathBuf::from(".")], Vec::new())
+            (input.to_owned(), vec![PathBuf::from(".")], Vec::new(), None)
         };
 
         let mut paths = Vec::new();
@@ -637,6 +658,7 @@ try {
         Ok(Sources {
             root,
             app: SwiftModule::standalone(paths),
+            target_name,
             libraries: Vec::new(),
             #[cfg(target_os = "macos")]
             catalogs: None,
@@ -1041,6 +1063,7 @@ let package = Package(
             .arg(app)
             .arg(workspace.join("web/swift-tasks.mjs"))
             .arg(bundle)
+            .arg(workspace.join("web/swiftdata-store.mjs"))
             .stdin(fs::File::open(index)?)
             .output()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
