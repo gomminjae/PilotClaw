@@ -859,6 +859,7 @@ try {
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "Dispatch", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
                 && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
