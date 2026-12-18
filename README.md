@@ -181,6 +181,8 @@ Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to an
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
 ```
 
+Use `.opacity(_:)` to fade a view. PilotClaw composites canvas content in the modified subtree as a layer, and nested layers multiply. Use `withAnimation` or an enclosing `.animation(_:value:)` to interpolate changes. A fully transparent view keeps its layout and accessibility elements and lets pointer events pass through. [Apple opacity documentation](https://developer.apple.com/documentation/swiftui/view/opacity%28_%3A%29)
+
 SwiftUI browser previews animate insertion and removal with `.transition(.opacity)` and `.transition(.move(edge:))`. Combine them with `.combined(with:)`. Use `withAnimation` or attach `.animation(_:value:)` to a container that remains present when its children change. Removed views leave hit testing and accessibility immediately, while the renderer finishes drawing their transition. [Apple SwiftUI transitions](https://developer.apple.com/documentation/swiftui/anytransition)
 
 ```sh

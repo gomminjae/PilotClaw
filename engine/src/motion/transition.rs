@@ -6,11 +6,11 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{Bounds, Node, PaintEvent, Scene, ScrollOffset};
+use crate::{Bounds, Node, PaintEvent, PaintGroup, Scene, ScrollOffset};
 
 use super::{AnimationSpec, ScopeAnimations};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct TransitionSpec {
     x: f64,
     y: f64,
@@ -109,6 +109,8 @@ pub(crate) struct Departure {
 pub(crate) struct Snapshot {
     pub(crate) nodes: Vec<Node>,
     pub(crate) ancestors: Vec<PaintEvent>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) opacity_ancestors: Vec<(u32, usize)>,
     pub(crate) events: Vec<(usize, PaintEvent)>,
     pub(crate) opacities: Vec<f32>,
     pub(crate) scroll_anchors: Vec<(u64, ScrollOffset)>,
@@ -119,11 +121,26 @@ impl Snapshot {
         let mut ancestors = Vec::new();
         for (_, event) in &scene.paint_events[..group.events.start - 1] {
             match event {
-                PaintEvent::BeginClip { .. } => ancestors.push(event.clone()),
-                PaintEvent::EndClip => {
+                PaintEvent::BeginClip { .. } | PaintEvent::BeginGroup(_) => {
+                    ancestors.push(event.clone());
+                }
+                PaintEvent::EndClip | PaintEvent::EndGroup => {
                     ancestors.pop();
                 }
-                _ => {}
+            }
+        }
+        let mut opacities = Vec::new();
+        let mut capture_opacity = |group| {
+            opacities.push(scene.paint_opacity(group));
+            PaintGroup::Opacity(opacities.len() - 1)
+        };
+        let mut opacity_ancestors = Vec::new();
+        for (position, event) in ancestors.iter_mut().enumerate() {
+            if let PaintEvent::BeginGroup(group) = event {
+                if let PaintGroup::Opacity(index) = group {
+                    opacity_ancestors.push((scene.opacities[*index].id, position));
+                }
+                *group = capture_opacity(*group);
             }
         }
         // Keep the currently drawn positions, including any in-flight layout
@@ -137,15 +154,11 @@ impl Snapshot {
             reset(&mut node.translation);
         }
         let mut events = scene.paint_events[group.events.clone()].to_vec();
-        let mut opacities = Vec::new();
         for (at, event) in &mut events {
             *at -= group.nodes.start;
             match event {
                 PaintEvent::BeginClip { translation, .. } => reset(translation),
-                PaintEvent::BeginTransition(index) => {
-                    opacities.push(scene.transitions[*index].effect.opacity);
-                    *index = opacities.len() - 1;
-                }
+                PaintEvent::BeginGroup(group) => *group = capture_opacity(*group),
                 _ => {}
             }
         }
@@ -158,6 +171,7 @@ impl Snapshot {
         Self {
             nodes,
             ancestors,
+            opacity_ancestors,
             events,
             opacities,
             scroll_anchors,
@@ -285,13 +299,15 @@ impl TransitionMotion {
         for (index, node) in scene.nodes.iter_mut().enumerate() {
             while let Some((_, event)) = events.next_if(|(at, _)| *at == index) {
                 match event {
-                    PaintEvent::BeginTransition(index) => {
+                    PaintEvent::BeginGroup(group) => {
                         offsets.push(current);
-                        let offset = scene.transitions[*index].effect.offset;
-                        current.x += offset.x;
-                        current.y += offset.y;
+                        if let PaintGroup::Transition(index) = group {
+                            let offset = scene.transitions[*index].effect.offset;
+                            current.x += offset.x;
+                            current.y += offset.y;
+                        }
                     }
-                    PaintEvent::EndTransition => current = offsets.pop().unwrap_or_default(),
+                    PaintEvent::EndGroup => current = offsets.pop().unwrap_or_default(),
                     PaintEvent::BeginClip { translation, .. } => *translation = current,
                     PaintEvent::EndClip => {}
                 }

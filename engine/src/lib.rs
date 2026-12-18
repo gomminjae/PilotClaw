@@ -108,6 +108,8 @@ struct ScrollViewport {
     content_height: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<ScrollPosition>,
+    #[serde(skip_serializing_if = "is_false")]
+    hit_testing_disabled: bool,
     #[serde(skip)]
     offset: ScrollOffset,
 }
@@ -142,6 +144,8 @@ pub struct Scene {
     #[serde(skip)]
     paint_events: Vec<(usize, PaintEvent)>,
     #[serde(skip)]
+    opacities: Vec<motion::OpacityGroup>,
+    #[serde(skip)]
     animation_scopes: Vec<motion::AnimationScope>,
     #[serde(skip)]
     transitions: Vec<motion::TransitionGroup>,
@@ -161,8 +165,34 @@ enum PaintEvent {
         translation: ScrollOffset,
     },
     EndClip,
-    BeginTransition(usize),
-    EndTransition,
+    BeginGroup(PaintGroup),
+    EndGroup,
+}
+
+#[derive(Clone, Copy)]
+enum PaintGroup {
+    Opacity(usize),
+    Transition(usize),
+}
+
+impl Scene {
+    fn paint_opacity(&self, group: PaintGroup) -> f32 {
+        match group {
+            PaintGroup::Opacity(index) => self.opacities[index].value as f32,
+            PaintGroup::Transition(index) => self.transitions[index].effect.opacity,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn overlay_opacity(&self, mut group: Option<usize>) -> Option<f64> {
+        let mut opacity = 1.0;
+        while let Some(index) = group {
+            let layer = &self.opacities[index];
+            opacity *= layer.value;
+            group = layer.parent;
+        }
+        (opacity < 1.0).then_some(opacity)
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -220,6 +250,14 @@ pub struct Node {
     label_bounds: Option<Bounds>,
     #[serde(skip)]
     scope: Option<usize>,
+    #[serde(skip)]
+    opacity_group: Option<usize>,
+    #[serde(
+        rename = "overlayOpacity",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    overlay_opacity: Option<f64>,
     #[serde(skip)]
     translation: ScrollOffset,
     pub rgb: [u8; 3],
@@ -446,6 +484,8 @@ impl Node {
             bounds: Bounds::default(),
             label_bounds: None,
             scope: None,
+            opacity_group: None,
+            overlay_opacity: None,
             translation: ScrollOffset::default(),
             shaped_label: Default::default(),
             shape: None,

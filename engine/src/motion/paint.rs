@@ -21,14 +21,30 @@ impl Track<FillColor> {
     }
 }
 
+pub(crate) struct OpacityGroup {
+    pub(crate) id: u32,
+    pub(crate) value: f64,
+    pub(crate) scope: Option<usize>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) parent: Option<usize>,
+}
+
+impl Track<f64> {
+    fn sample_opacity(self, timestamp: f64) -> (f64, bool) {
+        let (blend, finished) = self.animation.blend(self.start, timestamp);
+        (blend(self.from, self.target), finished)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PaintMotion {
     fills: HashMap<Part, Track<FillColor>>,
+    opacities: HashMap<u32, Track<f64>>,
 }
 
 impl PaintMotion {
     pub(super) fn is_active(&self) -> bool {
-        !self.fills.is_empty()
+        !self.fills.is_empty() || !self.opacities.is_empty()
     }
 
     pub(super) fn update(
@@ -38,6 +54,28 @@ impl PaintMotion {
         scopes: &ScopeAnimations,
         timestamp: f64,
     ) -> Self {
+        let previous_opacity: HashMap<_, _> = previous
+            .opacities
+            .iter()
+            .map(|group| (group.id, group.value))
+            .collect();
+        let mut opacities = HashMap::new();
+        for group in &mut next.opacities {
+            if let Some(track) = Track::resolve(
+                self.opacities.get(&group.id),
+                previous_opacity.get(&group.id).copied(),
+                group.value,
+                scopes.for_scope(group.scope),
+                timestamp,
+            ) {
+                let (value, finished) = track.sample_opacity(timestamp);
+                group.value = value;
+                if !finished {
+                    opacities.insert(group.id, track);
+                }
+            }
+        }
+
         let previous: HashMap<_, _> = fill_nodes(previous)
             .map(|(part, shape, rgba, _)| {
                 (
@@ -64,11 +102,22 @@ impl PaintMotion {
                 }
             }
         }
-        Self { fills }
+        Self { fills, opacities }
     }
 
     pub(super) fn advance(&mut self, scene: &mut Scene, timestamp: f64) {
-        if !self.is_active() {
+        if !self.opacities.is_empty() {
+            for group in &mut scene.opacities {
+                if let Some(track) = self.opacities.get(&group.id) {
+                    let (value, finished) = track.sample_opacity(timestamp);
+                    group.value = value;
+                    if finished {
+                        self.opacities.remove(&group.id);
+                    }
+                }
+            }
+        }
+        if self.fills.is_empty() {
             return;
         }
         for (part, shape, _, _) in fill_nodes(scene) {

@@ -297,6 +297,16 @@ private protocol PreviewClip {
     var previewShape: ShapeSpec { get }
 }
 
+@MainActor
+private protocol PreviewOpacity {
+    var opacityContent: any View { get }
+    var opacity: Double { get }
+}
+
+extension OpacityView: PreviewOpacity {
+    fileprivate var opacityContent: any View { content }
+}
+
 extension ClipShapeView: PreviewClip where S: PreviewPrimitiveShape {
     fileprivate var previewContent: any View { content }
     fileprivate var previewShape: ShapeSpec { shape.previewShape }
@@ -563,6 +573,11 @@ private struct Render {
             let id = id(for: identity)
             let child = try render(clip.previewContent, at: childPath, enabled: enabled, typography: typography)
             return .clip(id: id, spec: clip.previewShape, child: child)
+        case let modifier as any PreviewOpacity:
+            let id = id(for: identity)
+            let child = try render(modifier.opacityContent, at: childPath, enabled: enabled, typography: typography)
+            let value = modifier.opacity.isNaN ? 0 : min(max(modifier.opacity, 0), 1)
+            return .opacity(id: id, value: value, child: child)
         case let offset as any PreviewOffset:
             let child = try render(offset.contentToOffset, at: childPath, enabled: enabled, typography: typography)
             return .offset(x: offset.x, y: offset.y, child: child)

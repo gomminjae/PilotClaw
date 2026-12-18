@@ -19,8 +19,8 @@ use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::{
-    Bounds, Node, PaintEvent, PaintShape, Role, Scene, ScrollOffset, ShapeSpec, StrokeCap,
-    StrokeJoin, raster, viewport_offset,
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, Scene, ScrollOffset, ShapeSpec,
+    StrokeCap, StrokeJoin, raster, viewport_offset,
 };
 
 #[wasm_bindgen]
@@ -401,13 +401,18 @@ impl BrowserEngine {
                     && !node.merged_button_label
             })
             .map(|node| {
-                if node.translation == ScrollOffset::default() {
-                    Cow::Borrowed(node)
+                let opacity = if node.web_view.is_some() || node.role == Role::TextField {
+                    self.scene.overlay_opacity(node.opacity_group)
                 } else {
-                    let mut moved = node.clone();
-                    moved.bounds = node.visual_bounds();
-                    Cow::Owned(moved)
+                    None
+                };
+                if node.translation == ScrollOffset::default() && opacity.is_none() {
+                    return Cow::Borrowed(node);
                 }
+                let mut inspected = node.clone();
+                inspected.bounds = node.visual_bounds();
+                inspected.overlay_opacity = opacity;
+                Cow::Owned(inspected)
             })
             .collect();
         serde_json::to_string(&nodes).map_err(js_error)
@@ -463,7 +468,7 @@ impl BrowserEngine {
                         PaintEvent::EndClip => {
                             clips.pop();
                         }
-                        PaintEvent::BeginTransition(_) | PaintEvent::EndTransition => {}
+                        PaintEvent::BeginGroup(_) | PaintEvent::EndGroup => {}
                     }
                 }
                 if let Some(gesture) = &node.gesture
@@ -578,6 +583,45 @@ impl BrowserEngine {
             f64::from(pixel_height) / f64::from(self.height),
         ));
         let offsets = scene.scroll_offsets();
+        let mut at_group_end = BTreeMap::<usize, Vec<_>>::new();
+        let mut after_scene = Vec::new();
+        let mut live_scroll = BTreeMap::new();
+        if !departures.is_empty() {
+            live_scroll.extend(
+                scene
+                    .scroll_viewports
+                    .iter()
+                    .map(|viewport| viewport.id)
+                    .zip(offsets.iter().copied()),
+            );
+            let live_opacity: BTreeMap<_, _> = scene
+                .opacities
+                .iter()
+                .enumerate()
+                .map(|(index, group)| (group.id, index))
+                .collect();
+            for departure in departures {
+                // Draw within the deepest retained opacity layer so the removal and
+                // its surviving siblings are still composited together.
+                let anchor =
+                    departure
+                        .snapshot
+                        .opacity_ancestors
+                        .iter()
+                        .rev()
+                        .find_map(|(id, position)| {
+                            live_opacity.get(id).map(|index| (*index, position + 1))
+                        });
+                if let Some((index, ancestors)) = anchor {
+                    at_group_end
+                        .entry(index)
+                        .or_default()
+                        .push((departure, ancestors));
+                } else {
+                    after_scene.push(departure);
+                }
+            }
+        }
         self.draw_list(
             &mut drawing,
             PaintList {
@@ -586,47 +630,20 @@ impl BrowserEngine {
                 offsets: &offsets,
                 translation: ScrollOffset::default(),
             },
-            |index| scene.transitions[index].effect.opacity,
+            |group| scene.paint_opacity(group),
+            |engine, drawing, group| {
+                if let PaintGroup::Opacity(index) = group
+                    && let Some(departures) = at_group_end.remove(&index)
+                {
+                    for (departure, ancestors) in departures {
+                        engine.draw_departure(drawing, departure, &live_scroll, ancestors)?;
+                    }
+                }
+                Ok(())
+            },
         )?;
-
-        if !departures.is_empty() {
-            let live_scroll: BTreeMap<_, _> = scene
-                .scroll_viewports
-                .iter()
-                .map(|viewport| viewport.id)
-                .zip(offsets)
-                .collect();
-            for departure in departures {
-                let snapshot = &departure.snapshot;
-                let offsets: Vec<_> = snapshot
-                    .scroll_anchors
-                    .iter()
-                    .map(|(id, fallback)| live_scroll.get(id).copied().unwrap_or(*fallback))
-                    .collect();
-                for clip in &snapshot.ancestors {
-                    push_clip(&mut drawing, clip, &offsets, ScrollOffset::default());
-                }
-                let opacity = departure.effect.opacity;
-                if opacity < 1.0 {
-                    drawing.push_opacity_layer(opacity);
-                }
-                self.draw_list(
-                    &mut drawing,
-                    PaintList {
-                        nodes: &snapshot.nodes,
-                        events: &snapshot.events,
-                        offsets: &offsets,
-                        translation: departure.effect.offset,
-                    },
-                    |index| snapshot.opacities[index],
-                )?;
-                if opacity < 1.0 {
-                    drawing.pop_layer();
-                }
-                for _ in &snapshot.ancestors {
-                    drawing.pop_layer();
-                }
-            }
+        for departure in after_scene {
+            self.draw_departure(&mut drawing, departure, &live_scroll, 0)?;
         }
 
         let frame = match self.surface.get_current_texture() {
@@ -658,11 +675,60 @@ impl BrowserEngine {
         Ok(())
     }
 
+    fn draw_departure(
+        &mut self,
+        drawing: &mut DrawScene,
+        departure: &Departure,
+        live_scroll: &BTreeMap<u64, ScrollOffset>,
+        skip_ancestors: usize,
+    ) -> Result<(), JsValue> {
+        let snapshot = &departure.snapshot;
+        let offsets: Vec<_> = snapshot
+            .scroll_anchors
+            .iter()
+            .map(|(id, fallback)| live_scroll.get(id).copied().unwrap_or(*fallback))
+            .collect();
+        let opacity = |group| match group {
+            PaintGroup::Opacity(index) => snapshot.opacities[index],
+            PaintGroup::Transition(_) => unreachable!("snapshot groups retain only opacity"),
+        };
+        let mut layers = 0;
+        for event in &snapshot.ancestors[skip_ancestors..] {
+            match event {
+                PaintEvent::BeginClip { .. } => {
+                    push_clip(drawing, event, &offsets, ScrollOffset::default());
+                    layers += 1;
+                }
+                PaintEvent::BeginGroup(group) => {
+                    layers += usize::from(push_opacity(drawing, opacity(*group)));
+                }
+                _ => unreachable!("snapshot ancestors open paint layers"),
+            }
+        }
+        layers += usize::from(push_opacity(drawing, departure.effect.opacity));
+        self.draw_list(
+            drawing,
+            PaintList {
+                nodes: &snapshot.nodes,
+                events: &snapshot.events,
+                offsets: &offsets,
+                translation: departure.effect.offset,
+            },
+            opacity,
+            |_, _, _| Ok(()),
+        )?;
+        for _ in 0..layers {
+            drawing.pop_layer();
+        }
+        Ok(())
+    }
+
     fn draw_list(
         &mut self,
         drawing: &mut DrawScene,
         list: PaintList<'_>,
-        opacity: impl Fn(usize) -> f32,
+        opacity: impl Fn(PaintGroup) -> f32,
+        mut end_group: impl FnMut(&mut Self, &mut DrawScene, PaintGroup) -> Result<(), JsValue>,
     ) -> Result<(), JsValue> {
         let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
         let mut events = list.events.iter().peekable();
@@ -674,15 +740,13 @@ impl BrowserEngine {
                         push_clip(drawing, event, list.offsets, list.translation)
                     }
                     PaintEvent::EndClip => drawing.pop_layer(),
-                    PaintEvent::BeginTransition(index) => {
-                        let opacity = opacity(*index);
-                        layers.push(opacity < 1.0);
-                        if opacity < 1.0 {
-                            drawing.push_opacity_layer(opacity);
-                        }
+                    PaintEvent::BeginGroup(group) => {
+                        layers.push((*group, push_opacity(drawing, opacity(*group))));
                     }
-                    PaintEvent::EndTransition => {
-                        if layers.pop() == Some(true) {
+                    PaintEvent::EndGroup => {
+                        let (group, pushed) = layers.pop().expect("balanced paint groups");
+                        end_group(self, drawing, group)?;
+                        if pushed {
                             drawing.pop_layer();
                         }
                     }
@@ -833,6 +897,14 @@ struct PaintList<'a> {
     events: &'a [(usize, PaintEvent)],
     offsets: &'a [ScrollOffset],
     translation: ScrollOffset,
+}
+
+fn push_opacity(drawing: &mut DrawScene, opacity: f32) -> bool {
+    if opacity >= 1.0 {
+        return false;
+    }
+    drawing.push_opacity_layer(opacity);
+    true
 }
 
 fn push_clip(

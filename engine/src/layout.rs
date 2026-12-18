@@ -6,8 +6,9 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    Bounds, Node, PaintEvent, PaintShape, Role, Scene, ShapeSpec, StrokeSpec, UIViewProposal,
-    motion::{AnimationScope, AnimationSpec, TransitionGroup, TransitionSpec},
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, Scene, ShapeSpec, StrokeSpec,
+    UIViewProposal,
+    motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
 use crate::{
@@ -61,6 +62,11 @@ enum Element {
     Transition {
         id: String,
         spec: TransitionSpec,
+        child: Box<Element>,
+    },
+    Opacity {
+        id: u32,
+        value: f64,
         child: Box<Element>,
     },
     AnimationScope {
@@ -263,6 +269,7 @@ enum Content {
         child: Box<Layout>,
     },
     Transition(String, TransitionSpec, Box<Layout>),
+    Opacity(u32, f64, Box<Layout>),
     AnimationScope(AnimationScope, Box<Layout>),
 }
 
@@ -407,6 +414,14 @@ impl Element {
                     width: child.width,
                     height: child.height,
                     content: Content::Transition(id, spec, Box::new(child)),
+                }
+            }
+            Self::Opacity { id, value, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Opacity(id, value.clamp(0.0, 1.0), Box::new(child)),
                 }
             }
             Self::AnimationScope {
@@ -1093,6 +1108,7 @@ impl Element {
             | Self::AccessibilityHidden { child }
             | Self::Offset { child, .. }
             | Self::Transition { child, .. }
+            | Self::Opacity { child, .. }
             | Self::AnimationScope { child, .. }
             | Self::Layer { child, .. } => child.limits(axis, proposal),
             Self::Text {
@@ -1299,6 +1315,7 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
         } else if pair.iter().any(|mut child| {
             while let Element::Offset { child: content, .. }
             | Element::Transition { child: content, .. }
+            | Element::Opacity { child: content, .. }
             | Element::AnimationScope { child: content, .. }
             | Element::AccessibilityLabel { child: content, .. }
             | Element::AccessibilityHidden { child: content }
@@ -1408,6 +1425,7 @@ fn stack(children: Vec<Layout>, axis: Axis, alignment: Alignment, gaps: &[f64]) 
 struct Placement {
     scroll: Option<usize>,
     scope: Option<usize>,
+    opacity: Option<usize>,
 }
 
 impl Layout {
@@ -1438,6 +1456,7 @@ impl Layout {
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
                 node.scope = placement.scope;
+                node.opacity_group = placement.opacity;
                 if let Some(label) = &mut node.label_bounds {
                     label.left += left;
                     label.right += left;
@@ -1476,14 +1495,49 @@ impl Layout {
                     .push(TransitionGroup::new(id, spec, bounds, placement.scope));
                 scene
                     .paint_events
-                    .push((nodes, PaintEvent::BeginTransition(index)));
+                    .push((nodes, PaintEvent::BeginGroup(PaintGroup::Transition(index))));
                 child.place(left, top, scene, placement)?;
                 let group = &mut scene.transitions[index];
                 group.nodes = nodes..scene.nodes.len();
                 group.events = events + 1..scene.paint_events.len();
                 scene
                     .paint_events
-                    .push((scene.nodes.len(), PaintEvent::EndTransition));
+                    .push((scene.nodes.len(), PaintEvent::EndGroup));
+            }
+            Content::Opacity(id, value, child) => {
+                let index = scene.opacities.len();
+                scene.opacities.push(OpacityGroup {
+                    id,
+                    value,
+                    scope: placement.scope,
+                    parent: placement.opacity,
+                });
+                let first_node = scene.nodes.len();
+                let first_scroll = scene.scroll_viewports.len();
+                scene.paint_events.push((
+                    first_node,
+                    PaintEvent::BeginGroup(PaintGroup::Opacity(index)),
+                ));
+                child.place(
+                    left,
+                    top,
+                    scene,
+                    Placement {
+                        opacity: Some(index),
+                        ..placement
+                    },
+                )?;
+                if value == 0.0 {
+                    for node in &mut scene.nodes[first_node..] {
+                        node.hit_testing_disabled = true;
+                    }
+                    for viewport in &mut scene.scroll_viewports[first_scroll..] {
+                        viewport.hit_testing_disabled = true;
+                    }
+                }
+                scene
+                    .paint_events
+                    .push((scene.nodes.len(), PaintEvent::EndGroup));
             }
             Content::AnimationScope(mut scope, child) => {
                 scope.parent = placement.scope;
@@ -1557,6 +1611,7 @@ impl Layout {
                     content_width,
                     content_height,
                     position,
+                    hit_testing_disabled: false,
                     offset: Default::default(),
                 };
                 if let Some(position) = position {
@@ -1598,6 +1653,7 @@ impl Layout {
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
                 node.scope = placement.scope;
+                node.opacity_group = placement.opacity;
                 let button_index = scene.nodes.len();
                 scene.nodes.push(node);
                 child.place(left + inset.0, top + inset.1, scene, placement)?;

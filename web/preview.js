@@ -109,6 +109,7 @@ async function start(loadApp, embedded) {
         const entry = activeControls.get(node.id);
         if (entry && node.role !== "text") {
           setBounds(entry.input, node.bounds, layerFor(node));
+          if (node.role === "textField") entry.input.style.opacity = node.overlayOpacity ?? "";
         }
       }
       if (follows) frameRequest = requestAnimationFrame(animate);
@@ -306,6 +307,7 @@ function syncScrollViewports(specs, active, fixed, controls) {
     setBounds(viewport, bounds, upperLayer);
     viewport.toggleAttribute("data-scroll-x", contentWidth > width);
     viewport.toggleAttribute("data-scroll-y", contentHeight > height);
+    viewport.style.pointerEvents = spec.hitTestingDisabled ? "none" : "";
     content.style.width = `${100 * contentWidth / width}%`;
     content.style.height = `${100 * contentHeight / height}%`;
     Object.assign(layer, { left, top, width: contentWidth, height: contentHeight });
@@ -378,6 +380,7 @@ function syncControls(nodes, active, app, act, layerFor) {
     }
     if (node.role === "toggle") input.setAttribute("aria-checked", String(node.checked));
     if (node.role === "textField") {
+      input.style.opacity = node.overlayOpacity ?? "";
       input.setAttribute("aria-label", node.accessibilityLabel ?? node.label);
       input.placeholder = node.label;
       const ink = node.foreground;

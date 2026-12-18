@@ -7,8 +7,8 @@ use crate::{Bounds, PaintEvent, Scene};
 mod paint;
 mod transition;
 
-pub(crate) use paint::FillColor;
 use paint::PaintMotion;
+pub(crate) use paint::{FillColor, OpacityGroup};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use transition::Departure;
 use transition::TransitionMotion;

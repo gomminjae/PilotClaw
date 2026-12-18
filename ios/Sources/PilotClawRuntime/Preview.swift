@@ -13,6 +13,7 @@ package indirect enum Element: Encodable {
     case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, child: Element)
     case offset(x: Double, y: Double, child: Element)
     case transition(id: String, spec: TransitionSpec, child: Element)
+    case opacity(id: UInt32, value: Double, child: Element)
     case animationScope(id: UInt32, revision: UInt32?, animation: AnimationSpec?, child: Element)
     case layer(front: Bool, horizontal: String, vertical: String, child: Element, decoration: Element)
     case color(id: UInt32, rgba: [UInt8])
