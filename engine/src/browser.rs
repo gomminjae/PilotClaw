@@ -13,8 +13,8 @@ use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, SceneMotion};
 use crate::{
-    Bounds, ClipEvent, Node, PaintShape, Role, Scene, ScrollOffset, ShapeSpec, StrokeCap,
-    StrokeJoin, raster, viewport_offset,
+    Bounds, ClipEvent, Node, PaintShape, Role, SafeAreaRegions, Scene, ScrollOffset, ShapeSpec,
+    StrokeCap, StrokeJoin, raster, viewport_offset,
 };
 
 #[wasm_bindgen]
@@ -35,6 +35,7 @@ pub struct BrowserEngine {
     motion: SceneMotion,
     width: u16,
     height: u16,
+    safe_area: SafeAreaRegions,
 }
 
 #[wasm_bindgen]
@@ -104,7 +105,14 @@ impl BrowserEngine {
             motion: SceneMotion::default(),
             width,
             height,
+            safe_area: SafeAreaRegions::default(),
         })
+    }
+
+    #[wasm_bindgen(js_name = setSafeArea)]
+    pub fn set_safe_area(&mut self, json: &str) -> Result<(), JsValue> {
+        self.safe_area = serde_json::from_str(json).map_err(js_error)?;
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = setDisplayScale)]
@@ -146,12 +154,13 @@ impl BrowserEngine {
         timestamp: f64,
         page_changed: bool,
     ) -> Result<bool, JsValue> {
-        let mut scene = Scene::from_tree_with_resources(
+        let mut scene = Scene::from_tree_with_safe_area(
             json,
             self.width,
             self.height,
             &self.images,
             &self.fonts,
+            self.safe_area,
         )
         .map_err(js_error)?;
         let motion = if page_changed {
@@ -172,12 +181,13 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = measureLayout)]
     pub fn measure_layout(&self, json: &str, retain_scroll: bool) -> Result<String, JsValue> {
-        let mut scene = Scene::from_tree_with_resources(
+        let mut scene = Scene::from_tree_with_safe_area(
             json,
             self.width,
             self.height,
             &self.images,
             &self.fonts,
+            self.safe_area,
         )
         .map_err(js_error)?;
         if retain_scroll {

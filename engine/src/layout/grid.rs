@@ -10,7 +10,7 @@ enum Size {
     Adaptive,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Column {
     kind: Size,
     minimum: f64,
@@ -81,13 +81,13 @@ struct Track<'a> {
     column: &'a Column,
 }
 
-pub(super) fn measure(
+pub(super) fn measure<'a>(
     columns: &[Column],
     alignment: Alignment,
     spacing: f64,
     children: Vec<Element>,
-    proposal: Proposal<'_>,
-) -> Result<Layout, String> {
+    proposal: Proposal<'a>,
+) -> Result<Layout<'a>, String> {
     for column in columns {
         column.validate()?;
     }

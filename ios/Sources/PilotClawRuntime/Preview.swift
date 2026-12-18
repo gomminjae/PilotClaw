@@ -4,6 +4,9 @@ import Synchronization
 import WASILibc
 
 package indirect enum Element: Encodable {
+    case safeAreaRoot(child: Element)
+    case ignoresSafeArea(container: Bool, keyboard: Bool, edges: [String], child: Element)
+    case safeAreaInset(edge: String, alignment: String, spacing: Double, child: Element, inset: Element)
     case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
     case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
@@ -430,7 +433,7 @@ package enum PreviewFonts {
 package enum Preview {
     private static var nextViewID: UInt32 = 1
     private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
-    private static var geometryFrames: [UInt32: CGRect] = [:]
+    private static var geometry: [UInt32: PreviewGeometry] = [:]
     private nonisolated static let openURLs = Mutex<[String]>([])
     package static var viewportSize: CGSize { viewport }
 
@@ -449,13 +452,13 @@ package enum Preview {
         uiViewProposals[id]
     }
 
-    package static func geometryFrame(_ id: UInt32) -> CGRect? {
-        geometryFrames[id]
+    package static func geometry(_ id: UInt32) -> PreviewGeometry? {
+        geometry[id]
     }
 
     fileprivate static func publish(with feedback: LayoutFeedback) -> Int32 {
         uiViewProposals = Dictionary(feedback.uiViews.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        geometryFrames = Dictionary(feedback.geometry.map { ($0.id, $0.rect) }, uniquingKeysWith: { _, latest in latest })
+        geometry = Dictionary(feedback.geometry.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         return publish()
     }
     private static var render: (@MainActor (CGSize) throws -> Screen)?
@@ -472,7 +475,7 @@ package enum Preview {
         self.render = render
         controls = [:]
         uiViewProposals = [:]
-        geometryFrames = [:]
+        geometry = [:]
         openURLs.withLock { $0.removeAll() }
         lastPublished = nil
     }
@@ -561,19 +564,27 @@ package struct UIViewProposal: Decodable {
     package let height: Double?
 }
 
-private struct LayoutFeedback: Decodable {
-    struct GeometryFrame: Decodable {
-        let id: UInt32
-        let x: Double
-        let y: Double
-        let width: Double
-        let height: Double
-
-        var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+package struct PreviewGeometry: Decodable {
+    package struct Insets: Decodable {
+        package let top: Double
+        package let leading: Double
+        package let bottom: Double
+        package let trailing: Double
     }
 
+    fileprivate let id: UInt32
+    private let x: Double
+    private let y: Double
+    private let width: Double
+    private let height: Double
+    package let safeAreaInsets: Insets
+
+    package var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+private struct LayoutFeedback: Decodable {
     let uiViews: [UIViewProposal]
-    let geometry: [GeometryFrame]
+    let geometry: [PreviewGeometry]
 }
 
 @c(pilotclaw_app_layout_views)

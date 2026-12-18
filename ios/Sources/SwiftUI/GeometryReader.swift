@@ -3,15 +3,17 @@ import Foundation
 import SwiftOpenUI
 
 private struct SafeAreaInsetsKey: EnvironmentKey {
-    static let defaultValue = EdgeInsets()
+    static let defaultValue: EdgeInsets? = nil
 }
 
 extension EnvironmentValues {
-    /// Insets supplied by a preview container in the reader's environment.
+    /// Explicit override for the insets reported by a preview geometry reader.
     public var safeAreaInsets: EdgeInsets {
-        get { self[SafeAreaInsetsKey.self] }
+        get { explicitSafeAreaInsets ?? EdgeInsets() }
         set { self[SafeAreaInsetsKey.self] = newValue }
     }
+
+    var explicitSafeAreaInsets: EdgeInsets? { self[SafeAreaInsetsKey.self] }
 }
 
 @MainActor

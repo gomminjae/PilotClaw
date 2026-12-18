@@ -5,6 +5,7 @@ use std::{borrow::Cow, collections::HashSet};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod layout;
+pub use layout::safe_area::{SafeAreaInsets, SafeAreaRegions};
 #[cfg(any(test, target_arch = "wasm32"))]
 mod motion;
 pub mod raster;
@@ -20,7 +21,7 @@ pub enum Role {
     TextField,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum GestureSpec {
     Drag {
@@ -45,7 +46,7 @@ enum GestureSpec {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum GesturePriority {
     Normal,
@@ -173,7 +174,7 @@ struct PaintShape {
     stroke: Option<StrokeSpec>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct StrokeSpec {
     width: f64,
@@ -184,7 +185,7 @@ struct StrokeSpec {
     phase: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeCap {
     Butt,
@@ -192,7 +193,7 @@ enum StrokeCap {
     Square,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeJoin {
     Miter,
@@ -263,12 +264,14 @@ struct UIViewProposal {
 }
 
 #[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PlacedGeometry {
     id: u32,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
+    safe_area_insets: SafeAreaInsets,
     #[serde(skip)]
     scroll_index: Option<usize>,
 }
@@ -327,7 +330,25 @@ impl Scene {
         images: &raster::ImageResources,
         fonts: &FontResources,
     ) -> Result<Self, String> {
-        layout::layout(json, width, height, images, fonts)?.validate()
+        Self::from_tree_with_safe_area(
+            json,
+            width,
+            height,
+            images,
+            fonts,
+            SafeAreaRegions::default(),
+        )
+    }
+
+    pub fn from_tree_with_safe_area(
+        json: &str,
+        width: u16,
+        height: u16,
+        images: &raster::ImageResources,
+        fonts: &FontResources,
+        regions: SafeAreaRegions,
+    ) -> Result<Self, String> {
+        layout::layout(json, width, height, images, fonts, regions)?.validate()
     }
 
     fn validate(self) -> Result<Self, String> {
@@ -545,7 +566,8 @@ mod tests {
             feedback,
             json!({
                 "uiViews": [],
-                "geometry": [{"id": 7, "x": -5.0, "y": 30.0, "width": 10.0, "height": 35.0}]
+                "geometry": [{"id": 7, "x": -5.0, "y": 30.0, "width": 10.0, "height": 35.0,
+                    "safeAreaInsets": {"top": 0.0, "leading": 0.0, "bottom": 0.0, "trailing": 0.0}}]
             })
         );
     }

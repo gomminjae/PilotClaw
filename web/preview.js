@@ -32,6 +32,7 @@ async function start(loadApp, embedded) {
     canvas[dimension] = size;
   }
   const { width, height } = canvas;
+  const containerSafeArea = query.get("safeArea");
   canvas.dataset.logicalWidth = width;
   canvas.dataset.logicalHeight = height;
   canvas.style.aspectRatio = `${width} / ${height}`;
@@ -44,6 +45,21 @@ async function start(loadApp, embedded) {
     engine = await BrowserEngine.create(canvas, window.devicePixelRatio);
   } catch (cause) {
     throw new Error("This preview needs a usable WebGPU device. Check that WebGPU is enabled in your browser.", { cause });
+  }
+  if (containerSafeArea !== null) {
+    const values = containerSafeArea.split(",");
+    if (values.length !== 4 || values.some((value) =>
+      value.trim() === "" || !Number.isFinite(Number(value)) || Number(value) < 0)) {
+      throw new Error("Preview safeArea must contain four nonnegative numbers in top,leading,bottom,trailing order.");
+    }
+    const [top, leading, bottom, trailing] = values.map(Number);
+    if (leading + trailing > width || top + bottom > height) {
+      throw new Error("Preview safeArea exceeds the viewport.");
+    }
+    engine.setSafeArea(JSON.stringify({
+      container: { top, leading, bottom, trailing },
+      keyboard: { top: 0, leading: 0, bottom: 0, trailing: 0 },
+    }));
   }
   const app = await loadApp(width, height, engine);
   const activeControls = new Map();
