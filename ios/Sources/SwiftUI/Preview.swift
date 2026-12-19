@@ -1271,7 +1271,7 @@ private struct Render {
         plain: Bool
     ) throws -> Element {
         if !plain, getCurrentEnvironment().lineLimit == nil,
-           let simple = renderButtonLabel(label, id: id, enabled: enabled, typography: typography) {
+           let simple = renderButtonLabel(label, id: id, at: path, enabled: enabled, typography: typography) {
             return simple
         }
         let content = try render(label, at: path, enabled: enabled, typography: typography)
@@ -1428,24 +1428,41 @@ private struct Render {
         return element
     }
 
-    private func renderButtonLabel(_ view: any View, id: UInt32, enabled: Bool, typography: FontContext, frame: FrameSpec? = nil, depth: Int = 0) -> Element? {
+    private mutating func renderButtonLabel(
+        _ view: any View,
+        id: UInt32,
+        at path: ViewPath,
+        enabled: Bool,
+        typography: FontContext,
+        frame: FrameSpec? = nil,
+        depth: Int = 0
+    ) -> Element? {
         guard depth < 64 else { return nil }
         if let text = view as? Text {
             return .button(id: id, label: text.content, enabled: enabled, labelFrame: frame, font: typography.spec)
         }
+        let childPath = path.appending(.child(0))
         if let style = view as? any PreviewFontModifier {
-            return renderButtonLabel(style.fontContent, id: id, enabled: enabled,
+            return renderButtonLabel(style.fontContent, id: id, at: childPath, enabled: enabled,
                                          typography: style.fontContext(typography), frame: frame, depth: depth + 1)
         }
         if let style = view as? any PreviewForeground {
-            return renderButtonLabel(style.previewContent, id: id, enabled: enabled,
+            return renderButtonLabel(style.previewContent, id: id, at: childPath, enabled: enabled,
                                      typography: typography, frame: frame, depth: depth + 1).map {
                 .foreground(rgba: style.previewColor.previewRGBA, child: $0)
             }
         }
         if let sized = view as? any PreviewFrame, frame == nil {
-            return renderButtonLabel(sized.previewContent, id: id, enabled: enabled,
+            return renderButtonLabel(sized.previewContent, id: id, at: childPath, enabled: enabled,
                                          typography: typography, frame: sized.previewFrame, depth: depth + 1)
+        }
+        // A shape inside the label frame needs the separate bounds of its child.
+        if let modifier = view as? any PreviewContentShape, frame == nil,
+           let spec = modifier.interactionShape,
+           let child = renderButtonLabel(modifier.shapedContent, id: id, at: childPath, enabled: enabled,
+                                         typography: typography, depth: depth + 1) {
+            let shape = self.id(for: ViewIdentity(path: path, type: type(of: view)))
+            return .contentShape(id: shape, spec: spec, child: child)
         }
         return nil
     }
