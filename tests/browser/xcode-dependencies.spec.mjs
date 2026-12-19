@@ -38,6 +38,7 @@ test("an unconditional native SDK import fails during guest compilation", async 
 });
 
 test("framework and resource bundle assets keep their variants and font in the guest", async ({ page }) => {
+  await openPreview(page, page.getByText("Framework font loaded", { exact: true }));
   const index = await (await page.request.get("/pkg/ios/images.json")).json();
   const app = index.names.Tile.variants;
   const widgets = index.bundles["PreviewWidgets.framework"].names.Tile.variants;
