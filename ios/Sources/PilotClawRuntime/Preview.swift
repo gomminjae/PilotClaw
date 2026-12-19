@@ -39,7 +39,7 @@ package indirect enum Element: Encodable {
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
-    case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, child: Element)
+    case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, hosted: HostedScrollState? = nil, child: Element)
     case fill(id: UInt32, rgba: [UInt8])
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
@@ -58,7 +58,7 @@ package enum AccessibilityGrouping: String, Encodable, Hashable, Sendable {
 }
 
 package struct ScrollPosition: Encodable {
-    let revision: UInt32
+    package let revision: UInt32
     let x: Double
     let y: Double
     let animated: Bool?
@@ -68,6 +68,17 @@ package struct ScrollPosition: Encodable {
         x = offset.x
         y = offset.y
         self.animated = animated ? true : nil
+    }
+}
+
+// A frame-local value finalized after representable updates and UIKit layout callbacks.
+package final class HostedScrollState: Encodable {
+    package var enabled: Bool
+    package var position: ScrollPosition
+
+    package init(enabled: Bool, position: ScrollPosition) {
+        self.enabled = enabled
+        self.position = position
     }
 }
 
@@ -602,6 +613,7 @@ package enum Preview {
     private static var nextViewID: UInt32 = 1
     private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
     private static var geometry: [UInt32: PreviewGeometry] = [:]
+    package private(set) static var hostedViewLayouts: [HostedViewLayout] = []
     private nonisolated static let openURLs = Mutex<[String]>([])
     package static var viewportSize: CGSize { viewport }
 
@@ -635,6 +647,7 @@ package enum Preview {
     fileprivate static func publish(with feedback: LayoutFeedback) -> Int32 {
         uiViewProposals = Dictionary(feedback.uiViews.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         geometry = Dictionary(feedback.geometry.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        hostedViewLayouts = feedback.hostedViews
         return publish()
     }
     private static var render: (@MainActor (CGSize) throws -> Screen)?
@@ -654,6 +667,7 @@ package enum Preview {
         controls = [:]
         uiViewProposals = [:]
         geometry = [:]
+        hostedViewLayouts = []
         openURLs.withLock { $0.removeAll() }
         lastPublished = nil
     }
@@ -749,6 +763,22 @@ package struct UIViewProposal: Decodable {
     package let height: Double?
 }
 
+package struct HostedViewLayout: Decodable {
+    package let id: UInt32
+    package let parent: UInt32?
+    private let x: Double
+    private let y: Double
+    private let width: Double
+    private let height: Double
+    private let contentSize: [Double]?
+
+    package var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+    package var scrollContentSize: CGSize? {
+        guard let contentSize, contentSize.count == 2 else { return nil }
+        return CGSize(width: contentSize[0], height: contentSize[1])
+    }
+}
+
 package struct PreviewGeometry: Decodable {
     package struct Insets: Decodable {
         package let top: Double
@@ -770,6 +800,7 @@ package struct PreviewGeometry: Decodable {
 private struct LayoutFeedback: Decodable {
     let uiViews: [UIViewProposal]
     let geometry: [PreviewGeometry]
+    let hostedViews: [HostedViewLayout]
 }
 
 @c(pilotclaw_app_layout_views)

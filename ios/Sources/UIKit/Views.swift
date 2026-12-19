@@ -171,8 +171,7 @@ open class UIView: UIResponder {
     public internal(set) var constraints: [NSLayoutConstraint] = []
     public private(set) weak var superview: UIView?
     weak var owningViewController: UIViewController?
-    package weak var previewHostWindow: UIWindow?
-    open var window: UIWindow? { (self as? UIWindow) ?? superview?.window ?? previewHostWindow }
+    open var window: UIWindow? { (self as? UIWindow) ?? superview?.window }
     public private(set) var subviews: [UIView] = []
     var previewGestureRecognizers: [UIGestureRecognizer] = []
     private var boundsOrigin = CGPoint.zero
@@ -269,6 +268,10 @@ open class UIView: UIResponder {
         self === view || superview?.isInside(view) == true
     }
 
+    open func isDescendant(of view: UIView) -> Bool {
+        self === view || superview?.isDescendant(of: view) == true
+    }
+
     func containedControllers() -> [UIViewController] {
         if let owningViewController { return [owningViewController] }
         return subviews.flatMap { $0.containedControllers() }
@@ -337,7 +340,12 @@ extension UIScrollViewDelegate {
 
 open class UIScrollView: UIView {
     open weak var delegate: (any UIScrollViewDelegate)?
-    open var isScrollEnabled = true
+    private var userScrollEnabled = true
+    package var previewAllowsScrolling = true
+    open var isScrollEnabled: Bool {
+        get { userScrollEnabled && previewAllowsScrolling }
+        set { userScrollEnabled = newValue }
+    }
     open var contentSize: CGSize = .zero {
         didSet { if contentSize != oldValue { setNeedsLayout() } }
     }
@@ -355,7 +363,7 @@ open class UIScrollView: UIView {
         get { bounds.origin }
         set { requestScrollOffset(newValue, animated: false) }
     }
-    var previewScrollID: UInt32?
+    package var previewScrollID: UInt32?
     private let documentBacked: Bool
     private var scrollRevision: UInt32 = 0
     private var requestedOffset: CGPoint?

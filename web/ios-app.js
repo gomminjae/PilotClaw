@@ -200,7 +200,7 @@ export async function loadIOSApp(width, height, engine) {
   guest = instance;
   let activeBitmaps = new Set();
   let currentPage;
-  const emptyFeedback = '{"uiViews":[],"geometry":[]}';
+  const emptyFeedback = '{"uiViews":[],"geometry":[],"hostedViews":[]}';
   let lastFeedback = emptyFeedback;
   const sendLayoutFeedback = (feedback) => {
     const response = guest.run("pilotclaw_app_layout_views", guest.sendInput(feedback));

@@ -11,8 +11,9 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, Node, PaintEvent, PaintGroup,
-    PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, SliderRange, StrokeSpec, UIViewProposal,
+    AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
+    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, SliderRange,
+    StrokeSpec, UIViewProposal,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
@@ -223,6 +224,7 @@ enum Element {
         #[serde(default)]
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
+        hosted: Option<HostedScrollState>,
         child: Box<Element>,
     },
     Fill {
@@ -300,6 +302,12 @@ enum ContentMode {
 }
 
 #[derive(Clone, Deserialize)]
+struct HostedScrollState {
+    enabled: bool,
+    position: ScrollPosition,
+}
+
+#[derive(Clone, Deserialize)]
 struct PositionedElement {
     x: f64,
     y: f64,
@@ -358,6 +366,7 @@ enum Content<'a> {
         id: Option<u32>,
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
+        scroll_enabled: Option<bool>,
         child: Box<Layout<'a>>,
     },
     Accessibility(Option<u32>, AccessibilityModifier, Box<Layout<'a>>),
@@ -949,6 +958,7 @@ impl Element {
                 id,
                 axis,
                 position,
+                hosted,
                 child,
             } => {
                 let child = child.measure(Proposal {
@@ -971,7 +981,8 @@ impl Element {
                     content: Content::Scroll {
                         id,
                         axis,
-                        position,
+                        position: hosted.as_ref().map(|state| state.position).or(position),
+                        scroll_enabled: hosted.map(|state| state.enabled),
                         child: Box::new(child),
                     },
                 }
@@ -2071,6 +2082,7 @@ impl Layout<'_> {
                 )?;
             }
             Content::UiView { proposal, child } => {
+                place_hosted_view(scene, scroll_index, proposal.id, bounds, None);
                 scene.ui_view_proposals.push(proposal);
                 if has_area {
                     child.place(left, top, scene, placement)?;
@@ -2193,27 +2205,43 @@ impl Layout<'_> {
                 id,
                 axis,
                 position,
+                scroll_enabled,
                 child,
-            } if has_area => {
-                let index = scene.scroll_viewports.len();
-                let id = id.map_or_else(|| (1u64 << 32) + index as u64, u64::from);
+            } => {
+                let hosted_id = scroll_enabled.and(id);
                 let content_width = if axis.horizontal() {
-                    self.width.max(child.width)
+                    child.width
                 } else {
                     self.width
                 };
                 let content_height = if axis.vertical() {
-                    self.height.max(child.height)
+                    child.height
                 } else {
                     self.height
                 };
+                if let Some(id) = hosted_id {
+                    place_hosted_view(
+                        scene,
+                        scroll_index,
+                        id,
+                        bounds,
+                        Some([content_width, content_height]),
+                    );
+                }
+                if !has_area {
+                    return Ok(());
+                }
+                let index = scene.scroll_viewports.len();
+                let id = id.map_or_else(|| (1u64 << 32) + index as u64, u64::from);
                 let mut viewport = ScrollViewport {
                     id,
                     parent: scroll_index,
                     bounds,
                     axis,
-                    content_width,
-                    content_height,
+                    content_width: self.width.max(content_width),
+                    content_height: self.height.max(content_height),
+                    scroll_enabled: scroll_enabled.unwrap_or(true),
+                    hosted_id,
                     hit_testing_disabled: false,
                     position,
                     offset: Default::default(),
@@ -2381,6 +2409,37 @@ impl AccessibilityGrouping {
             node.accessibility_suppressed = true;
         }
     }
+}
+
+fn place_hosted_view(
+    scene: &mut Scene,
+    mut scroll_index: Option<usize>,
+    id: u32,
+    bounds: Bounds,
+    content_size: Option<[f64; 2]>,
+) {
+    let (mut parent, mut left, mut top) = (None, 0.0, 0.0);
+    while let Some(index) = scroll_index {
+        let viewport = &scene.scroll_viewports[index];
+        if viewport.hosted_id.is_some() {
+            (parent, left, top) = (
+                viewport.hosted_id,
+                viewport.bounds.left,
+                viewport.bounds.top,
+            );
+            break;
+        }
+        scroll_index = viewport.parent;
+    }
+    scene.hosted_views.push(HostedViewLayout {
+        id,
+        parent,
+        x: bounds.left - left,
+        y: bounds.top - top,
+        width: bounds.right - bounds.left,
+        height: bounds.bottom - bounds.top,
+        content_size,
+    });
 }
 
 fn begin_clip(

@@ -33,6 +33,7 @@ test("opaque WebKit scrolling updates its UIKit delegate and follows the mounted
   expect(await iframe.evaluate((element) => element.contentDocument)).toBeNull();
   await expect(heading("Document script ran")).toHaveCount(0);
   await expect.poll(async () => (await messages()).length).toBeGreaterThan(0);
+  await expect.poll(() => frame.locator("html").evaluate(() => [innerWidth, innerHeight])).toEqual([284, 280]);
   await expect(status).toHaveText("Offset 0 · 0 changes · 0 repeats");
   await expect(top).toHaveCount(0);
 

@@ -129,6 +129,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 Open <http://127.0.0.1:8120/?app=ios>. [Nested SwiftUI scroll example](examples/ios-scroll/ScrollApp.swift)
 
+Each SwiftUI `ScrollView` has a retained UIKit `UIScrollView` in the preview hierarchy. Its frame, content size, scrolling state, and offset follow the browser viewport. UIKit code can use `UIScrollViewDelegate` or `setContentOffset(_:animated:)`. [UIKit backing fixture](examples/ios-scroll-backing/README.md)
+
 Use `List { ... }` for a vertically scrolling collection of static and `ForEach` rows. The preview lays out all rows upfront, aligns them to the leading edge, and keeps row state as you scroll. Click a row to increment its counter in the [List preview](examples/ios-list/ListApp.swift).
 
 ```sh

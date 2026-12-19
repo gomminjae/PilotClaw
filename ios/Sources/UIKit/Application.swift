@@ -153,8 +153,8 @@ open class UIWindow: UIView {
     ) {
         for controller in view.containedControllers() {
             guard let parent = controller.parent, parent.shouldAutomaticallyForwardAppearanceMethods,
-                  parent.wantsAppearance, let parentView = parent.viewIfLoaded, container.isInside(parentView),
-                  destination?.isInside(parentView) != true, controller.beginHostedAppearance(appearing) else { continue }
+                  parent.wantsAppearance, let parentView = parent.viewIfLoaded, container.isDescendant(of: parentView),
+                  destination?.isDescendant(of: parentView) != true, controller.beginHostedAppearance(appearing) else { continue }
             pendingAppearance.append(controller)
         }
     }

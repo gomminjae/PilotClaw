@@ -111,6 +111,8 @@ function documentBridge(channel, nonce, applyScrollPosition) {
   document.addEventListener("DOMContentLoaded", () => {
     reportViewport();
     notify("boot");
+    // Chromium can apply the isolated frame's emulated viewport after DOMContentLoaded.
+    requestAnimationFrame(reportViewport);
   }, { once: true });
 }
 

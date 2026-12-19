@@ -3,6 +3,8 @@ import protocol Combine.ObservableObject
 import struct Foundation.CGRect
 import PilotClawRuntime
 import SwiftOpenUI
+import class UIKit.UIScrollView
+import class UIKit.UIView
 import class UIKit.UIApplication
 import class UIKit.UIViewController
 import class UIKit.UIWindow
@@ -79,6 +81,8 @@ final class Session {
         let nextObservation = PreviewObservation()
         let animation = consumePendingAnimation()?.previewSpec
         uiWindow.frame = CGRect(origin: .zero, size: viewport)
+        try uiWindow.prepareRootController()
+        try mountUIKitViews()
         try uiWindow.flushControllerUpdates()
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
                             previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
@@ -99,6 +103,10 @@ final class Session {
                 try view.dismantle()
             }
             try uiWindow.flushControllerUpdates()
+            for (scroll, state) in render.scrollStates {
+                state.enabled = scroll.isScrollEnabled
+                state.position = scroll.previewScrollPosition
+            }
             (tree, controls) = try uiWindow.presentationSnapshot(over: root, controls: render.controls)
         } catch {
             for (identity, view) in render.uiViews where uiViews[identity] == nil { try? view.dismantle() }
@@ -157,6 +165,36 @@ final class Session {
         ).setting(\.horizontalSizeClass, to: width < 600 ? .compact : .regular)
         if let delegate { environment = environment.settingObject(delegate) }
         return environment
+    }
+
+    private func mountUIKitViews() throws {
+        // A UIKit full-screen presentation detaches the root and omits it from layout feedback.
+        guard !uiViews.isEmpty, let root = uiWindow.rootViewController?.view, root.window === uiWindow else { return }
+        let hosts = Dictionary(uniqueKeysWithValues: uiViews.compactMap { identity, host in
+            controlIDs[identity].map { ($0, host) }
+        })
+        let layouts = Preview.hostedViewLayouts
+        let visible = Set(layouts.map(\.id))
+        for (id, host) in hosts where !visible.contains(id) { try host.unmount() }
+
+        var mounted: [UInt32: UIView] = [:]
+        var siblings: [ObjectIdentifier: (parent: UIView, children: [UIView])] = [:]
+        var moves: [UIViewController] = []
+        for layout in layouts {
+            guard let host = hosts[layout.id] else { continue }
+            let parent = layout.parent.flatMap { mounted[$0] } ?? root
+            let view = host.mount(in: parent, layout: layout, moves: &moves)
+            mounted[layout.id] = view
+            siblings[ObjectIdentifier(parent), default: (parent, [])].children.append(view)
+        }
+        for (parent, children) in siblings.values {
+            let ids = Set(children.map(ObjectIdentifier.init))
+            let ordered = parent.subviews.filter { ids.contains(ObjectIdentifier($0)) }
+            if !ordered.elementsEqual(children, by: { $0 === $1 }) {
+                for child in children { parent.addSubview(child) }
+            }
+        }
+        for controller in moves { controller.didMove(toParent: controller.parent) }
     }
 }
 
@@ -440,13 +478,16 @@ extension BorderView: PreviewLayer {
 private protocol PreviewScroll {
     var axes: Axis { get }
     var scrollContent: any View { get }
+    var hasUIKitBacking: Bool { get }
 }
 
 extension ScrollView: PreviewScroll {
     fileprivate var scrollContent: any View { content }
+    fileprivate var hasUIKitBacking: Bool { true }
 }
 
 extension List: PreviewScroll {
+    fileprivate var hasUIKitBacking: Bool { false }
     fileprivate var axes: Axis { .vertical }
     fileprivate var scrollContent: any View {
         VStack(alignment: .leading) { content }
@@ -652,6 +693,7 @@ private struct Render {
     let uiWindow: UIWindow
     var measuring = false
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var scrollStates: [(UIScrollView, HostedScrollState)] = []
     var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
@@ -953,15 +995,35 @@ private struct Render {
             return .grid(columns: grid.gridColumns.map(\.previewColumn), alignment: grid.gridAlignment.previewAlignment,
                          spacing: grid.gridSpacing, children: children)
         case let scroll as any PreviewScroll:
-            let content = try render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography)
             let axis: String
             switch scroll.axes {
             case .horizontal: axis = "horizontal"
             case .vertical: axis = "vertical"
             case [.horizontal, .vertical]: axis = "both"
-            default: return content
+            default: axis = "none"
             }
-            return .scroll(id: id(for: identity), axis: axis, child: content)
+            let id = id(for: identity)
+            let state: HostedScrollState?
+            if scroll.hasUIKitBacking {
+                let host = previousUIViews[identity] as? PreviewScrollView ?? PreviewScrollView(id: id)
+                uiViews[identity] = host
+                let view = host.view
+                let environment = getCurrentEnvironment()
+                view.previewAllowsScrolling = enabled && environment.isScrollEnabled && axis != "none"
+                let snapshot = HostedScrollState(enabled: view.isScrollEnabled, position: view.previewScrollPosition)
+                scrollStates.append((view, snapshot))
+                state = snapshot
+                controls[id] = .scroll { [weak view] revision, offset, finished in
+                    guard let view, view.window != nil else { return false }
+                    return withPreviewEnvironment(environment) {
+                        view.recordScrollOffset(offset, revision: revision, programmatic: true, finished: finished)
+                    }
+                }
+            } else {
+                state = nil
+            }
+            let content = try render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography)
+            return .scroll(id: id, axis: axis, hosted: state, child: content)
         case is any TransparentMultiChildView, is EmptyView:
             let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled, typography: typography)
             return .stack(axis: "vertical", alignment: "center", spacing: 8, children: children)

@@ -75,8 +75,21 @@ async function start(loadApp, embedded) {
     if (!scale || controls.hidden) return;
     for (const entry of scrolling) {
       const { position, viewport } = entry;
-      if (viewport === finishedViewport) entry.animating = false;
-      if (!position || entry.appliedRevision === position.revision) continue;
+      const animationFinished = entry.animating && viewport === finishedViewport;
+      if (animationFinished) entry.animating = false;
+      if (!position) continue;
+      if (entry.appliedRevision === position.revision) {
+        if (!entry.scrollEnabled && !entry.animating && !animationFinished) {
+          // A focused descendant can move an overflow:hidden viewport. Keep the last accepted offset.
+          const { x, y } = entry.reportedOffset ?? position;
+          const left = Math.min(entry.maxX, Math.max(0, x)) * scale;
+          const top = Math.min(entry.maxY, Math.max(0, y)) * scale;
+          if (Math.abs(viewport.scrollLeft - left) >= 1 || Math.abs(viewport.scrollTop - top) >= 1) {
+            viewport.scrollTo({ left, top, behavior: "instant" });
+          }
+        }
+        continue;
+      }
       entry.animating = applyScrollPosition(viewport, position, scale);
       entry.appliedRevision = position.revision;
       entry.reportedOffset = undefined;
@@ -361,7 +374,7 @@ function syncScrollViewports(specs, active, fixed, controls) {
   const ids = new Set(specs.map(({ id }) => id));
   const ordered = [];
   for (const spec of specs) {
-    const { id, parent, bounds, axis, contentWidth, contentHeight, hitTestingDisabled } = spec;
+    const { id, parent, bounds, axis, contentWidth, contentHeight, scrollEnabled = true, hitTestingDisabled } = spec;
     let entry = active.get(id);
     if (!entry) {
       const viewport = document.createElement("div");
@@ -387,13 +400,14 @@ function syncScrollViewports(specs, active, fixed, controls) {
     const width = right - left;
     const height = bottom - top;
     setBounds(viewport, bounds, upperLayer);
-    viewport.toggleAttribute("data-scroll-x", contentWidth > width);
-    viewport.toggleAttribute("data-scroll-y", contentHeight > height);
-    viewport.style.pointerEvents = spec.hitTestingDisabled ? "none" : "";
+    viewport.toggleAttribute("data-scroll-x", scrollEnabled && contentWidth > width);
+    viewport.toggleAttribute("data-scroll-y", scrollEnabled && contentHeight > height);
+    viewport.style.pointerEvents = hitTestingDisabled ? "none" : "";
     content.style.width = `${100 * contentWidth / width}%`;
     content.style.height = `${100 * contentHeight / height}%`;
     Object.assign(layer, { left, top, width: contentWidth, height: contentHeight });
     entry.parent = parent;
+    entry.scrollEnabled = scrollEnabled;
     entry.maxX = Math.max(0, contentWidth - width);
     entry.maxY = Math.max(0, contentHeight - height);
     entry.position = spec.position;
