@@ -85,6 +85,7 @@ struct ContentShapeSamples: View {
                 }
                 .buttonStyle(.plain)
                 .clipShape(Circle())
+                .contentShape(Circle())
 
                 Button { record("Priority button") } label: {
                     tile("Priority button").contentShape(Circle())
