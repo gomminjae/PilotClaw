@@ -3,7 +3,13 @@
 #if os(WASI)
 import Combine
 @_exported import typealias Combine.Published
+@_exported import struct CoreGraphics.CGAffineTransform
+@_exported import func CoreGraphics.CGPointMake
+@_exported import func CoreGraphics.CGRectMake
+@_exported import func CoreGraphics.CGSizeMake
 @_exported import struct Foundation.CGFloat
+@_exported import struct Foundation.CGPoint
+@_exported import struct Foundation.CGRect
 @_exported import struct Foundation.CGSize
 @_exported import typealias Foundation.TimeInterval
 @_exported import class UIKit.UIColor

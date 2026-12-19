@@ -107,6 +107,8 @@ export default defineConfig({
     previewProject("ios-safe-area", 8164, { exported: true }),
     previewProject("ios-geometry-reader", 8125),
     previewProject("ios-geometry-reader", 8126, { exported: true }),
+    previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
+    previewProject("ios-affine-transform", 8122, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
