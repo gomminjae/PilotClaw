@@ -10,7 +10,8 @@ package indirect enum Element: Encodable {
     case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?, templateForeground: [UInt8]? = nil,
                accessibilityLabel: String? = nil)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
-    case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
+    case aspectRatio(ratio: Double?, contentMode: String, child: Element)
+    case clip(id: UInt32? = nil, spec: ShapeSpec, affectsHitTesting: Bool = true, child: Element)
     case contentShape(id: UInt32, spec: ShapeSpec, child: Element)
     case accessibility(id: UInt32, modifier: AccessibilityModifier, child: Element)
     case accessibilityHidden(child: Element)

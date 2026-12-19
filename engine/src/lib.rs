@@ -232,6 +232,7 @@ enum PaintEvent {
         scope: Option<usize>,
         translation: ScrollOffset,
         paint: bool,
+        affects_hit_testing: bool,
     },
     EndClip {
         paint: bool,
@@ -648,16 +649,18 @@ impl Scene {
                             shape,
                             scroll_index,
                             translation,
+                            affects_hit_testing,
                             ..
                         } => {
                             let offset = viewport_offset(&offsets, *scroll_index);
                             clips.push(
                                 clips.last().copied().unwrap_or(true)
-                                    && shape.contains(
-                                        bounds.translated(*translation),
-                                        x + offset.x,
-                                        y + offset.y,
-                                    ),
+                                    && (!affects_hit_testing
+                                        || shape.contains(
+                                            bounds.translated(*translation),
+                                            x + offset.x,
+                                            y + offset.y,
+                                        )),
                             );
                         }
                         PaintEvent::EndClip { .. } => {

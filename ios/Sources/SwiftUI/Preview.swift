@@ -257,6 +257,17 @@ extension VerticalAlignment {
 }
 
 @MainActor
+private protocol PreviewAspectRatio {
+    var aspectContent: any View { get }
+    var ratio: Double? { get }
+    var contentMode: ContentMode { get }
+}
+
+extension AspectRatioView: PreviewAspectRatio {
+    fileprivate var aspectContent: any View { content }
+}
+
+@MainActor
 private protocol PreviewFrame {
     var previewContent: any View { get }
     var previewFrame: FrameSpec { get }
@@ -725,9 +736,10 @@ private struct Render {
         case let representable as any UIViewControllerRepresentable:
             restoreState(of: view, identity: identity)
             return try renderUIViewController(representable, identity: identity, enabled: enabled)
-        case let ratio as AspectRatioView<Image>:
-            return try renderImage(ratio.content, id: id(for: identity), aspectRatio: ratio.ratio,
-                                   contentMode: ratio.contentMode == .fit ? "fit" : "fill")
+        case let aspect as any PreviewAspectRatio:
+            let child = try render(aspect.aspectContent, at: childPath, enabled: enabled, typography: typography)
+            return .aspectRatio(ratio: aspect.ratio, contentMode: aspect.contentMode == .fit ? "fit" : "fill",
+                                child: child)
         case let shape as any PreviewShape:
             return .shape(id: id(for: identity), spec: shape.previewShape,
                           rgba: shape.previewFill?.previewRGBA, stroke: shape.previewStroke)
@@ -740,7 +752,7 @@ private struct Render {
         case let clip as any PreviewClip:
             let id = id(for: identity)
             let child = try render(clip.previewContent, at: childPath, enabled: enabled, typography: typography)
-            return .clip(id: id, spec: clip.previewShape, child: child)
+            return .clip(id: id, spec: clip.previewShape, affectsHitTesting: false, child: child)
         case let modifier as any PreviewOpacity:
             let id = id(for: identity)
             let child = try render(modifier.opacityContent, at: childPath, enabled: enabled, typography: typography)
@@ -1362,7 +1374,7 @@ private struct Render {
                                       horizontalAlignment: horizontal, verticalAlignment: "center"), child: child)
     }
 
-    private func renderImage(_ image: Image, id: UInt32, aspectRatio: Double? = nil, contentMode: String? = nil) throws -> Element {
+    private func renderImage(_ image: Image, id: UInt32) throws -> Element {
         guard case .filePath(let path) = image.source else {
             throw PreviewFailure("Unsupported image source: \(image.source). Use a PNG or JPEG in Resources.")
         }
@@ -1375,7 +1387,7 @@ private struct Render {
         }
         let label: String? = if case .labeled(let text) = image.accessibility { text.content } else { nil }
         let element = Element.image(id: id, path: resource, resizable: image.isResizable,
-                                    aspectRatio: aspectRatio, contentMode: contentMode, templateForeground: templateForeground,
+                                    aspectRatio: nil, contentMode: nil, templateForeground: templateForeground,
                                     accessibilityLabel: label)
         if case .decorative = image.accessibility { return .accessibilityHidden(child: element) }
         return element
