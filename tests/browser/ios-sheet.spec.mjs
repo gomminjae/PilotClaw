@@ -82,8 +82,10 @@ test("Boolean sheet keeps a visible, inert presenter and resizes without losing 
   await expectHandleAt(page, 12);
   await dragSheet(page, 80);
   await expect(text(page, "Medium detent")).toBeVisible();
+  await expectHandleAt(page, 386);
   await dragSheet(page, 80);
   await expect(text(page, "Fixed detent")).toBeVisible();
+  await expectHandleAt(page, 430);
   await dragSheet(page, 85);
   await expect(text(page, "Sheet presented")).toBeVisible();
   await expect(page.locator("body")).toBeFocused();
