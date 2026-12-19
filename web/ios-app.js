@@ -137,6 +137,9 @@ export async function loadIOSApp(width, height, engine) {
     lastDisplayScale = devicePixelRatio;
     lastScenePhase = phase;
   };
+  const syncConnectivity = () => {
+    guest.run("pilotclaw_app_set_connectivity", Number(navigator.onLine === true));
+  };
   const requestRefresh = () => {
     needsRefresh = true;
     if (!listener || refreshQueued) return;
@@ -263,6 +266,7 @@ export async function loadIOSApp(width, height, engine) {
 
   guest.run("pilotclaw_app_install_executors");
   syncPreferences();
+  syncConnectivity();
   if (names) {
     const length = guest.sendInput(JSON.stringify({ names, fontNames, colors, bundles, templateImages }));
     const configured = guest.run("pilotclaw_app_set_images", length);
@@ -302,6 +306,9 @@ export async function loadIOSApp(width, height, engine) {
       document.addEventListener("visibilitychange", requestRefresh);
       window.addEventListener("focus", requestRefresh);
       window.addEventListener("blur", requestRefresh);
+      window.addEventListener("online", syncConnectivity);
+      window.addEventListener("offline", syncConnectivity);
+      syncConnectivity();
       if (needsRefresh || preferencesChanged()) requestRefresh();
     },
   };

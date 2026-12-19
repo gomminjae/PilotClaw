@@ -247,6 +247,8 @@ A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document J
 
 SwiftUI `AsyncImage` loads PNG and JPEG images from HTTP and HTTPS URLs through the browser and passes the loading, success, or failure phase to the view. Browser HTTP permissions apply to cross-origin requests. The image can use the same sizing and clipping modifiers as bundled images.
 
+Wasm previews support `Network.NWPathMonitor` with an initial `NWPath.status` update and subsequent browser `online` and `offline` updates. Each monitor delivers callbacks asynchronously on its supplied queue through the browser's Swift scheduler and stops delivery when cancelled. `.satisfied` means the browser reports itself online. Offline or unavailable browser state maps to `.unsatisfied`. Internet reachability, interface type, and other path metadata are outside this API's scope.
+
 SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage(data:scale:)` or with an ImageIO thumbnail and `UIImage(cgImage:scale:orientation:)`. The bitmap keeps its logical point size and display orientation when drawn with `Image(uiImage:)` or `UIImageView`. See [the ImageIO preview](examples/ios-imageio/ImageIOApp.swift).
 
 Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)

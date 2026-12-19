@@ -10,6 +10,7 @@ guard let swiftOpenUI = ProcessInfo.processInfo.environment["PILOTCLAW_SWIFTOPEN
 let package = Package(
     name: "PilotClawIOS",
     products: [
+        .library(name: "PilotClawRuntime", targets: ["PilotClawRuntime"]),
         .library(name: "SwiftUI", targets: ["SwiftUI"]),
         .library(name: "UIKit", targets: ["UIKit"]),
         .library(name: "WebKit", targets: ["WebKit"]),
