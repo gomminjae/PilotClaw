@@ -241,6 +241,8 @@ Use `UIViewControllerRepresentable` to host a programmatic controller whose view
 
 A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document JavaScript disabled. PilotClaw renders the document in a sandboxed iframe and supports app-provided document-end scripts, script messages, and link delegate callbacks. The app can use a script message to size the web view inside a SwiftUI scroll view. See [the WebKit preview](examples/ios-webkit/WebKitApp.swift).
 
+`UIScrollView` and `WKWebView.scrollView` report effective `contentOffset` changes through `scrollViewDidScroll`. Use `setContentOffset(_:animated:)` to move the preview, including back to the top of a WebKit document. WebKit clamps requests to the document bounds and reports the offset after the iframe applies the request. [Scrollable WebKit example](examples/ios-webkit-scroll/WebScrollApp.swift)
+
 SwiftUI `AsyncImage` loads PNG and JPEG images from HTTP and HTTPS URLs through the browser and passes the loading, success, or failure phase to the view. Browser HTTP permissions apply to cross-origin requests. The image can use the same sizing and clipping modifiers as bundled images.
 
 SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage(data:scale:)` or with an ImageIO thumbnail and `UIImage(cgImage:scale:orientation:)`. The bitmap keeps its logical point size and display orientation when drawn with `Image(uiImage:)` or `UIImageView`. See [the ImageIO preview](examples/ios-imageio/ImageIOApp.swift).

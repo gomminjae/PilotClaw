@@ -92,7 +92,7 @@ extension WKNavigationDelegate {
 
 open class WKWebView: UIView, PreviewWebView {
     public let configuration: WKWebViewConfiguration
-    public let scrollView = UIScrollView()
+    public let scrollView = UIScrollView(documentBacked: true)
     public weak var navigationDelegate: (any WKNavigationDelegate)?
     public private(set) var isLoading = false
     public private(set) var url: URL?
@@ -124,6 +124,7 @@ open class WKWebView: UIView, PreviewWebView {
         isLoading = true
         let navigation = WKNavigation()
         self.navigation = navigation
+        scrollView.resetPreviewScrollOffset()
         return navigation
     }
 
@@ -164,13 +165,19 @@ open class WKWebView: UIView, PreviewWebView {
             throw PreviewFailure("WKWebView previews support app scripts at document end.")
         }
         return WebDocument(generation: generation, html: html, baseURL: baseURL?.absoluteString,
-                           scrollEnabled: scrollView.isScrollEnabled, scripts: controller.scripts,
+                           scrollEnabled: scrollView.isScrollEnabled,
+                           scrollPosition: scrollView.previewScrollPosition,
+                           scripts: controller.scripts,
                            handlers: controller.handlers.mapValues { $0.keys.sorted() }, calls: calls)
     }
 
     package func handlePreviewEvent(_ event: WebEvent) {
         guard event.generation == generation, html != nil else { return }
         switch event.kind {
+        case "scroll":
+            guard let scroll = event.scroll else { return }
+            scrollView.recordScrollOffset(CGPoint(x: scroll.x, y: scroll.y), revision: scroll.revision,
+                                          programmatic: scroll.programmatic, finished: scroll.finished)
         case "ready":
             guard isLoading else { return }
             isLoading = false

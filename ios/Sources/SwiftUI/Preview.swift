@@ -1092,8 +1092,8 @@ private struct Render {
             case .web(let event): controls[id] = .web { message in
                 withPreviewEnvironment(environment) { event(message) }
             }
-            case .scroll(let action): controls[id] = .scroll { revision, offset in
-                withPreviewEnvironment(environment) { action(revision, offset) }
+            case .scroll(let action): controls[id] = .scroll { revision, offset, finished in
+                withPreviewEnvironment(environment) { action(revision, offset, finished) }
             }
             case .gesture(let action): controls[id] = .gesture { event in
                 withPreviewEnvironment(environment) { action(event) }

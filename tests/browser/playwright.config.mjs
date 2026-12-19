@@ -167,6 +167,8 @@ export default defineConfig({
     previewProject("uikit-controller-lifecycle", 8780, { exported: true }),
     previewProject("uikit-sheet", 8781),
     previewProject("uikit-sheet", 8782, { exported: true }),
+    previewProject("ios-webkit-scroll", 8910),
+    previewProject("ios-webkit-scroll", 8911, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
