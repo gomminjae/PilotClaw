@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "ImageIO", targets: ["ImageIO"]),
         .library(name: "Combine", targets: ["Combine"]),
         .library(name: "Dispatch", targets: ["PilotClawDispatch"]),
+        .library(name: "SwiftData", targets: ["SwiftData"]),
         .library(name: "Kingfisher", targets: ["Kingfisher"])
     ],
     dependencies: [
@@ -28,7 +29,7 @@ let package = Package(
             name: "PilotClawRuntime",
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
-        .target(name: "SwiftUI", dependencies: ["Combine", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
+        .target(name: "SwiftUI", dependencies: ["Combine", "CoreGraphics", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         // The preview CLI aliases this target to Dispatch for WASI guests.
         // Native builds use the distinct name so the SDK's Dispatch stays visible.
         .target(name: "PilotClawDispatch", dependencies: ["PilotClawRuntime"], path: "Sources/Dispatch"),
@@ -37,6 +38,7 @@ let package = Package(
             .target(name: "PilotClawDispatch", condition: .when(platforms: [.wasi]))
         ]),
         .target(name: "QuartzCore", dependencies: ["CoreGraphics"]),
+        .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
         .target(name: "Combine", dependencies: [.product(name: "OpenCombine", package: "OpenCombine")]),
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),

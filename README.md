@@ -45,6 +45,8 @@ Each `run` serves its own build from a temporary directory. It defaults to port 
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
+On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when the Xcode selected by `xcode-select` or `DEVELOPER_DIR` provides `FoundationMacros` and `swift-plugin-server`. Try the [filtering example](examples/ios-foundation-macros/FoundationMacrosApp.swift) with `pilotclaw run examples/ios-foundation-macros`. Ordinary Wasm previews can run without Xcode.
+
 ### Xcode projects
 
 On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
@@ -235,6 +237,20 @@ Use `import Dispatch` in app and library sources. The WASI preview runs queue ca
 Host timer resolution, browser throttling, and work already running can delay callbacks. WASI previews do not implement wall-clock deadlines, Dispatch sources, I/O, dispatch data, queue suspension, or Objective-C autorelease pools. `URLSessionTask`, `CachedURLResponse`, and `OperationQueue` are outside the Dispatch module's scope.
 
 The same [Dispatch fixture](examples/ios-dispatch/DispatchApp.swift) type-checks with the Apple iOS SDK and runs in PilotClaw's live and exported previews.
+
+### SwiftData
+
+On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. PilotClaw uses the plugins and host server from the same selected Xcode. Run `pilotclaw run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
+
+Define final `@Model` classes with scalar fields, optional scalar fields, and `@Transient` properties. The store supports Boolean and numeric values, strings, dates, UUIDs, URLs, and data. Create a `ModelContainer` for your model types or a `Schema`, and use `ModelContext(container)` for inserts, property changes, deletes, and fetches with Foundation predicates and sort descriptors. The default configuration saves rows and their identifiers across browser reloads. Pass `ModelConfiguration(isStoredInMemoryOnly: true)` for an isolated store that starts empty in each container and disappears on reload. The [persistence example](examples/ios-swiftdata-persistence/PersistenceApp.swift) uses both the default and named browser stores.
+
+Each context has its own model instances. Repeated fetches keep model identity and refresh committed fields while preserving local edits. Fetches include pending changes by default. Set `FetchDescriptor.includePendingChanges` to `false` to filter and sort against saved values. A failed `save()` preserves the committed rows and leaves the changes pending. `rollback()` discards pending inserts and deletes and restores committed fields.
+
+Browser stores use `localStorage` in the current browser profile and origin (scheme, host, and port), subject to browser storage partitioning and site-data settings. Within an origin, a build uses the canonical source path and selected target to identify the app. Rebuilding or exporting the same input on the same origin reuses its stores. Moving the source, choosing another target, or changing the origin selects different storage. Each app can use separate stores by configuration name, or by the explicit configuration URL when supplied. A URL selects a browser store key and performs no file I/O.
+
+Each store holds up to 1 MiB of UTF-8 snapshot data, subject to the browser's shared origin quota. Encoded store keys are limited to 4 KiB. Browser storage requires a secure context with Web Locks and access to `localStorage`. The first open preview holds the app's write lock. Other tabs can fetch committed rows, and must reopen after the writer closes to save. The CLI's `compat` check uses a fresh process-local store each time. [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) · [Web Storage](https://html.spec.whatwg.org/multipage/webstorage.html)
+
+The preview supports one configuration per container and requires stored entity names, property names, and property types to match the saved schema. Unavailable storage, corruption, schema or format version changes, writer conflicts, and quota failures surface as errors. The browser format is specific to PilotClaw and has no migration or native SwiftData store interchange. Relationships, collections, schema annotations such as `@Attribute` and `@Relationship`, inheritance, CloudKit, autosave, and SwiftUI `@Query` integration are outside this preview API. Observation tracks direct model property access and writes. Fetch and rollback refresh model values without publishing changes.
 
 ### UIKit
 

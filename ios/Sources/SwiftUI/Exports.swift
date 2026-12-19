@@ -3,6 +3,10 @@
 #if os(WASI)
 import Combine
 @_exported import typealias Combine.Published
+@_exported import struct CoreGraphics.CGAffineTransform
+@_exported import func CoreGraphics.CGPointMake
+@_exported import func CoreGraphics.CGRectMake
+@_exported import func CoreGraphics.CGSizeMake
 @_exported import UIKit
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
