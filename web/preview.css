@@ -87,4 +87,18 @@ button { margin-top: 12px; }
   white-space: nowrap;
 }
 #app-controls input:not(:focus)::placeholder { color: transparent; }
+#app-controls :is(textarea, select) {
+  background: Canvas;
+  border: 1px solid GrayText;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: var(--input-ink, CanvasText);
+  color-scheme: light dark;
+  font: inherit;
+  margin: 0;
+  padding: 6px 8px;
+  pointer-events: auto;
+  position: absolute;
+}
+#app-controls textarea { resize: none; }
 #app-controls .progress { pointer-events: none; position: absolute; }

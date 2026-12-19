@@ -141,6 +141,8 @@ Open <http://127.0.0.1:8118/?app=ios>.
 
 Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid measures each row from its tallest cell and uses a column's spacing after that column. Put a vertical `ScrollView` around the grid, including inside a stack with a fixed header. Buttons with image-and-text labels use the label's layout for drawing and input. The browser preview currently builds all grid cells upfront. [Apple LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
 
+The browser skips drawing rows wholly outside the scroll clip while retaining the layout and state of the list or grid.
+
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-grid 8032
 ```
@@ -156,6 +158,8 @@ Use `NavigationStack(path:)` with a typed collection or a `NavigationPath`. Regi
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation 8034
 ```
+
+Use `TabView(selection:)` with tagged `.tabItem` views or use `Tab` in a `TabView`. The browser tab bar shows text labels, and each tab keeps its Swift state when you switch away. `Picker` supports tagged choices, menu selection and segmented buttons. `TextEditor(text:)` uses a multiline browser text input and supports an explicit accessibility label. Try the [field notes example](examples/ios-app-controls/AppControls.swift) to switch tabs, change the priority, and edit a draft.
 
 Swift `Task` jobs run on the browser event loop and can update the preview after an action returns. Suspended jobs can resume after a Swift clock delay, and cancellation is handled by the Swift runtime. The CLI’s first-screen check validates the synchronous mount. [Swift WebAssembly concurrency](https://docs.swift.org/latest/documentation/wasmguide/)
 

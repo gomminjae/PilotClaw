@@ -211,6 +211,18 @@ enum Element {
         accessibility_label: Option<String>,
         font: Option<LabelStyle>,
     },
+    TextEditor {
+        id: u32,
+        value: String,
+        enabled: bool,
+    },
+    Picker {
+        id: u32,
+        label: String,
+        options: Vec<String>,
+        selected: i64,
+        enabled: bool,
+    },
     Slider {
         id: u32,
         range: SliderRange,
@@ -967,6 +979,32 @@ impl Element {
                 node.foreground = proposal.foreground;
                 leaf(node, proposal, font.as_ref())
             }
+            Self::TextEditor { id, value, enabled } => {
+                let mut node = Node::new(id, "Text editor".into(), Role::TextEditor, enabled);
+                node.value = Some(value);
+                node.foreground = proposal.foreground;
+                Layout {
+                    width: proposal.width.unwrap_or(160.0),
+                    height: proposal.height.unwrap_or(96.0),
+                    content: Content::Leaf(node),
+                }
+            }
+            Self::Picker {
+                id,
+                label,
+                options,
+                selected,
+                enabled,
+            } => {
+                let mut node = Node::new(id, label, Role::Picker, enabled);
+                node.value = Some(selected.to_string());
+                node.options = Some(options);
+                Layout {
+                    width: proposal.width.unwrap_or(160.0),
+                    height: proposal.height.unwrap_or(44.0).min(44.0),
+                    content: Content::Leaf(node),
+                }
+            }
             Self::Padding {
                 top,
                 bottom,
@@ -1230,7 +1268,9 @@ fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
             (advance + 24.0).max(44.0),
             node.shaped_label.height.max(44.0),
         ),
-        Role::Decoration | Role::Image | Role::Slider => (44.0, 44.0),
+        Role::Decoration | Role::Image | Role::Slider | Role::Picker | Role::TextEditor => {
+            (44.0, 44.0)
+        }
         Role::Progress => (0.0, 0.0),
     };
     Layout {
@@ -1615,11 +1655,22 @@ impl Element {
                 min: 0.0,
                 max: f64::INFINITY,
             },
-            Self::Toggle { .. } | Self::TextField { .. } if axis == Axis::Horizontal => Limits {
+            Self::TextEditor { .. } => Limits {
                 min: 0.0,
                 max: f64::INFINITY,
             },
-            Self::Toggle { .. } | Self::TextField { .. } | Self::Fill { .. } => Limits::fixed(44.0),
+            Self::Toggle { .. } | Self::TextField { .. } | Self::Picker { .. }
+                if axis == Axis::Horizontal =>
+            {
+                Limits {
+                    min: 0.0,
+                    max: f64::INFINITY,
+                }
+            }
+            Self::Toggle { .. }
+            | Self::TextField { .. }
+            | Self::Picker { .. }
+            | Self::Fill { .. } => Limits::fixed(44.0),
             Self::Frame { spec, child } => spec.along(axis).limits(child.limits(axis, proposal)),
             Self::AspectRatio {
                 ratio,

@@ -38,6 +38,8 @@ package indirect enum Element: Encodable {
     case divider(id: UInt32, thickness: Double, rgba: [UInt8])
     case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
     case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
+    case textEditor(id: UInt32, value: String, enabled: Bool)
+    case picker(id: UInt32, label: String, options: [String], selected: Int, enabled: Bool)
     case slider(id: UInt32, range: SliderRange, enabled: Bool, accessibilityLabel: String?)
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])

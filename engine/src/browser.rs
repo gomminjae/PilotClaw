@@ -499,7 +499,9 @@ impl BrowserEngine {
                     && !node.merged_label
             })
             .map(|node| {
-                let opacity = if node.web_view.is_some() || node.role == Role::TextField {
+                let opacity = if node.web_view.is_some()
+                    || matches!(node.role, Role::TextField | Role::TextEditor | Role::Picker)
+                {
                     self.scene.overlay_opacity(node.opacity_group)
                 } else {
                     None
@@ -813,15 +815,20 @@ impl BrowserEngine {
         mut end_group: impl FnMut(&mut Self, &mut DrawScene, PaintGroup) -> Result<(), JsValue>,
     ) -> Result<(), JsValue> {
         let viewport = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
+        let mut visible = vec![viewport];
         let mut events = list.events.iter().peekable();
         let mut layers = Vec::new();
         for index in 0..=list.nodes.len() {
             while let Some((_, event)) = events.next_if(|(at, _)| *at == index) {
                 match event {
                     PaintEvent::BeginClip { paint: true, .. } => {
-                        push_clip(drawing, event, list.offsets, list.translation)
+                        let bounds = push_clip(drawing, event, list.offsets, list.translation);
+                        visible.push(visible.last().expect("viewport clip").intersect(bounds));
                     }
-                    PaintEvent::EndClip { paint: true } => drawing.pop_layer(),
+                    PaintEvent::EndClip { paint: true } => {
+                        visible.pop();
+                        drawing.pop_layer();
+                    }
                     PaintEvent::BeginClip { paint: false, .. }
                     | PaintEvent::EndClip { paint: false } => {}
                     PaintEvent::BeginGroup(group) => {
@@ -845,7 +852,7 @@ impl BrowserEngine {
                         x: scroll.x - node.translation.x - list.translation.x,
                         y: scroll.y - node.translation.y - list.translation.y,
                     },
-                    viewport,
+                    *visible.last().expect("viewport clip"),
                 )?;
             }
         }
@@ -859,7 +866,10 @@ impl BrowserEngine {
         offset: ScrollOffset,
         viewport: Rect,
     ) -> Result<(), JsValue> {
-        if node.accessibility_only {
+        if viewport.is_zero_area()
+            || node.accessibility_only
+            || matches!(node.role, Role::TextEditor | Role::Picker)
+        {
             return Ok(());
         }
         let mut rect = scrolled_rect(&node.bounds, offset);
@@ -883,6 +893,11 @@ impl BrowserEngine {
         let [red, green, blue, alpha] = node.rgba();
         let color = Color::from_rgba8(red, green, blue, alpha);
         if let Some(shape) = &node.shape {
+            if shape.stroke.as_ref().is_none_or(|stroke| stroke.inset)
+                && rect.intersect(viewport).is_zero_area()
+            {
+                return Ok(());
+            }
             let fill = shape.animated_fill.map_or(color, |sample| {
                 let srgb = sample.un_premultiply().convert::<::color::Srgb>();
                 Color::new(srgb.components.map(|channel| channel.clamp(0.0, 1.0)))
@@ -1040,25 +1055,27 @@ fn push_clip(
     clip: &PaintEvent,
     offsets: &[ScrollOffset],
     extra: ScrollOffset,
-) {
-    if let PaintEvent::BeginClip {
+) -> Rect {
+    let PaintEvent::BeginClip {
         bounds,
         shape,
         scroll_index,
         translation,
         ..
     } = clip
-    {
-        let scroll = viewport_offset(offsets, *scroll_index);
-        let rect = scrolled_rect(
-            bounds,
-            ScrollOffset {
-                x: scroll.x - translation.x - extra.x,
-                y: scroll.y - translation.y - extra.y,
-            },
-        );
-        drawing.push_clip_layer(&shape_path(rect, *shape, 0.0));
-    }
+    else {
+        unreachable!("only begin-clip events open layers")
+    };
+    let scroll = viewport_offset(offsets, *scroll_index);
+    let rect = scrolled_rect(
+        bounds,
+        ScrollOffset {
+            x: scroll.x - translation.x - extra.x,
+            y: scroll.y - translation.y - extra.y,
+        },
+    );
+    drawing.push_clip_layer(&shape_path(rect, *shape, 0.0));
+    rect
 }
 
 fn scrolled_rect(bounds: &Bounds, offset: ScrollOffset) -> Rect {

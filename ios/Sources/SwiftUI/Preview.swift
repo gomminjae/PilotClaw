@@ -884,6 +884,9 @@ private struct Render {
             }
             lifecycleEffects.append((path, V.self, effect))
             return try render(modifier.appearanceContent, at: childPath, enabled: enabled, typography: typography)
+        case let tabs as any PreviewTabs:
+            restoreState(of: view, identity: identity)
+            return try renderTabs(tabs, at: childPath, enabled: enabled, typography: typography)
         case let stack as any PreviewNavigationStack:
             return try renderNavigation(stack, identity: identity, enabled: enabled, typography: typography)
         case let destination as any PreviewNavigationDestination:
@@ -979,13 +982,14 @@ private struct Render {
             return .toggle(id: id, label: toggle.label, checked: toggle.isOn.wrappedValue, enabled: enabled, font: typography.spec)
         case let field as TextField:
             let id = id(for: identity)
-            if enabled {
-                let environment = getCurrentEnvironment()
-                controls[id] = .edit { value in
-                    withPreviewEnvironment(environment) { field.text.wrappedValue = value }
-                }
-            }
+            if enabled { registerEdit(id) { field.text.wrappedValue = $0 } }
             return .textField(id: id, label: field.title, value: field.text.wrappedValue, enabled: enabled, font: typography.spec)
+        case let editor as TextEditor:
+            let id = id(for: identity)
+            if enabled { registerEdit(id) { editor.text.wrappedValue = $0 } }
+            return .textEditor(id: id, value: editor.text.wrappedValue, enabled: enabled)
+        case let picker as Picker:
+            return renderPicker(picker, identity: identity, enabled: enabled, typography: typography)
         case let wrapper as any PreviewDisabled:
             return try render(wrapper.disabledContent, at: childPath, enabled: enabled && !wrapper.isDisabled, typography: typography)
         case let padding as any PreviewPadding:
@@ -1260,6 +1264,103 @@ private struct Render {
     private mutating func registerTap(_ id: UInt32, action: @escaping @MainActor () -> Void) {
         let environment = getCurrentEnvironment()
         controls[id] = .tap { withPreviewEnvironment(environment, action) }
+    }
+
+    private mutating func registerEdit(_ id: UInt32, action: @escaping @MainActor (String) -> Void) {
+        let environment = getCurrentEnvironment()
+        controls[id] = .edit { value in withPreviewEnvironment(environment) { action(value) } }
+    }
+
+    private mutating func renderPicker(
+        _ picker: Picker, identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) -> Element {
+        let enabled = enabled && !picker.options.isEmpty && picker.onChanged != nil
+        if picker.style == .automatic {
+            let control = id(for: identity)
+            if enabled {
+                registerEdit(control) { value in
+                    guard let index = Int(value), picker.options.indices.contains(index) else { return }
+                    picker.onChanged?(index)
+                }
+            }
+            return .picker(id: control, label: picker.label, options: picker.options,
+                           selected: picker.selected, enabled: enabled)
+        }
+
+        let segments = picker.options.enumerated().map { index, title in
+            let path = identity.path.appending(.child(index))
+            return selectionButton(title, at: path, selected: picker.selected == index,
+                                   enabled: enabled, typography: typography) { picker.onChanged?(index) }
+        }
+        let control = id(for: identity)
+        let row = Element.stack(axis: "horizontal", alignment: "center", spacing: 2, children: segments)
+        return .accessibility(id: control, modifier: .label(value: picker.label),
+                              child: .accessibility(id: control, modifier: .children(behavior: .contain), child: row))
+    }
+
+    private mutating func renderTabs(
+        _ tabs: any PreviewTabs, at path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let pages = tabs.tabPages
+        guard Set(pages.map(\.key)).count == pages.count else {
+            throw PreviewFailure("TabView requires distinct selection values.")
+        }
+        guard let selected = pages.first(where: { tabs.isSelected($0) }) ?? pages.first else {
+            return .stack(axis: "vertical", alignment: "center", spacing: 0, children: [])
+        }
+        let selectedPath = path.appending(.element(selected.key))
+        let paths = pages.map { path.appending(.element($0.key)) }
+        let inactive = Set(paths.filter { $0 != selectedPath })
+        func isInactive(_ identity: ViewIdentity) -> Bool {
+            inactive.contains(ViewPath(Array(identity.path.components.prefix(selectedPath.components.count))))
+        }
+
+        // Keep the state and navigation identity of inactive tabs without evaluating their bodies.
+        for (identity, value) in previousStorage where isInactive(identity) { storage[identity] = value }
+        for (identity, value) in previousIDs where isInactive(identity) { ids[identity] = value }
+        for (identity, value) in previousNavigationPaths where isInactive(identity) { localNavigationPaths[identity] = value }
+        let inactivePages = previousIDs.compactMap { identity, value in
+            let isPage = identity.type == ObjectIdentifier(PreviewTabPage.self)
+                || identity.type == ObjectIdentifier(NavigationContext.self)
+            return isPage && isInactive(identity) ? value : nil
+        }
+
+        let outerPages = navigationPages ?? []
+        navigationPages = nil
+        let content = try render(selected.content, at: selectedPath.appending(.child(0)),
+                                 enabled: enabled, typography: typography)
+        let selectedPage = id(for: ViewIdentity(path: selectedPath, type: PreviewTabPage.self))
+        navigationPages = outerPages + inactivePages + [selectedPage] + (navigationPages ?? [])
+        let buttons = zip(pages, paths).map { page, tabPath in
+            selectionButton(page.title, at: tabPath.appending(.child(1)), selected: page.key == selected.key,
+                            enabled: enabled, typography: typography) { tabs.select(page) }
+        }
+        let bar = Element.stack(axis: "horizontal", alignment: "center", spacing: 2, children: buttons)
+        return .stack(axis: "vertical", alignment: "center", spacing: 2,
+                      children: [navigationFrame(child: content), bar])
+    }
+
+    private mutating func selectionButton(
+        _ title: String, at path: ViewPath, selected: Bool, enabled: Bool, typography: FontContext,
+        action: @escaping @MainActor () -> Void
+    ) -> Element {
+        let control = id(for: ViewIdentity(path: path, type: Button<Text>.self))
+        if enabled { registerTap(control, action: action) }
+        let dark = getCurrentEnvironment().colorScheme == .dark
+        let fill: [UInt8] = selected ? (dark ? [54, 90, 135, 255] : [194, 223, 255, 255])
+            : (dark ? [38, 43, 51, 255] : [230, 235, 243, 255])
+        let ink: [UInt8] = dark ? [245, 247, 251, 255] : [19, 34, 54, 255]
+        let frame = FrameSpec(
+            horizontal: .init(fixed: nil, minimum: 0, ideal: nil, maximum: .infinity),
+            vertical: .init(fixed: 44, minimum: nil, ideal: nil, maximum: nil),
+            horizontalAlignment: "center", verticalAlignment: "center"
+        )
+        let button = Element.button(id: control, label: title, enabled: enabled, labelFrame: frame,
+                                    font: typography.spec, plain: true)
+        let decoration = id(for: ViewIdentity(path: path, type: Color.self))
+        let surface = Element.background(id: decoration, rgba: fill, child: .foreground(rgba: ink, child: button))
+        return selected ? .accessibility(id: control, modifier: .traits(adding: AccessibilityTraits.isSelected.rawValue, removing: 0),
+                                          child: surface) : surface
     }
 
     private mutating func renderButton(
