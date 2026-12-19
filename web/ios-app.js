@@ -1,8 +1,48 @@
 import { loadGuest } from "./guest.js";
-import { createDownloads } from "./downloads.js";
+import { createDownloads, downloadStatus } from "./downloads.js";
 import { createTaskScheduler } from "./swift-tasks.mjs";
 
 const directory = "./pkg/ios";
+const maxHTTPMetadataBytes = 64 * 1024;
+
+function httpMetadata(response) {
+  return new TextEncoder().encode(JSON.stringify({
+    url: response.url,
+    statusCode: response.status,
+    headers: Object.fromEntries(response.headers),
+  }));
+}
+
+function resolveHTTP(guest, { id, successOnly, streamsBody }, { status, response, bytes, sequence }) {
+  if (sequence !== undefined) {
+    const input = response ? httpMetadata(response) : bytes;
+    if (response && input.length > maxHTTPMetadataBytes) {
+      guest.run("pilotclaw_app_resolve_http", id, downloadStatus.tooLarge, 0, 0);
+    } else {
+      guest.run("pilotclaw_app_receive_http", id, sequence, Number(Boolean(response)), guest.sendInput(input));
+    }
+    return;
+  }
+  if (streamsBody || status !== downloadStatus.success) {
+    guest.run("pilotclaw_app_resolve_http", id, status, 0, 0);
+    return;
+  }
+  if (successOnly) {
+    const length = guest.sendInput(bytes);
+    guest.run("pilotclaw_app_resolve_http", id, status, 0, length);
+    return;
+  }
+  const metadata = httpMetadata(response);
+  if (metadata.length > maxHTTPMetadataBytes) {
+    guest.run("pilotclaw_app_resolve_http", id, downloadStatus.tooLarge, 0, 0);
+    return;
+  }
+  const input = new Uint8Array(metadata.length + bytes.length);
+  input.set(metadata);
+  input.set(bytes, metadata.length);
+  guest.sendInput(input);
+  guest.run("pilotclaw_app_resolve_http", id, status, metadata.length, bytes.length);
+}
 
 async function fetchImage(name, file) {
   const path = file.split("/").map(encodeURIComponent).join("/");
@@ -117,10 +157,7 @@ export async function loadIOSApp(width, height, engine) {
         }
         guest.run("pilotclaw_app_resolve_image", id, status);
       });
-      httpRequests.flush(({ id }, { status, bytes }) => {
-        const length = status === 0 ? guest.sendInput(bytes) : 0;
-        guest.run("pilotclaw_app_resolve_http", id, status, length);
-      });
+      httpRequests.flush((request, result) => resolveHTTP(guest, request, result));
       const result = guest.run("pilotclaw_app_refresh");
       const updateGeometry = scrollGeometryChanged;
       scrollGeometryChanged = false;
@@ -149,7 +186,10 @@ export async function loadIOSApp(width, height, engine) {
 
   const index = readImageIndex();
   const [instance, images] = await Promise.all([
-    loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", { pilotclaw_tasks: tasks.imports }, index),
+    loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", {
+      pilotclaw_tasks: tasks.imports,
+      pilotclaw_http: { acknowledge: httpRequests.acknowledge },
+    }, index),
     index.then((manifest) => prepareImages(engine, manifest)),
   ]);
   guest = instance;

@@ -8,6 +8,8 @@ import Combine
 @_exported import func CoreGraphics.CGRectMake
 @_exported import func CoreGraphics.CGSizeMake
 @_exported import UIKit
+@_exported import class Foundation.NotificationCenter
+@_exported import struct Foundation.Notification
 @_exported import typealias Foundation.TimeInterval
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.

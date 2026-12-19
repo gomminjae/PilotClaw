@@ -151,15 +151,30 @@ public final class DispatchQueue: @unchecked Sendable {
 
     public func sync<T>(flags: DispatchWorkItemFlags, execute work: () throws -> T) rethrows -> T {
         flags.validate()
+        if let queue = blockingSyncQueue {
+            fatalError("DispatchQueue.sync would block the WASI preview on '\(queue.label)'.")
+        }
+        return try runSynchronously(flags: flags, work)
+    }
+
+    package func runSynchronouslyIfAvailable(_ work: () -> Void) -> Bool {
+        guard blockingSyncQueue == nil else { return false }
+        runSynchronously(flags: [], work)
+        return true
+    }
+
+    private var blockingSyncQueue: DispatchQueue? {
         var queue: DispatchQueue? = self
         while let current = queue {
             guard current !== Self.main, current.inactiveWork == nil,
                   current.isGlobal || (current.pending == 0 && !current.isCurrent())
-            else {
-                fatalError("DispatchQueue.sync would block the WASI preview on '\(current.label)'.")
-            }
+            else { return current }
             queue = current.target
         }
+        return nil
+    }
+
+    private func runSynchronously<T>(flags: DispatchWorkItemFlags, _ work: () throws -> T) rethrows -> T {
         pending += 1
         defer { pending -= 1 }
         return try withContext(flags: flags, work)

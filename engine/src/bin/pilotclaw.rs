@@ -889,6 +889,12 @@ finally:
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "PilotClawFoundation", package: "ios")"#.to_owned(),
+                r#".product(name: "FoundationNetworking", package: "ios")"#.to_owned(),
+                r#".product(name: "ObjectiveC", package: "ios")"#.to_owned(),
+                r#".product(name: "Security", package: "ios")"#.to_owned(),
+                r#".product(name: "os", package: "ios")"#.to_owned(),
+                r#".product(name: "OSLog", package: "ios")"#.to_owned(),
                 r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
                 r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
@@ -920,7 +926,11 @@ finally:
             declarations.push(format!(
                 r#".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [
                     .swiftLanguageMode({language_mode}),
-                    .unsafeFlags(["-Xfrontend", "-import-module", "-Xfrontend", "Dispatch"], .when(platforms: [.wasi])){plugin_setting}
+                    .unsafeFlags([
+                        "-Xfrontend", "-import-module", "-Xfrontend", "Dispatch",
+                        "-Xfrontend", "-import-module", "-Xfrontend", "PilotClawFoundation",
+                        "-Xfrontend", "-import-module", "-Xfrontend", "FoundationNetworking"
+                    ], .when(platforms: [.wasi])){plugin_setting}
                 ])"#,
                 serde_json::to_string(&module.name)?,
                 dependencies.join(", "),
@@ -998,6 +1008,8 @@ let package = Package(
                 "-mexec-model=reactor",
                 "-Xlinker",
                 "--export=__main_argc_argv",
+                "-Xlinker",
+                "--export=pilotclaw_app_receive_http",
                 "-Xlinker",
                 "--export=pilotclaw_app_mount",
                 "-Xlinker",

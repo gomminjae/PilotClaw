@@ -247,6 +247,54 @@ SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage
 
 Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
+### Foundation HTTP requests
+
+Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.
+
+HTTP responses include the final URL, status, and browser-visible headers, including on non-2xx requests. Use `value(forHTTPHeaderField:)` for case-insensitive lookup. Fetch applies browser CORS and credential rules. The default session uses same-origin browser credentials and the browser cache. An ephemeral session uses Fetch's `omit` credentials and `no-store` cache settings.
+
+The request idle timeout restarts on response headers and each received chunk. The resource timeout covers the whole fetch, including the body. Fetch provides no upload progress to restart the idle timer. Previews limit uploaded bodies to 4 MiB and downloaded bodies to 32 MiB. The [URLSession fixture](examples/ios-url-session/NetworkingApp.swift) exercises this subset against a local server in Chrome.
+
+To receive incremental data, create a session with a `URLSessionDataDelegate` and call `dataTask(with:)` and `resume()`. The task has a session-scoped identifier, response, byte counts, and lifecycle state. The session delivers response headers first and waits for the delegate's disposition before reading the body. `.allow` streams bytes in Fetch's chunk order. `.cancel` and explicit task cancellation stop delivery and complete with `URLError.cancelled`. The resource timer continues while a delegate handles an event. The request idle timer runs while waiting for the network. The [delegate fixture](examples/ios-url-session-delegates/DelegateApp.swift) checks delivery, backpressure, and cancellation.
+
+The WASI `OperationQueue` schedules synchronous blocks serially and is shared by notifications and URLSession delegates. It can use a supplied `underlyingQueue` and supports queue suspension and `OperationQueue.current` inside a callback. The single-threaded guest accepts a concurrency setting of one or the default. QoS settings carry no scheduling priority in the browser. The session creates a serial queue when no queue is supplied. Completion-handler tasks deliver their buffered result on that queue.
+
+Fetch controls redirects, TLS, authentication, credentials, and caching. The task's request properties report the submitted request, and the response reports the final URL. In-flight task suspension, authentication and TLS delegate challenges, session invalidation, download and stream task conversion, and Foundation cache APIs are outside this subset. A response disposition that requests download or stream conversion completes with `URLError.unsupportedURL`.
+
+### Foundation notifications
+
+Use `import Foundation` with `NotificationCenter`'s block observers, `post`, and `removeObserver`. A center owns its registrations. Each block receives the original `Notification` with its name, object, and user info. A `nil` registration filter matches any name or sender. Object filters compare reference identity, so use a stable object for filtering. Swift values can be passed as payloads and read from `object` or `userInfo`. Filtered removal follows open-source Foundation and checks supplied names and senders against the token's original registration. Each post sees the registrations present when it starts, and a removed registration skips callbacks that have yet to start. [Swift 6.4.3 Foundation](https://github.com/swiftlang/swift-corelibs-foundation/blob/swift-6.4.3-RELEASE/Sources/Foundation/NSNotification.swift)
+
+Observers with `queue: nil` run synchronously. Explicit queues run inline on the current queue or an available private queue when Dispatch can enter it synchronously. A suspended queue, pending work, or a needed hop to the main executor can defer delivery until a later host turn. Deferred callbacks use the requested queue and respect earlier work and observer removal. The preview supports serial block operations on one browser thread.
+
+`NotificationCenter.publisher(for:object:)` supplies the same payload to Combine subscribers and SwiftUI's `.onReceive`. Each subscription delivers according to its own demand, drops events while demand is zero, and unregisters on cancellation. The Swift 6.4.3 WASI SDK routes typed messages independently of legacy notifications. [Notification preview](examples/ios-notifications)
+
+### Objective-C associations
+
+`import ObjectiveC` provides pointer-sized `Selector` keys and `objc_getAssociatedObject` and `objc_setAssociatedObject` for UIKit `UIResponder` instances, including views, scroll views, and view controllers. Set `nil` to remove one key. Retain policies keep the value alive until replacement, removal, or owner deallocation. The preview implements `.OBJC_ASSOCIATION_ASSIGN` as a zeroing weak reference to a class instance. [Object associations example](examples/uikit-object-associations/AssociationApp.swift)
+
+### Security keychain previews
+
+`import Security` supports `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`, and `SecItemDelete` for `kSecClassGenericPassword`. Add requires `Data` under `kSecValueData`. The pair of `kSecAttrService` and `kSecAttrAccount` identifies an item. Omitted service or account values default to empty strings on add and act as wildcards in a search. Adding an existing pair or updating into a duplicate returns `errSecDuplicateItem`. A search without matches returns `errSecItemNotFound`. [Apple Generic Password items](https://developer.apple.com/documentation/security/ksecclassgenericpassword)
+
+Copying defaults to one match and returns `Data` through an `AnyObject?` result when `kSecReturnData` is `true`. Combining `kSecReturnData` with `kSecMatchLimitAll` returns `errSecParam`. Add also accepts `kSecReturnData`. Update and delete default to all matches and accept `kSecMatchLimitOne` to act on a single match. [Apple keychain item queries](https://developer.apple.com/documentation/security/search-attribute-keys-and-values)
+
+On Apple platforms, Swift bridges the caller's `[String: Any]` query to Core Foundation. In the WASI guest, `Security.CFDictionary` is a Swift-only alias for `[String: Any]`, and the `kSec*` keys and values used as strings are Swift `String`s. With `import Foundation` and `import Security`, the same unqualified `query as CFDictionary` works on both platforms. WASI code that also explicitly imports `CoreFoundation` must qualify the alias as `Security.CFDictionary` when calling the preview subset. APIs that require `CoreFoundation.CFDictionary` still require the actual Core Foundation type.
+
+Each browser preview keeps its items in the current Wasm instance's memory. Reloading or opening another preview starts with an empty store. Live and exported previews use the same lifetime. The store has no browser storage, file, or host keychain integration. Use fixture data for browser previews. `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` is accepted as item metadata. Device lock state, access control, access groups, synchronization, and hardware-backed policies are outside this subset. Unsupported query options and invalid types return `errSecParam`.
+
+The fixture uses the same Swift source on the iOS SDK and in PilotClaw. [Keychain fixture](examples/ios-security/KeychainApp.swift)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-security
+```
+
+Open <http://127.0.0.1:8000/?app=ios> to try it.
+
+### Swift logging
+
+The WASI preview routes `import os` and `import OSLog` Logger messages to the browser console. The guest redacts private and sensitive interpolation before sending a record to the host.
+
 ### Dispatch in Swift previews
 
 Use `import Dispatch` in app and library sources. The WASI preview runs queue callbacks through the same host scheduler and main-executor context used by Swift tasks.

@@ -18,6 +18,12 @@ let package = Package(
         .library(name: "ImageIO", targets: ["ImageIO"]),
         .library(name: "Combine", targets: ["Combine"]),
         .library(name: "Dispatch", targets: ["PilotClawDispatch"]),
+        .library(name: "PilotClawFoundation", targets: ["PilotClawFoundation"]),
+        .library(name: "FoundationNetworking", targets: ["FoundationNetworking"]),
+        .library(name: "ObjectiveC", targets: ["ObjectiveC"]),
+        .library(name: "Security", targets: ["Security"]),
+        .library(name: "os", targets: ["os"]),
+        .library(name: "OSLog", targets: ["OSLog"]),
         .library(name: "SwiftData", targets: ["SwiftData"]),
         .library(name: "Kingfisher", targets: ["PilotClawStaticKingfisher"])
     ],
@@ -44,11 +50,25 @@ let package = Package(
         .target(name: "PilotClawDispatch", dependencies: ["PilotClawRuntime"], path: "Sources/Dispatch"),
         .target(name: "UIKit", dependencies: [
             "PilotClawRuntime", "PilotClawLayoutABI", "CoreGraphics", "QuartzCore",
-            .target(name: "PilotClawDispatch", condition: .when(platforms: [.wasi]))
+            .target(name: "PilotClawDispatch", condition: .when(platforms: [.wasi])),
+            .target(name: "ObjectiveC", condition: .when(platforms: [.wasi]))
         ]),
         .target(name: "QuartzCore", dependencies: ["CoreGraphics"]),
+        .target(name: "ObjectiveC"),
+        .target(name: "Security"),
+        .target(name: "os"),
+        .target(name: "OSLog", dependencies: ["os"]),
+        .target(name: "PilotClawFoundation", dependencies: [
+            "PilotClawRuntime", .target(name: "PilotClawDispatch", condition: .when(platforms: [.wasi]))
+        ]),
+        .target(name: "Combine", dependencies: [
+            .product(name: "OpenCombine", package: "OpenCombine"),
+            .target(name: "PilotClawFoundation", condition: .when(platforms: [.wasi]))
+        ]),
+        .target(name: "FoundationNetworking", dependencies: [
+            "PilotClawRuntime", .target(name: "PilotClawFoundation", condition: .when(platforms: [.wasi]))
+        ]),
         .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
-        .target(name: "Combine", dependencies: [.product(name: "OpenCombine", package: "OpenCombine")]),
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),
         .target(name: "ImageIO", dependencies: ["CoreGraphics"]),
