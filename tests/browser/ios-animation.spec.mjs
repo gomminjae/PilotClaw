@@ -79,6 +79,6 @@ test("keeps SwiftUI state and hit coordinates when display density changes", asy
     await expect(page.getByText("Hits: 1")).toBeVisible();
   }
 
-  await canvas.dispatchEvent("click", { clientX, clientY });
+  await page.mouse.click(clientX, clientY);
   await expect(page.getByText("Hits: 2")).toBeVisible();
 });

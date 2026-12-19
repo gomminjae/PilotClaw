@@ -257,6 +257,17 @@ extension VerticalAlignment {
 }
 
 @MainActor
+private protocol PreviewAspectRatio {
+    var aspectContent: any View { get }
+    var ratio: Double? { get }
+    var contentMode: ContentMode { get }
+}
+
+extension AspectRatioView: PreviewAspectRatio {
+    fileprivate var aspectContent: any View { content }
+}
+
+@MainActor
 private protocol PreviewFrame {
     var previewContent: any View { get }
     var previewFrame: FrameSpec { get }
@@ -725,9 +736,10 @@ private struct Render {
         case let representable as any UIViewControllerRepresentable:
             restoreState(of: view, identity: identity)
             return try renderUIViewController(representable, identity: identity, enabled: enabled)
-        case let ratio as AspectRatioView<Image>:
-            return try renderImage(ratio.content, id: id(for: identity), aspectRatio: ratio.ratio,
-                                   contentMode: ratio.contentMode == .fit ? "fit" : "fill")
+        case let aspect as any PreviewAspectRatio:
+            let child = try render(aspect.aspectContent, at: childPath, enabled: enabled, typography: typography)
+            return .aspectRatio(ratio: aspect.ratio, contentMode: aspect.contentMode == .fit ? "fit" : "fill",
+                                child: child)
         case let shape as any PreviewShape:
             return .shape(id: id(for: identity), spec: shape.previewShape,
                           rgba: shape.previewFill?.previewRGBA, stroke: shape.previewStroke)
@@ -740,7 +752,7 @@ private struct Render {
         case let clip as any PreviewClip:
             let id = id(for: identity)
             let child = try render(clip.previewContent, at: childPath, enabled: enabled, typography: typography)
-            return .clip(id: id, spec: clip.previewShape, child: child)
+            return .clip(id: id, spec: clip.previewShape, affectsHitTesting: false, child: child)
         case let modifier as any PreviewOpacity:
             let id = id(for: identity)
             let child = try render(modifier.opacityContent, at: childPath, enabled: enabled, typography: typography)
@@ -782,6 +794,8 @@ private struct Render {
             return try render(content, at: childPath, enabled: enabled, typography: typography)
         case let image as Image:
             return try renderImage(image, id: id(for: identity))
+        case let progress as PreviewProgress:
+            return try renderProgress(progress, identity: identity, path: path, enabled: enabled, typography: typography)
         case let text as Text:
             return .text(id: id(for: identity), label: text.content, font: typography.spec,
                          layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit))
@@ -1034,6 +1048,39 @@ private struct Render {
             restoreState(of: view, identity: identity)
             return try render(view.body, at: childPath, enabled: enabled, typography: typography)
         }
+    }
+
+    private mutating func renderProgress(
+        _ progress: PreviewProgress, identity: ViewIdentity, path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let environment = getCurrentEnvironment()
+        let fraction = progress.configuration.fractionCompleted
+        let diameter = progress.diameter(in: environment)
+        let dark = environment.colorScheme == .dark
+        let tint = (environment.previewTint ?? progress.tint)?.previewRGBA
+            ?? (progress.circular ? (dark ? [174, 174, 178, 255] : [142, 142, 147, 255])
+                                    : (dark ? [10, 132, 255, 255] : [0, 122, 255, 255]))
+        let indicator = Element.progressIndicator(
+            id: id(for: ViewIdentity(path: path.appending(.child(0)), type: PreviewProgress.self)),
+            diameter: diameter, fraction: fraction, rgba: tint
+        )
+        let labelInk: [UInt8] = dark ? [174, 174, 178, 255] : [142, 142, 147, 255]
+        var children = progress.circular ? [indicator] : []
+        if let label = progress.configuration.label, !(label.wrapped is EmptyView) {
+            let content = try render(label, at: path.appending(.child(1)), enabled: enabled, typography: typography)
+            children.append(progress.circular ? .foreground(rgba: labelInk, child: content) : content)
+        }
+        if !progress.circular { children.append(indicator) }
+        let alignment = progress.circular ? "center" : "start"
+        var content = Element.stack(axis: "vertical", alignment: alignment,
+                                    spacing: progress.circular ? 6.4 : 4, children: children)
+        if let current = progress.configuration.currentValueLabel, !(current.wrapped is EmptyView) {
+            let valueLabel = try render(current, at: path.appending(.child(2)), enabled: enabled,
+                                        typography: FontContext(font: .caption, weight: typography.weight))
+            content = .stack(axis: "vertical", alignment: alignment, spacing: progress.circular ? 2 : 4,
+                             children: [content, .accessibilityHidden(child: .foreground(rgba: labelInk, child: valueLabel))])
+        }
+        return .progress(id: id(for: identity), fraction: fraction, child: content)
     }
 
     mutating func presentModals(over root: Element, enabled: Bool = true) throws -> Element {
@@ -1362,7 +1409,7 @@ private struct Render {
                                       horizontalAlignment: horizontal, verticalAlignment: "center"), child: child)
     }
 
-    private func renderImage(_ image: Image, id: UInt32, aspectRatio: Double? = nil, contentMode: String? = nil) throws -> Element {
+    private func renderImage(_ image: Image, id: UInt32) throws -> Element {
         guard case .filePath(let path) = image.source else {
             throw PreviewFailure("Unsupported image source: \(image.source). Use a PNG or JPEG in Resources.")
         }
@@ -1375,7 +1422,7 @@ private struct Render {
         }
         let label: String? = if case .labeled(let text) = image.accessibility { text.content } else { nil }
         let element = Element.image(id: id, path: resource, resizable: image.isResizable,
-                                    aspectRatio: aspectRatio, contentMode: contentMode, templateForeground: templateForeground,
+                                    aspectRatio: nil, contentMode: nil, templateForeground: templateForeground,
                                     accessibilityLabel: label)
         if case .decorative = image.accessibility { return .accessibilityHidden(child: element) }
         return element

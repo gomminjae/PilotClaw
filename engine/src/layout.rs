@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
-    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, SliderRange,
-    StrokeSpec, UIViewProposal,
+    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, ProgressIndicator, Role, Scene, ShapeSpec,
+    SliderRange, StrokeSpec, UIViewProposal,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
@@ -38,6 +38,11 @@ enum Element {
         template_foreground: Option<[u8; 4]>,
         accessibility_label: Option<String>,
     },
+    AspectRatio {
+        ratio: Option<f64>,
+        content_mode: ContentMode,
+        child: Box<Element>,
+    },
     Shape {
         id: u32,
         spec: ShapeSpec,
@@ -47,6 +52,7 @@ enum Element {
     Clip {
         id: Option<u32>,
         spec: ShapeSpec,
+        affects_hit_testing: Option<bool>,
         child: Box<Element>,
     },
     ContentShape {
@@ -156,6 +162,16 @@ enum Element {
         layout: Option<TextLayoutSpec>,
         #[serde(default)]
         spans: Vec<TextSpan>,
+    },
+    Progress {
+        id: u32,
+        fraction: Option<f64>,
+        child: Box<Element>,
+    },
+    ProgressIndicator {
+        id: u32,
+        #[serde(flatten)]
+        indicator: ProgressIndicator,
     },
     Button {
         id: u32,
@@ -294,7 +310,7 @@ impl AccessibilityModifier {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum ContentMode {
     Fit,
@@ -377,6 +393,10 @@ enum Content<'a> {
         spec: ShapeSpec,
         child: Box<Layout<'a>>,
     },
+    Progress {
+        node: Node,
+        child: Box<Layout<'a>>,
+    },
     UiView {
         proposal: UIViewProposal,
         child: Box<Layout<'a>>,
@@ -394,6 +414,7 @@ enum Content<'a> {
     Clip {
         id: Option<u32>,
         spec: ShapeSpec,
+        affects_hit_testing: bool,
         child: Box<Layout<'a>>,
     },
     Transition(String, TransitionSpec, Box<Layout<'a>>),
@@ -472,7 +493,8 @@ impl Element {
             | Self::FixedSize { child, .. }
             | Self::Padding { child, .. }
             | Self::HitTestingDisabled { child }
-            | Self::Gesture { child, .. } => child.is_stack_divider(),
+            | Self::Gesture { child, .. }
+            | Self::AspectRatio { child, .. } => child.is_stack_divider(),
             _ => false,
         }
     }
@@ -480,6 +502,36 @@ impl Element {
     fn measure<'a>(self, proposal: Proposal<'a>) -> Result<Layout<'a>, String> {
         Ok(match self {
             Self::SafeAreaRoot { child } => child.measure(proposal)?,
+            Self::Progress {
+                id,
+                fraction,
+                child,
+            } => {
+                let child = child.measure(proposal)?;
+                let mut node = Node::new(id, String::new(), Role::Progress, true);
+                node.progress_fraction = fraction.map(|fraction| fraction.clamp(0.0, 1.0));
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Progress {
+                        node,
+                        child: Box::new(child),
+                    },
+                }
+            }
+            Self::ProgressIndicator { id, indicator } => {
+                let mut node = Node::new(id, String::new(), Role::Decoration, false);
+                let width = indicator
+                    .diameter
+                    .unwrap_or_else(|| proposal.width.unwrap_or(0.0));
+                let height = indicator.diameter.unwrap_or(4.0);
+                node.progress_indicator = Some(indicator);
+                Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(node),
+                }
+            }
             Self::Image {
                 id,
                 path,
@@ -527,6 +579,17 @@ impl Element {
                     content: Content::Leaf(node),
                 }
             }
+            Self::AspectRatio {
+                ratio,
+                content_mode,
+                child,
+            } => {
+                if proposal.width.is_none() && proposal.height.is_none() {
+                    return child.measure(proposal);
+                }
+                let ratio = aspect_ratio(ratio, &child, proposal)?;
+                child.measure(proposal.for_aspect_ratio(ratio, content_mode))?
+            }
             Self::Shape {
                 id,
                 spec,
@@ -558,7 +621,12 @@ impl Element {
                     content: Content::Leaf(node),
                 }
             }
-            Self::Clip { id, spec, child } => {
+            Self::Clip {
+                id,
+                spec,
+                affects_hit_testing,
+                child,
+            } => {
                 let child = child.measure(proposal)?;
                 Layout {
                     width: child.width,
@@ -566,6 +634,7 @@ impl Element {
                     content: Content::Clip {
                         id,
                         spec,
+                        affects_hit_testing: affects_hit_testing.unwrap_or(true),
                         child: Box::new(child),
                     },
                 }
@@ -1162,6 +1231,7 @@ fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
             node.shaped_label.height.max(44.0),
         ),
         Role::Decoration | Role::Image | Role::Slider => (44.0, 44.0),
+        Role::Progress => (0.0, 0.0),
     };
     Layout {
         width: width.min(available.unwrap_or(width)),
@@ -1213,6 +1283,37 @@ impl Proposal<'_> {
         }
     }
 
+    fn for_aspect_ratio(self, ratio: f64, mode: ContentMode) -> Self {
+        // A one-dimensional ideal has no finite fill that covers both axes.
+        // Keep its collapsed axis at zero and use the available length.
+        if ratio == 0.0 {
+            return self.with_length(Axis::Horizontal, Some(0.0));
+        }
+        if ratio == f64::INFINITY {
+            return self.with_length(Axis::Vertical, Some(0.0));
+        }
+        let from_width = |width: f64| (width, if width == 0.0 { 0.0 } else { width / ratio });
+        let from_height = |height: f64| (if height == 0.0 { 0.0 } else { height * ratio }, height);
+        let (width, height) = match (self.width, self.height) {
+            (None, None) => return self,
+            (Some(width), None) => from_width(width),
+            (None, Some(height)) => from_height(height),
+            (Some(width), Some(height)) => {
+                let by_width = from_width(width);
+                match mode {
+                    ContentMode::Fit if by_width.1 <= height => by_width,
+                    ContentMode::Fill if by_width.1 >= height => by_width,
+                    _ => from_height(height),
+                }
+            }
+        };
+        Self {
+            width: Some(width),
+            height: Some(height),
+            ..self
+        }
+    }
+
     fn inset(self, width: f64, height: f64) -> Self {
         Self {
             width: self.width.map(|p| (p - width).max(0.0)),
@@ -1220,6 +1321,28 @@ impl Proposal<'_> {
             ..self
         }
     }
+}
+
+fn aspect_ratio(
+    ratio: Option<f64>,
+    child: &Element,
+    proposal: Proposal<'_>,
+) -> Result<f64, String> {
+    if let Some(ratio) = ratio {
+        return if ratio.is_finite() && ratio > 0.0 {
+            Ok(ratio)
+        } else {
+            Err("Invalid SwiftUI aspect ratio.".into())
+        };
+    }
+
+    let ideal = child.clone().measure(proposal.for_fixed_size(true, true))?;
+    // The native modifier uses a square when both ideal dimensions are zero.
+    Ok(if ideal.width == 0.0 && ideal.height == 0.0 {
+        1.0
+    } else {
+        ideal.width / ideal.height
+    })
 }
 
 #[derive(Clone, Deserialize)]
@@ -1407,11 +1530,22 @@ impl Element {
             | Self::AccessibilityLabel { child, .. }
             | Self::Accessibility { child, .. }
             | Self::AccessibilityHidden { child }
+            | Self::Progress { child, .. }
             | Self::Offset { child, .. }
             | Self::Transition { child, .. }
             | Self::Opacity { child, .. }
             | Self::AnimationScope { child, .. }
             | Self::Layer { child, .. } => child.limits(axis, proposal),
+            Self::ProgressIndicator { indicator, .. } => {
+                if axis == Axis::Horizontal && indicator.diameter.is_none() {
+                    Limits {
+                        min: 0.0,
+                        max: f64::INFINITY,
+                    }
+                } else {
+                    Limits::fixed(indicator.diameter.unwrap_or(4.0))
+                }
+            }
             Self::Text {
                 label,
                 font,
@@ -1487,6 +1621,27 @@ impl Element {
             },
             Self::Toggle { .. } | Self::TextField { .. } | Self::Fill { .. } => Limits::fixed(44.0),
             Self::Frame { spec, child } => spec.along(axis).limits(child.limits(axis, proposal)),
+            Self::AspectRatio {
+                ratio,
+                content_mode,
+                child,
+            } => {
+                let mut limits = child.limits(axis, proposal);
+                let cross_proposal = proposal.with_length(axis, None);
+                if let Ok(ratio) = aspect_ratio(*ratio, child, proposal)
+                    && let Some(length) = cross_proposal
+                        .for_aspect_ratio(ratio, *content_mode)
+                        .along(axis)
+                    && length.is_finite()
+                {
+                    let length = length.clamp(limits.min, limits.max);
+                    match content_mode {
+                        ContentMode::Fit => limits.max = length,
+                        ContentMode::Fill => limits.min = length,
+                    }
+                }
+                limits
+            }
             Self::SafeAreaRoot { child } | Self::IgnoresSafeArea { child, .. } => {
                 child.limits(axis, proposal)
             }
@@ -1993,7 +2148,7 @@ impl Layout<'_> {
             Content::ContentShape { id, spec, child } => {
                 // A shape outside a recognizer constrains its existing content.
                 // It also supplies a replacement region to a recognizer applied later.
-                begin_clip(scene, id, bounds, spec, placement, false);
+                begin_clip(scene, id, bounds, spec, placement, false, true);
                 child.place(
                     left,
                     top,
@@ -2007,8 +2162,21 @@ impl Layout<'_> {
                     .paint_events
                     .push((scene.nodes.len(), PaintEvent::EndClip { paint: false }));
             }
-            Content::Clip { id, spec, child } if has_area => {
-                begin_clip(scene, id, bounds, spec, placement, true);
+            Content::Clip {
+                id,
+                spec,
+                affects_hit_testing,
+                child,
+            } if has_area => {
+                begin_clip(
+                    scene,
+                    id,
+                    bounds,
+                    spec,
+                    placement,
+                    true,
+                    affects_hit_testing,
+                );
                 child.place(left, top, scene, placement)?;
                 scene
                     .paint_events
@@ -2190,6 +2358,32 @@ impl Layout<'_> {
                     node.accessibility_hidden = true;
                 }
             }
+            Content::Progress { mut node, child } if has_area => {
+                node.bounds = bounds;
+                node.scroll_index = scroll_index;
+                node.scope = placement.scope;
+                node.opacity_group = placement.opacity;
+                node.hit_testing_disabled = true;
+                let index = scene.nodes.len();
+                scene.nodes.push(node);
+                child.place(left, top, scene, placement)?;
+                let (progress, children) = scene.nodes[index..].split_at_mut(1);
+                let labels: Vec<_> = children
+                    .iter_mut()
+                    .filter(|child| child.role == Role::Text)
+                    .filter_map(Node::merge_accessible_label)
+                    .collect();
+                progress[0].label = Some(if labels.is_empty() {
+                    if progress[0].progress_fraction.is_some() {
+                        "Progress"
+                    } else {
+                        "Loading"
+                    }
+                    .into()
+                } else {
+                    labels.join(" ")
+                });
+            }
             Content::HitTestingDisabled(child) => {
                 let start = scene.nodes.len();
                 let first_viewport = scene.scroll_viewports.len();
@@ -2253,7 +2447,15 @@ impl Layout<'_> {
                     });
                 }
                 scene.scroll_viewports.push(viewport);
-                begin_clip(scene, None, bounds, ShapeSpec::default(), placement, true);
+                begin_clip(
+                    scene,
+                    None,
+                    bounds,
+                    ShapeSpec::default(),
+                    placement,
+                    true,
+                    true,
+                );
                 let x = if axis.horizontal() {
                     0.0
                 } else {
@@ -2301,16 +2503,9 @@ impl Layout<'_> {
                 let mut text = Vec::new();
                 for node in label {
                     match (node.role, node.accessibility_only) {
-                        (Role::Text | Role::Image, _) | (Role::Decoration, true) => {
-                            if !node.accessibility_hidden && !node.accessibility_suppressed {
-                                text.extend(
-                                    node.accessibility_label
-                                        .as_deref()
-                                        .or(node.label.as_deref())
-                                        .filter(|label| !label.is_empty()),
-                                );
-                            }
-                            node.merged_button_label = true;
+                        (Role::Text | Role::Image | Role::Progress, _)
+                        | (Role::Decoration, true) => {
+                            text.extend(node.merge_accessible_label());
                         }
                         (Role::Decoration, false) => {}
                         _ => {
@@ -2449,6 +2644,7 @@ fn begin_clip(
     shape: ShapeSpec,
     placement: Placement,
     paint: bool,
+    affects_hit_testing: bool,
 ) {
     scene.paint_events.push((
         scene.nodes.len(),
@@ -2460,6 +2656,126 @@ fn begin_clip(
             scope: placement.scope,
             translation: ScrollOffset::default(),
             paint,
+            affects_hit_testing,
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::{ImageResource, Raster};
+
+    #[test]
+    fn aspect_ratio_reproposes_size_and_reports_the_child_response() {
+        let images = ImageResources::new();
+        let fonts = FontResources::default();
+        let mut proposal = Proposal {
+            width: None,
+            height: None,
+            stack_axis: None,
+            images: &images,
+            fonts: &fonts,
+            foreground: None,
+        };
+        let measure = |ratio, content_mode, fixed: bool, proposal| {
+            let child = Element::Frame {
+                spec: FrameSpec {
+                    horizontal: FrameDimension {
+                        fixed: fixed.then_some(40.0),
+                        ideal: Some(40.0),
+                        minimum: None,
+                        maximum: None,
+                        unbounded: false,
+                    },
+                    vertical: FrameDimension {
+                        fixed: fixed.then_some(20.0),
+                        ideal: Some(20.0),
+                        minimum: None,
+                        maximum: None,
+                        unbounded: false,
+                    },
+                    horizontal_alignment: Alignment::Center,
+                    vertical_alignment: Alignment::Center,
+                },
+                child: Box::new(Element::Color {
+                    id: 1,
+                    rgba: [0; 4],
+                }),
+            };
+            let aspect = Element::AspectRatio {
+                ratio,
+                content_mode,
+                child: Box::new(child),
+            };
+            let layout = aspect.measure(proposal).unwrap();
+            (layout.width, layout.height)
+        };
+
+        for mode in [ContentMode::Fit, ContentMode::Fill] {
+            assert_eq!(measure(Some(3.0), mode, false, proposal), (40.0, 20.0));
+            proposal.width = Some(100.0);
+            assert_eq!(measure(None, mode, false, proposal), (100.0, 50.0));
+            proposal.width = None;
+            proposal.height = Some(80.0);
+            assert_eq!(measure(Some(1.5), mode, false, proposal), (120.0, 80.0));
+            proposal.height = None;
+        }
+
+        proposal.width = Some(100.0);
+        proposal.height = Some(80.0);
+        assert_eq!(
+            measure(None, ContentMode::Fit, false, proposal),
+            (100.0, 50.0)
+        );
+        assert_eq!(
+            measure(None, ContentMode::Fill, false, proposal),
+            (160.0, 80.0)
+        );
+        assert_eq!(
+            measure(Some(1.0), ContentMode::Fill, true, proposal),
+            (40.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn aspect_ratio_infers_image_size_in_points_from_catalog_metadata() {
+        let path = "Resources/Cover".to_owned();
+        let images = ImageResources::from([(
+            path.clone(),
+            ImageResource::Raster(Raster {
+                pixels: (120, 90),
+                catalog_size: Some((40.0, 20.0)),
+            }),
+        )]);
+        let fonts = FontResources::default();
+        let proposal = Proposal {
+            width: Some(120.0),
+            height: Some(120.0),
+            stack_axis: None,
+            images: &images,
+            fonts: &fonts,
+            foreground: None,
+        };
+        let image = |resizable| Element::Image {
+            id: 1,
+            path: path.clone(),
+            resizable,
+            aspect_ratio: None,
+            content_mode: None,
+            template_foreground: None,
+            accessibility_label: None,
+        };
+        let plain = image(false).measure(proposal).unwrap();
+        assert_eq!((plain.width, plain.height), (40.0, 20.0));
+
+        let fit = Element::AspectRatio {
+            ratio: None,
+            content_mode: ContentMode::Fit,
+            child: Box::new(image(true)),
+        }
+        .measure(proposal)
+        .unwrap();
+        assert_eq!((fit.width, fit.height), (120.0, 60.0));
+    }
 }

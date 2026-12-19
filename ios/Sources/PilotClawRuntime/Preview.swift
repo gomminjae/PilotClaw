@@ -10,7 +10,8 @@ package indirect enum Element: Encodable {
     case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?, templateForeground: [UInt8]? = nil,
                accessibilityLabel: String? = nil)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
-    case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
+    case aspectRatio(ratio: Double?, contentMode: String, child: Element)
+    case clip(id: UInt32? = nil, spec: ShapeSpec, affectsHitTesting: Bool = true, child: Element)
     case contentShape(id: UInt32, spec: ShapeSpec, child: Element)
     case accessibility(id: UInt32, modifier: AccessibilityModifier, child: Element)
     case accessibilityHidden(child: Element)
@@ -25,6 +26,8 @@ package indirect enum Element: Encodable {
     case foreground(rgba: [UInt8], child: Element)
     case background(id: UInt32, rgba: [UInt8], child: Element)
     case text(id: UInt32, label: String, ink: [UInt8]? = nil, font: FontSpec? = nil, layout: TextLayoutSpec? = nil, spans: [TextSpan]? = nil)
+    case progress(id: UInt32, fraction: Double?, child: Element)
+    case progressIndicator(id: UInt32, diameter: Double?, fraction: Double?, rgba: [UInt8])
     case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil, labelFrame: FrameSpec? = nil, font: FontSpec? = nil, plain: Bool? = nil)
     case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil, child: Element)
     case grid(columns: [GridColumn], alignment: String, spacing: Double, children: [Element])

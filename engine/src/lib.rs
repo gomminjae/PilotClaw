@@ -22,6 +22,7 @@ pub enum Role {
     Toggle,
     TextField,
     Slider,
+    Progress,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -232,6 +233,7 @@ enum PaintEvent {
         scope: Option<usize>,
         translation: ScrollOffset,
         paint: bool,
+        affects_hit_testing: bool,
     },
     EndClip {
         paint: bool,
@@ -402,11 +404,13 @@ pub struct Node {
     #[serde(skip)]
     gesture: Option<GestureRegion>,
     #[serde(skip)]
-    merged_button_label: bool,
+    merged_label: bool,
     pub checked: Option<bool>,
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<SliderRange>,
+    #[serde(rename = "progressFraction", skip_serializing_if = "Option::is_none")]
+    progress_fraction: Option<f64>,
     #[serde(rename = "webView", default, skip_serializing_if = "Option::is_none")]
     web_view: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,6 +421,16 @@ pub struct Node {
     shaped_label: std::sync::Arc<ShapedLabel>,
     #[serde(skip)]
     shape: Option<PaintShape>,
+    #[serde(skip)]
+    progress_indicator: Option<ProgressIndicator>,
+}
+
+#[derive(Clone, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct ProgressIndicator {
+    diameter: Option<f64>,
+    fraction: Option<f64>,
+    rgba: [u8; 4],
 }
 
 #[derive(Serialize)]
@@ -605,7 +619,12 @@ impl Scene {
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
         self.pointer_hits(x, y)
-            .filter(|node| !matches!(node.role, Role::Text | Role::Image | Role::Decoration))
+            .filter(|node| {
+                !matches!(
+                    node.role,
+                    Role::Text | Role::Image | Role::Decoration | Role::Progress
+                )
+            })
             .last()
             .and_then(|node| node.enabled.then_some(node.id))
     }
@@ -648,16 +667,18 @@ impl Scene {
                             shape,
                             scroll_index,
                             translation,
+                            affects_hit_testing,
                             ..
                         } => {
                             let offset = viewport_offset(&offsets, *scroll_index);
                             clips.push(
                                 clips.last().copied().unwrap_or(true)
-                                    && shape.contains(
-                                        bounds.translated(*translation),
-                                        x + offset.x,
-                                        y + offset.y,
-                                    ),
+                                    && (!affects_hit_testing
+                                        || shape.contains(
+                                            bounds.translated(*translation),
+                                            x + offset.x,
+                                            y + offset.y,
+                                        )),
                             );
                         }
                         PaintEvent::EndClip { .. } => {
@@ -668,8 +689,10 @@ impl Scene {
                 }
                 if node.hit_testing_disabled
                     || !clips.last().copied().unwrap_or(true)
-                    || (matches!(node.role, Role::Text | Role::Image | Role::Decoration)
-                        && node.gesture.is_none())
+                    || (matches!(
+                        node.role,
+                        Role::Text | Role::Image | Role::Decoration | Role::Progress
+                    ) && node.gesture.is_none())
                 {
                     return None;
                 }
@@ -697,6 +720,20 @@ impl Node {
 
     fn visual_bounds(&self) -> Bounds {
         self.bounds.translated(self.translation)
+    }
+
+    fn merge_accessible_label(&mut self) -> Option<&str> {
+        let visible =
+            !self.accessibility_hidden && !self.merged_label && !self.accessibility_suppressed;
+        self.merged_label = true;
+        if visible {
+            self.accessibility_label
+                .as_deref()
+                .or(self.label.as_deref())
+                .filter(|label| !label.is_empty())
+        } else {
+            None
+        }
     }
 
     fn new(id: u32, label: String, role: Role, enabled: bool) -> Self {
@@ -727,7 +764,7 @@ impl Node {
             hit_regions: None,
             gesture_parent: None,
             gesture: None,
-            merged_button_label: false,
+            merged_label: false,
             rgb,
             alpha: None,
             ink: None,
@@ -735,6 +772,7 @@ impl Node {
             checked: None,
             value: None,
             range: None,
+            progress_fraction: None,
             web_view: None,
             image: None,
             image_tint: None,
@@ -747,11 +785,12 @@ impl Node {
             translation: ScrollOffset::default(),
             shaped_label: Default::default(),
             shape: None,
+            progress_indicator: None,
         }
     }
 
     fn is_accessibility_element(&self) -> bool {
-        (self.role != Role::Decoration || self.accessibility_only) && !self.merged_button_label
+        (self.role != Role::Decoration || self.accessibility_only) && !self.merged_label
     }
 
     fn is_accessibility_root(&self) -> bool {
@@ -1361,10 +1400,10 @@ mod tests {
             panic!("The canvas should retain every node");
         };
         assert_eq!(button.label.as_deref(), Some("Export"));
-        assert!(label.merged_button_label);
-        assert!(decoration.merged_button_label && decoration.accessibility_hidden);
+        assert!(label.merged_label);
+        assert!(decoration.merged_label && decoration.accessibility_hidden);
         assert_eq!(decoration.label.as_deref(), Some("Decorative"));
-        assert!(hidden.accessibility_hidden && !hidden.merged_button_label);
+        assert!(hidden.accessibility_hidden && !hidden.merged_label);
         assert_eq!(
             scene.hit_test(hidden.bounds.left + 1.0, hidden.bounds.top + 1.0),
             Some(4)
@@ -1395,7 +1434,7 @@ mod tests {
             panic!("The render should include all three images and the button");
         };
         assert_eq!(button.label.as_deref(), Some("Open tile"));
-        assert!(icon.merged_button_label);
+        assert!(icon.merged_label);
         assert!(illustration.role == Role::Image);
         assert_eq!(
             illustration.accessibility_label.as_deref(),
@@ -1414,6 +1453,52 @@ mod tests {
             ),
             Some(1)
         );
+    }
+
+    #[test]
+    fn progress_layout_keeps_indicators_intrinsic_or_fills_the_proposed_width() {
+        let scene = Scene::from_tree(
+            r#"{"stack":{"axis":"vertical","alignment":"center","spacing":6,"children":[
+                {"progress":{"id":1,"child":{"progressIndicator":{"id":2,"diameter":20,"rgba":[0,0,0,255]}}}},
+                {"progress":{"id":3,"fraction":0.25,"child":{"progressIndicator":{"id":4,"fraction":0.25,"rgba":[0,122,255,255]}}}}
+            ]}}"#,
+            200,
+            80,
+        )
+        .unwrap();
+        let [loading, spinner, progress, track] = scene.nodes() else {
+            panic!("Each progress view should have one visual and one accessibility node");
+        };
+        assert_eq!(loading.label.as_deref(), Some("Loading"));
+        assert_eq!(loading.progress_fraction, None);
+        assert_eq!(spinner.bounds.right - spinner.bounds.left, 20.0);
+        assert_eq!(spinner.bounds.bottom - spinner.bounds.top, 20.0);
+        assert_eq!(progress.label.as_deref(), Some("Progress"));
+        assert_eq!(progress.progress_fraction, Some(0.25));
+        assert_eq!(track.bounds.right - track.bounds.left, 200.0);
+        assert_eq!(track.bounds.bottom - track.bounds.top, 4.0);
+        assert_eq!(scene.hit_test(100.0, track.bounds.top + 2.0), None);
+    }
+
+    #[test]
+    fn progress_in_a_button_merges_its_label_once_and_preserves_hit_testing() {
+        let scene = Scene::from_tree(
+            r#"{"buttonContent":{"id":1,"enabled":true,"plain":true,"child":
+                {"progress":{"id":2,"child":{"stack":{"axis":"vertical","alignment":"center","spacing":6,"children":[
+                    {"progressIndicator":{"id":3,"diameter":20,"rgba":[0,0,0,255]}},
+                    {"text":{"id":4,"label":"Loading invoices"}}
+                ]}}}}
+            }}"#,
+            200,
+            80,
+        )
+        .unwrap();
+        let [button, progress, _, title] = scene.nodes() else {
+            panic!("The progress view and its title should still paint");
+        };
+        assert_eq!(button.label.as_deref(), Some("Loading invoices"));
+        assert!(progress.merged_label && title.merged_label);
+        assert_eq!(scene.hit_test(100.0, 40.0), Some(1));
     }
 
     #[test]
