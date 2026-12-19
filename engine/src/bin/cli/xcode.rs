@@ -331,6 +331,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     Ok(Sources {
         root: scope.to_owned(),
         app: app.ok_or("Missing imported Xcode application module.")?,
+        target_name: Some(name.to_owned()),
         libraries,
         catalogs: Some(catalogs),
         font_paths: Some(fonts),

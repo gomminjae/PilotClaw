@@ -45,6 +45,8 @@ Each `run` serves its own build from a temporary directory. It defaults to port 
 
 Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
+On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when the Xcode selected by `xcode-select` or `DEVELOPER_DIR` provides `FoundationMacros` and `swift-plugin-server`. Try the [filtering example](examples/ios-foundation-macros/FoundationMacrosApp.swift) with `pilotclaw run examples/ios-foundation-macros`. Ordinary Wasm previews can run without Xcode.
+
 ### Xcode projects
 
 On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
@@ -100,6 +102,12 @@ SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-layout 8017
 ```
+
+In a `GeometryReader` builder, `proxy.size` is the reader's laid-out size in points. The reader takes the proposed length on each finite axis and uses a 10-point ideal length on an unspecified axis, such as the scrolling axis inside a `ScrollView`. Its content starts at the top-leading corner. `frame(in: .local)` uses a zero origin. `frame(in: .global)` uses the preview's origin and includes ancestor placement and scroll offsets.
+
+`proxy.safeAreaInsets` reports the reader's laid-out safe area. An explicit environment override takes precedence. Geometry builders receive layout frames, with animation interpolating the presentation separately. See the [geometry reader example and compatibility checks](examples/ios-geometry-reader/README.md).
+
+Use `.ignoresSafeArea` or `.edgesIgnoringSafeArea` to extend content into selected safe-area edges and `.safeAreaInset` to reserve edge space. The browser preview accepts container insets in logical points through `safeArea=top,leading,bottom,trailing`. The default browser host supplies zero system and keyboard insets. See the [asymmetric safe-area fixture and native measurements](examples/ios-safe-area/README.md).
 
 For a standalone preview, place PNG and JPEG files under `Resources/` in the app source directory. Use `Image("cover")` for an unambiguous asset name or `Image(resource: "cover.png")` to name a file explicitly. Images use their intrinsic dimensions and preserve transparency. Use `.resizable().frame(width:height:)` when the image should fill a fixed size. Use `.scaledToFit()` to preserve its proportions inside a different-sized frame. The image resources ship with both `run` and `export`.
 
@@ -179,6 +187,20 @@ Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to an
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
+```
+
+Use `.opacity(_:)` to fade a view. PilotClaw composites canvas content in the modified subtree as a layer, and nested layers multiply. Use `withAnimation` or an enclosing `.animation(_:value:)` to interpolate changes. A fully transparent view keeps its layout and accessibility elements and lets pointer events pass through. [Apple opacity documentation](https://developer.apple.com/documentation/swiftui/view/opacity%28_%3A%29)
+
+SwiftUI browser previews animate insertion and removal with `.transition(.opacity)` and `.transition(.move(edge:))`. Combine them with `.combined(with:)`. Use `withAnimation` or attach `.animation(_:value:)` to a container that remains present when its children change. Removed views leave hit testing and accessibility immediately, while the renderer finishes drawing their transition. [Apple SwiftUI transitions](https://developer.apple.com/documentation/swiftui/anytransition)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-transitions 8134
+```
+
+An animated update can also change the solid `.fill(Color)` of a retained SwiftUI shape. The preview interpolates the fill and alpha together in Oklab. A new target starts from the onscreen color if the fill is already animating. The same animation scopes and timing curves apply to the fill and the shape's geometry.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-paint-animation 8160
 ```
 
 Read the browser's motion preference through `@Environment(\.accessibilityReduceMotion)`. SwiftUI updates when the preference changes, so views can adjust their own movement. Use `.accessibilityHidden(true)` to omit a view from accessibility and keyboard navigation while keeping its drawing and pointer interactions. [Apple accessibility modifiers](https://developer.apple.com/documentation/swiftui/view-accessibility)
@@ -284,6 +306,20 @@ Host timer resolution, browser throttling, and work already running can delay ca
 
 The same [Dispatch fixture](examples/ios-dispatch/DispatchApp.swift) type-checks with the Apple iOS SDK and runs in PilotClaw's live and exported previews.
 
+### SwiftData
+
+On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. PilotClaw uses the plugins and host server from the same selected Xcode. Run `pilotclaw run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
+
+Define final `@Model` classes with scalar fields, optional scalar fields, and `@Transient` properties. The store supports Boolean and numeric values, strings, dates, UUIDs, URLs, and data. Create a `ModelContainer` for your model types or a `Schema`, and use `ModelContext(container)` for inserts, property changes, deletes, and fetches with Foundation predicates and sort descriptors. The default configuration saves rows and their identifiers across browser reloads. Pass `ModelConfiguration(isStoredInMemoryOnly: true)` for an isolated store that starts empty in each container and disappears on reload. The [persistence example](examples/ios-swiftdata-persistence/PersistenceApp.swift) uses both the default and named browser stores.
+
+Each context has its own model instances. Repeated fetches keep model identity and refresh committed fields while preserving local edits. Fetches include pending changes by default. Set `FetchDescriptor.includePendingChanges` to `false` to filter and sort against saved values. A failed `save()` preserves the committed rows and leaves the changes pending. `rollback()` discards pending inserts and deletes and restores committed fields.
+
+Browser stores use `localStorage` in the current browser profile and origin (scheme, host, and port), subject to browser storage partitioning and site-data settings. Within an origin, a build uses the canonical source path and selected target to identify the app. Rebuilding or exporting the same input on the same origin reuses its stores. Moving the source, choosing another target, or changing the origin selects different storage. Each app can use separate stores by configuration name, or by the explicit configuration URL when supplied. A URL selects a browser store key and performs no file I/O.
+
+Each store holds up to 1 MiB of UTF-8 snapshot data, subject to the browser's shared origin quota. Encoded store keys are limited to 4 KiB. Browser storage requires a secure context with Web Locks and access to `localStorage`. The first open preview holds the app's write lock. Other tabs can fetch committed rows, and must reopen after the writer closes to save. The CLI's `compat` check uses a fresh process-local store each time. [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) · [Web Storage](https://html.spec.whatwg.org/multipage/webstorage.html)
+
+The preview supports one configuration per container and requires stored entity names, property names, and property types to match the saved schema. Unavailable storage, corruption, schema or format version changes, writer conflicts, and quota failures surface as errors. The browser format is specific to PilotClaw and has no migration or native SwiftData store interchange. Relationships, collections, schema annotations such as `@Attribute` and `@Relationship`, inheritance, CloudKit, autosave, and SwiftUI `@Query` integration are outside this preview API. Observation tracks direct model property access and writes. Fetch and rollback refresh model values without publishing changes.
+
 ### UIKit
 
 `UIImage(named:)` loads a bundled image for `UIImageView`. Image views use the image's intrinsic size in Auto Layout and honor `contentMode` and `clipsToBounds`. See [the UIKit image preview](examples/uikit-images/ImagesApp.swift).
@@ -349,6 +385,8 @@ Upload the entire export directory to your static host and point the blog's ifra
 
 Git worktrees of the same repository share the Rust Wasm build cache under `pilotclaw/wasm-target` in the Git common directory. When you switch worktrees, PilotClaw rebuilds its own crates and reuses compiled dependencies. With `CARGO_TARGET_DIR` set, PilotClaw uses its `pilotclaw-wasm` subdirectory instead.
 
+The preview CLI prepares the pinned SwiftOpenUI dependency and applies the patches in `ios/patches` in filename order. It caches the result under `ios/.build`. For a direct SwiftPM build, set `PILOTCLAW_SWIFTOPENUI_PATH` to the path printed by `python3 scripts/prepare_swift_open_ui.py`.
+
 Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `pilotclaw run` keeps only the files served by the preview until the server stops. `pilotclaw export` keeps the requested standalone output.
 
 ## Check app compatibility
@@ -357,7 +395,7 @@ Local Rust builds keep source line information for stack traces and disable incr
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/uikit-guests --json
 ```
 
-`compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
+`compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. The first-screen check and the browser each allow up to four feedback passes to resolve geometry readers and UIKit view proposals. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
 
 The [Apple framework compatibility baseline](examples/apple-framework-compat/README.md) compares Apple SDK type-checking with `compat --json` for Foundation, CoreGraphics, and Combine.
 

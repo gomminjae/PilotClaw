@@ -3,9 +3,14 @@
 #if os(WASI)
 import Combine
 @_exported import typealias Combine.Published
+@_exported import struct CoreGraphics.CGAffineTransform
+@_exported import func CoreGraphics.CGPointMake
+@_exported import func CoreGraphics.CGRectMake
+@_exported import func CoreGraphics.CGSizeMake
 @_exported import UIKit
 @_exported import class Foundation.NotificationCenter
 @_exported import struct Foundation.Notification
+@_exported import typealias Foundation.TimeInterval
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject

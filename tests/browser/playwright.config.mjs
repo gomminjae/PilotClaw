@@ -82,17 +82,6 @@ export default defineConfig({
     previewProject("ios-task-lifecycle", 8038, { exported: true }),
     previewProject("ios-fonts", 8028, process.platform === "darwin" ? { target: "FontPreview" } : {}),
     previewProject("ios-fonts", 8029, { exported: true }),
-    previewProject("ios-url-session", 8124),
-    previewProject("ios-url-session", 8125, { exported: true }),
-    previewProject("ios-url-session-delegates", 8151),
-    previewProject("ios-url-session-delegates", 8152, { exported: true }),
-    previewProject("ios-notifications", 8161),
-    previewProject("ios-notifications", 8162, { exported: true }),
-    previewProject("uikit-object-associations", 8158),
-    previewProject("uikit-object-associations", 8159, { exported: true }),
-    previewProject("ios-oslog", 8119),
-    previewProject("ios-security", 8127),
-    previewProject("ios-security", 8128, { exported: true }),
     ...(process.platform === "darwin" ? [
       previewProject("xcode-preview", 8020, { target: "TargetPreview" }),
       previewProject("xcode-dependencies", 8026, { target: "DependencyPreview" }),
@@ -101,21 +90,51 @@ export default defineConfig({
         input: "examples/xcode-dependencies/DependencyPreview.xcworkspace",
       }),
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
+      previewProject("ios-foundation-macros", 8119, { exported: true }),
+      previewProject("ios-swiftdata", 8122, { exported: true }),
+      previewProject("ios-swiftdata-persistence", 8123, {
+        exported: true,
+        alternateInput: "examples/ios-swiftdata-persistence/PersistenceApp.swift",
+      }),
     ] : []),
     previewProject("ios-list", 8118),
     previewProject("ios-module-exports", 8140),
     previewProject("ios-module-exports", 8141, { exported: true }),
     previewProject("ios-dispatch", 8145),
     previewProject("ios-dispatch", 8146, { exported: true }),
+    previewProject("ios-transitions", 8134),
+    previewProject("ios-transitions", 8135, { exported: true }),
+    previewProject("ios-paint-animation", 8160),
+    previewProject("ios-paint-animation", 8161, { exported: true }),
+    previewProject("ios-opacity", 8162, { exported: true }),
+    previewProject("ios-safe-area", 8163),
+    previewProject("ios-safe-area", 8164, { exported: true }),
+    previewProject("ios-geometry-reader", 8125),
+    previewProject("ios-geometry-reader", 8126, { exported: true }),
+    previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
+    previewProject("ios-affine-transform", 8122, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
+    previewProject("ios-url-session", 8720),
+    previewProject("ios-url-session", 8721, { exported: true }),
+    previewProject("ios-url-session-delegates", 8722),
+    previewProject("ios-url-session-delegates", 8723, { exported: true }),
+    previewProject("ios-notifications", 8724),
+    previewProject("ios-notifications", 8725, { exported: true }),
+    previewProject("uikit-object-associations", 8726),
+    previewProject("uikit-object-associations", 8727, { exported: true }),
+    previewProject("ios-oslog", 8728),
+    previewProject("ios-security", 8729),
+    previewProject("ios-security", 8730, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
-function previewProject(example, port, { exported = false, target, input, staticKingfisher = false } = {}) {
+function previewProject(example, port, { exported = false, target, input, staticKingfisher = false, alternateInput } = {}) {
   const baseURL = `http://127.0.0.1:${port}`;
   const source = input ?? (target ? `examples/${example}/${target}.xcodeproj` : `examples/${example}`);
   const selectTarget = target ? ` --target ${target}` : "";
   const compatibility = staticKingfisher ? " --static-kingfisher" : "";
   const output = `"$PILOTCLAW_SMOKE_TMPDIR/export-${example}"`;
+  const cli = 'TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw --';
+  const alternate = alternateInput ? ` && ${cli} export ${alternateInput} ${output}/other` : "";
   return {
     name: exported ? `${example}-export` : example,
     testMatch: `**/${example}.spec.mjs`,
@@ -123,8 +142,8 @@ function previewProject(example, port, { exported = false, target, input, static
     webServer: {
       name: `${example} startup`,
       command: exported
-        ? `TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- export ${source} ${output}${selectTarget}${compatibility} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
-        : `TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run ${source} ${port}${selectTarget}${compatibility}`,
+        ? `${cli} export ${source} ${output}${selectTarget}${compatibility}${alternate} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
+        : `${cli} run ${source} ${port}${selectTarget}${compatibility}`,
       cwd: workspace,
       url: exported ? `${baseURL}/` : `${baseURL}/?app=ios`,
       reuseExistingServer: false,

@@ -15,6 +15,8 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
     #[cfg(target_os = "macos")]
+    mod apple_host_macros;
+    #[cfg(target_os = "macos")]
     mod asset_catalog;
     #[cfg(target_os = "macos")]
     mod xcode;
@@ -23,11 +25,12 @@ mod cli {
     use pilotclaw_layout::text::FontResources;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::env;
     use std::error::Error;
     use std::fs;
-    use std::io::BufReader;
+    use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::process::{self, Command, ExitCode, Output, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,6 +92,7 @@ finally:
     struct Sources {
         root: PathBuf,
         app: SwiftModule,
+        target_name: Option<String>,
         libraries: Vec<SwiftModule>,
         #[cfg(target_os = "macos")]
         catalogs: Option<Vec<PathBuf>>,
@@ -158,6 +162,7 @@ finally:
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ImageIndex<'a> {
+        preview_storage_id: String,
         files: &'a [PublishedImage],
         names: std::collections::BTreeMap<String, raster::NamedImage<'a>>,
         fonts: &'a [PathBuf],
@@ -298,7 +303,8 @@ finally:
         let mut phase = "source";
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
-            let mut sources = sources(&source.canonicalize()?, target.as_deref(), &scratch.0)?;
+            let input = source.canonicalize()?;
+            let mut sources = sources(&input, target.as_deref(), &scratch.0)?;
             if static_kingfisher {
                 sources
                     .libraries
@@ -342,6 +348,7 @@ finally:
             fs::write(
                 &index,
                 serde_json::to_vec(&ImageIndex {
+                    preview_storage_id: preview_storage_id(&input, sources.target_name.as_deref()),
                     files: &images.manifest,
                     names,
                     fonts: &fonts.paths,
@@ -500,6 +507,7 @@ finally:
             "downloads.js",
             "guest.js",
             "swift-tasks.mjs",
+            "swiftdata-store.mjs",
         ] {
             fs::copy(web.join(file), preview.join(file))?;
         }
@@ -507,6 +515,16 @@ finally:
         fs::rename(&preview, output)
             .map_err(|error| format!("Could not export to {}. {error}", output.display()))?;
         Ok(size)
+    }
+
+    fn preview_storage_id(input: &Path, target_name: Option<&str>) -> String {
+        // Source content and the output path can change between builds of the same app.
+        // Publish the digest so exported previews do not expose the local source path.
+        let mut hash = Sha256::new();
+        hash.update(input.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(target_name.unwrap_or_default().as_bytes());
+        format!("{:x}", hash.finalize())
     }
 
     fn sources(input: &Path, target: Option<&str>, scratch: &Path) -> Result<Sources> {
@@ -539,6 +557,7 @@ finally:
             return Ok(Sources {
                 root,
                 app: SwiftModule::standalone(vec![path]),
+                target_name: None,
                 libraries: Vec::new(),
                 #[cfg(target_os = "macos")]
                 catalogs: None,
@@ -549,7 +568,7 @@ finally:
             });
         }
 
-        let (root, entries, exclude) = if input.join("Package.swift").is_file() {
+        let (root, entries, exclude, target_name) = if input.join("Package.swift").is_file() {
             let output = Command::new("swift")
                 .args(["package", "--package-path"])
                 .arg(input)
@@ -575,7 +594,7 @@ finally:
                 .join(
                     target
                         .path
-                        .unwrap_or_else(|| Path::new("Sources").join(target.name)),
+                        .unwrap_or_else(|| Path::new("Sources").join(&target.name)),
                 )
                 .canonicalize()?;
             if !root.starts_with(input) {
@@ -587,9 +606,10 @@ finally:
                 root,
                 target.sources.unwrap_or_else(|| vec![PathBuf::from(".")]),
                 target.exclude,
+                Some(target.name),
             )
         } else {
-            (input.to_owned(), vec![PathBuf::from(".")], Vec::new())
+            (input.to_owned(), vec![PathBuf::from(".")], Vec::new(), None)
         };
 
         let mut paths = Vec::new();
@@ -608,6 +628,7 @@ finally:
         Ok(Sources {
             root,
             app: SwiftModule::standalone(paths),
+            target_name,
             libraries: Vec::new(),
             #[cfg(target_os = "macos")]
             catalogs: None,
@@ -839,6 +860,7 @@ finally:
                 r#".product(name: "os", package: "ios")"#.to_owned(),
                 r#".product(name: "OSLog", package: "ios")"#.to_owned(),
                 r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
+                r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
                 && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
@@ -859,8 +881,9 @@ finally:
             } else {
                 "target"
             };
-            // Supply the preview-only Foundation APIs through generated WASI
-            // targets so existing source can keep its Apple imports.
+            // Apple's Foundation exposes Dispatch to each importing file. The
+            // WASI SDK's Foundation is already built, so supply Dispatch in
+            // the generated targets without replacing Foundation or editing sources.
             declarations.push(format!(
                 r#".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [
                     .swiftLanguageMode({}),
@@ -903,10 +926,20 @@ let package = Package(
             ),
         )?;
 
+        let swift_open_ui = checked(
+            Command::new("python3")
+                .arg(workspace.join("scripts/prepare_swift_open_ui.py"))
+                .output()?,
+            "Preparing PilotClaw's SwiftOpenUI dependency",
+        )?;
         let swift_build = || {
             let mut command = Command::new("swift");
             command
                 .env("TMPDIR", package)
+                .env(
+                    "PILOTCLAW_SWIFTOPENUI_PATH",
+                    swift_open_ui.trim_end_matches('\n'),
+                )
                 .args(["build", "--package-path"])
                 .arg(package)
                 .arg("--scratch-path")
@@ -920,7 +953,14 @@ let package = Package(
                 ]);
             command
         };
-        let output = swift_build()
+        let mut command = swift_build();
+        #[cfg(target_os = "macos")]
+        if let Some(plugin_path) = apple_host_macros::external_plugin_path(package)? {
+            command
+                .args(["-Xswiftc", "-external-plugin-path", "-Xswiftc"])
+                .arg(plugin_path);
+        }
+        let output = command
             .args([
                 "-Xswiftc",
                 "-Osize",
@@ -1016,32 +1056,22 @@ let package = Package(
         workspace: &Path,
         bundle: &Path,
     ) -> Result<usize> {
-        let output = Command::new("node")
-            .env("TMPDIR", app.parent().ok_or("Missing app build directory")?)
+        let directory = app.parent().ok_or("Missing app build directory")?;
+        let probe_errors = directory.join("probe-stderr");
+        let mut child = Command::new("node")
+            .env("TMPDIR", directory)
             .args(["--no-warnings", "--input-type=module", "-e", PROBE])
             .arg(app)
             .arg(workspace.join("web/swift-tasks.mjs"))
             .arg(bundle)
-            .stdin(fs::File::open(index)?)
-            .output()?;
-        if output.status.code().is_none() {
-            return Err(format!(
-                "iOS app could not render its first screen. Node terminated with {}.\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .into());
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let frames: Vec<Value> = stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix("PILOTCLAW_FRAME "))
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        if output.status.success()
-            && let Some(frame) = frames.last()
-            && let Some(root) = frame.get("root")
-        {
+            .arg(workspace.join("web/swiftdata-store.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(&probe_errors)?)
+            .spawn()?;
+        let mut input = child.stdin.take().ok_or("Missing probe input pipe")?;
+        let mut output = BufReader::new(child.stdout.take().ok_or("Missing probe output pipe")?);
+        let result = (|| -> Result<usize> {
             #[derive(Deserialize)]
             struct Bitmap {
                 id: u32,
@@ -1049,33 +1079,84 @@ let package = Package(
                 height: u32,
                 scale: f64,
             }
-            if let Some(uploads) = frame.get("bitmapUploads") {
-                let bitmaps = Vec::<Bitmap>::deserialize(uploads)?;
-                for bitmap in bitmaps {
-                    images.insert(
-                        raster::bitmap_name(bitmap.id),
-                        raster::ImageResource::Raster(raster::Raster {
-                            pixels: (bitmap.width, bitmap.height),
-                            catalog_size: Some((
-                                f64::from(bitmap.width) / bitmap.scale,
-                                f64::from(bitmap.height) / bitmap.scale,
-                            )),
-                        }),
-                    );
+            fn send(input: &mut impl Write, bytes: &[u8]) -> Result<()> {
+                input.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
+                input.write_all(bytes)?;
+                Ok(())
+            }
+
+            send(&mut input, &fs::read(index)?)?;
+            let mut previous = String::new();
+            for pass in 0..=4 {
+                let mut line = Vec::new();
+                let frame: Value = loop {
+                    if output.read_until(b'\n', &mut line)? == 0 {
+                        return Err("The guest did not publish a view tree.".into());
+                    }
+                    if let Some(frame) = line.strip_prefix(b"PILOTCLAW_FRAME ") {
+                        break serde_json::from_slice(frame)?;
+                    }
+                    line.clear();
+                };
+                if let Some(error) = frame.get("error").and_then(Value::as_str) {
+                    return Err(error.to_owned().into());
+                }
+                if let Some(uploads) = frame.get("bitmapUploads") {
+                    for bitmap in Vec::<Bitmap>::deserialize(uploads)? {
+                        images.insert(
+                            raster::bitmap_name(bitmap.id),
+                            raster::ImageResource::Raster(raster::Raster {
+                                pixels: (bitmap.width, bitmap.height),
+                                catalog_size: Some((
+                                    f64::from(bitmap.width) / bitmap.scale,
+                                    f64::from(bitmap.height) / bitmap.scale,
+                                )),
+                            }),
+                        );
+                    }
+                }
+                let root = frame
+                    .get("root")
+                    .ok_or("The guest did not publish a view tree.")?;
+                let scene =
+                    Scene::from_tree_with_resources(&root.to_string(), 320, 420, images, fonts)
+                        .map_err(|error| format!("Could not lay out the first screen. {error}"))?;
+                if frame.get("needsLayoutFeedback").and_then(Value::as_bool) != Some(true) {
+                    return Ok(scene.nodes().len());
+                }
+                let feedback = scene.layout_feedback_json()?;
+                if feedback == previous {
+                    return Ok(scene.nodes().len());
+                }
+                if pass < 4 {
+                    send(&mut input, feedback.as_bytes())?;
+                    previous = feedback;
                 }
             }
-            let scene = Scene::from_tree_with_resources(&root.to_string(), 320, 420, images, fonts)
-                .map_err(|error| format!("Could not lay out the first screen. {error}"))?;
-            return Ok(scene.nodes().len());
+            Err("View layout feedback did not settle.".into())
+        })();
+        drop(input);
+        // Drain stdout before waiting so a guest's trailing diagnostics can finish.
+        let _ = std::io::copy(&mut output, &mut std::io::sink());
+        let status = child.wait()?;
+        if status.code().is_none() {
+            let stderr = fs::read_to_string(&probe_errors).unwrap_or_default();
+            return Err(format!(
+                "iOS app could not render its first screen. Node terminated with {status}.\n{stderr}"
+            )
+            .into());
         }
-        let failure = frames
-            .iter()
-            .find_map(|frame| frame.get("error").and_then(Value::as_str));
-        Err(format!(
-            "iOS app could not render its first screen. {}",
-            failure.unwrap_or(&String::from_utf8_lossy(&output.stderr))
-        )
-        .into())
+        match result {
+            Ok(nodes) if status.success() => Ok(nodes),
+            result => {
+                let stderr = fs::read_to_string(probe_errors).unwrap_or_default();
+                let reason = result.err().map_or_else(
+                    || format!("Node exited with {status}"),
+                    |error| error.to_string(),
+                );
+                Err(format!("iOS app could not render its first screen. {reason}\n{stderr}").into())
+            }
+        }
     }
 
     fn build_browser_assets(

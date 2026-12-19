@@ -110,6 +110,7 @@ export async function loadIOSApp(width, height, engine) {
   let listener;
   let needsRefresh = false;
   let refreshQueued = false;
+  let scrollGeometryChanged = false;
   let taskError;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const darkAppearance = matchMedia("(prefers-color-scheme: dark)");
@@ -157,7 +158,14 @@ export async function loadIOSApp(width, height, engine) {
         guest.run("pilotclaw_app_resolve_image", id, status);
       });
       httpRequests.flush((request, result) => resolveHTTP(guest, request, result));
-      return appFrame(guest.run("pilotclaw_app_refresh"), true);
+      const result = guest.run("pilotclaw_app_refresh");
+      const updateGeometry = scrollGeometryChanged;
+      scrollGeometryChanged = false;
+      if (updateGeometry && result.status === 0 && result.frame === undefined) {
+        const feedback = engine.currentLayoutFeedback();
+        if (feedback !== lastFeedback) return appFrame(sendLayoutFeedback(feedback));
+      }
+      return appFrame(result, true);
     });
   };
   const remoteImages = createDownloads(requestRefresh);
@@ -181,13 +189,19 @@ export async function loadIOSApp(width, height, engine) {
     loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", {
       pilotclaw_tasks: tasks.imports,
       pilotclaw_http: { acknowledge: httpRequests.acknowledge },
-    },
-      index.then(({ bundleFiles = [] }) => bundleFiles)),
+    }, index),
     index.then((manifest) => prepareImages(engine, manifest)),
   ]);
   guest = instance;
   let activeBitmaps = new Set();
-  let uiViewProposals = "[]";
+  let currentPage;
+  const emptyFeedback = '{"uiViews":[],"geometry":[]}';
+  let lastFeedback = emptyFeedback;
+  const sendLayoutFeedback = (feedback) => {
+    const response = guest.run("pilotclaw_app_layout_views", guest.sendInput(feedback));
+    if (response.status === 0) lastFeedback = feedback;
+    return response;
+  };
   const appFrame = async (result, allowUnchanged = false) => {
     if (allowUnchanged && result.status === 0 && result.frame === undefined) return;
     const readFrame = (response) => {
@@ -208,14 +222,14 @@ export async function loadIOSApp(width, height, engine) {
         engine.registerBitmap(id, bytes, scale);
         previousBitmaps.add(id);
       }
-      if (!frame.hasUIViews) break;
-      const proposals = engine.measureUIViews(JSON.stringify(frame.root));
-      if (proposals === uiViewProposals) break;
-      if (pass >= 4) throw new Error("UIKit view layout did not settle.");
-      frame = readFrame(guest.run("pilotclaw_app_layout_views", guest.sendInput(proposals)));
+      const feedback = frame.needsLayoutFeedback
+        ? engine.measureLayout(JSON.stringify(frame.root), currentPage === frame.navigationPages?.at(-1))
+        : emptyFeedback;
+      if (feedback === lastFeedback) break;
+      if (pass >= 4) throw new Error("View layout feedback did not settle.");
+      frame = readFrame(sendLayoutFeedback(feedback));
       openURLs.push(...frame.openURLs ?? []);
       animation = frame.animation ?? animation;
-      uiViewProposals = proposals;
     }
     const nextBitmaps = new Set(frame.bitmapIDs ?? []);
     activeBitmaps = nextBitmaps;
@@ -227,6 +241,7 @@ export async function loadIOSApp(width, height, engine) {
       navigationPages: frame.navigationPages,
       animation,
       didRender: () => {
+        currentPage = frame.navigationPages?.at(-1);
         for (const url of openURLs) {
           const parsed = new URL(url);
           if (["http:", "https:", "mailto:", "tel:"].includes(parsed.protocol)) {
@@ -262,6 +277,10 @@ export async function loadIOSApp(width, height, engine) {
     ...await appFrame(guest.run("pilotclaw_app_mount", width, height)),
     tap: (id) => appFrame(guest.run("pilotclaw_app_tap", id)),
     recordScroll: (id, revision, x, y) => guest.run("pilotclaw_app_record_scroll", id, revision, x, y),
+    onScrollGeometryChange() {
+      scrollGeometryChanged = true;
+      requestRefresh();
+    },
     edit: (id, value) => appFrame(guest.run("pilotclaw_app_edit", id, guest.sendInput(value))),
     gesture: (id, value) => appFrame(guest.run("pilotclaw_app_gesture", id,
       guest.sendInput(JSON.stringify(value))), true),

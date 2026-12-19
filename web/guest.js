@@ -1,3 +1,5 @@
+import { openBrowserStore } from "./swiftdata-store.mjs";
+
 const appBundle = "App.app";
 const logPrefix = "PILOTCLAW_LOG ";
 const consoleMethods = new Map([
@@ -38,11 +40,11 @@ async function fetchBundleFiles(directory, filenames) {
   }));
 }
 
-export async function loadGuest(directory, name, framePrefix = "", imports = {}, bundleFiles) {
-  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, resources] = await Promise.all([
+export async function loadGuest(directory, name, framePrefix = "", imports = {}, manifest) {
+  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, metadata] = await Promise.all([
     import(`${directory}/wasi/index.js`),
     fetch(`${directory}/${name}`),
-    bundleFiles?.then((files) => fetchBundleFiles(directory, files)),
+    manifest,
   ]);
   if (!response.ok) {
     throw new Error(`Could not load ${name} (${response.status}). Build the app before opening its preview.`);
@@ -59,7 +61,8 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     ConsoleStdout.lineBuffered(guestStderr),
   ];
   const args = [];
-  if (resources) {
+  if (metadata) {
+    const resources = await fetchBundleFiles(directory, metadata.bundleFiles ?? []);
     const root = new Map();
     for (const [components, data] of resources) {
       let entries = root;
@@ -78,11 +81,22 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     args.push(`/${appBundle}/${name}`);
   }
   const wasi = new WASI(args, [], fds);
-  const { instance } = await WebAssembly.instantiateStreaming(response, {
-    wasi_snapshot_preview1: wasi.wasiImport,
-    ...imports,
-  });
-  wasi.initialize(instance);
+  const module = await WebAssembly.compileStreaming(response);
+  let instance;
+  const store = WebAssembly.Module.imports(module).some(({ module }) => module === "pilotclaw_store")
+    ? await openBrowserStore(() => instance.exports.memory, metadata?.previewStorageId)
+    : undefined;
+  try {
+    instance = await WebAssembly.instantiate(module, {
+      wasi_snapshot_preview1: wasi.wasiImport,
+      ...imports,
+      ...(store && { pilotclaw_store: store.imports }),
+    });
+    wasi.initialize(instance);
+  } catch (error) {
+    store?.dispose();
+    throw error;
+  }
 
   return {
     run(name, ...args) {

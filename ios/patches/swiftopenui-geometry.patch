@@ -1,0 +1,78 @@
+--- a/Sources/SwiftOpenUI/Layout/Edge.swift
++++ b/Sources/SwiftOpenUI/Layout/Edge.swift
+@@ -19,17 +19,17 @@
+         public static let trailing = Set(rawValue: 8)
+         public static let horizontal: Set = [.leading, .trailing]
+         public static let vertical: Set = [.top, .bottom]
+         public static let all: Set = [.top, .leading, .bottom, .trailing]
+     }
+ }
+
+ /// The inset distances for the sides of a rectangle.
+-public struct EdgeInsets: Equatable {
++public struct EdgeInsets: Equatable, Sendable {
+     public var top: Double
+     public var leading: Double
+     public var bottom: Double
+     public var trailing: Double
+
+     public init(top: Double = 0, leading: Double = 0, bottom: Double = 0, trailing: Double = 0) {
+         self.top = top
+         self.leading = leading
+--- a/Sources/SwiftOpenUI/Views/GeometryReader.swift
++++ b/Sources/SwiftOpenUI/Views/GeometryReader.swift
+@@ -1,25 +1,51 @@
++import Foundation
++
+ /// The size component of a GeometryProxy.
+ /// Values are logical points (1pt = 1px at 100% scale); see docs/architecture/logical-coordinates.md.
+ public struct GeometrySize {
+     public let width: Double
+     public let height: Double
+
+     public init(width: Double, height: Double) {
+         self.width = width
+         self.height = height
+     }
+ }
+
++/// Coordinate spaces supported by a geometry reader.
++public enum CoordinateSpace: Sendable {
++    case local
++    case global
++}
++
+ /// Provides layout dimensions to a GeometryReader's content builder.
+-public struct GeometryProxy {
+-    public let size: GeometrySize
++public struct GeometryProxy: Sendable {
++    public let size: CGSize
++    public let safeAreaInsets: EdgeInsets
++    private let globalFrame: CGRect
+
++    public init(frame: CGRect, safeAreaInsets: EdgeInsets) {
++        size = frame.size
++        globalFrame = frame
++        self.safeAreaInsets = safeAreaInsets
++    }
++
++    // Other SwiftOpenUI backends can supply size before they support placement.
+     public init(size: GeometrySize) {
+-        self.size = size
++        self.size = CGSize(width: size.width, height: size.height)
++        globalFrame = .null
++        safeAreaInsets = EdgeInsets()
++    }
++
++    public func frame(in coordinateSpace: CoordinateSpace) -> CGRect {
++        switch coordinateSpace {
++        case .local: CGRect(origin: .zero, size: size)
++        case .global: globalFrame
++        }
+     }
+ }
+
+ /// A container view that provides its allocated dimensions to its content builder.
+ /// Content is rendered lazily once dimensions are available.
+ public struct GeometryReader<Content: View>: View {
+     public typealias Body = Never

@@ -53,6 +53,7 @@ private final class Session {
     let lifecycle = PreviewLifecycle()
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
+    var animationValues: [ViewIdentity: AnimationValue] = [:]
     var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     var fullScreenCovers: [ActiveFullScreenCover] = []
@@ -66,7 +67,8 @@ private final class Session {
     func screen(viewport: CGSize) throws -> Screen {
         let animation = consumePendingAnimation()?.previewSpec
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
-                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews)
+                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
+                            previousAnimationValues: animationValues)
         var environment = getCurrentEnvironment().setting(
             \.colorScheme, to: PreviewPreferences.darkAppearance ? .dark : .light
         ).setting(\.horizontalSizeClass, to: viewport.width < 600 ? .compact : .regular)
@@ -83,6 +85,7 @@ private final class Session {
         }
         storage = render.storage
         controlIDs = render.ids
+        animationValues = render.animationValues
         localNavigationPaths = render.localNavigationPaths
         for (identity, view) in uiViews where render.uiViews[identity] == nil { view.dismantle() }
         uiViews = render.uiViews
@@ -91,9 +94,9 @@ private final class Session {
         let remaining = Set(render.fullScreenCovers.map(\.identity))
         let dismissals = fullScreenCovers.reversed().filter { !remaining.contains($0.identity) }.compactMap(\.onDismiss)
         fullScreenCovers = render.fullScreenCovers
-        return Screen(title: title, root: tree, controls: render.controls,
+        return Screen(title: title, root: .safeAreaRoot(child: tree), controls: render.controls,
                       navigationPages: render.navigationPages, animation: animation ?? render.asyncImageAnimation,
-                      hasUIViews: !uiViews.isEmpty) { published in
+                      needsLayoutFeedback: !uiViews.isEmpty || render.hasGeometryReaders) { published in
             lifecycle.update(effects, published: published)
             if !dismissals.isEmpty {
                 Task { @MainActor in
@@ -148,13 +151,6 @@ private protocol PreviewZStack {
 extension ZStack: PreviewZStack {
     fileprivate var stackAlignment: Alignment { alignment }
     fileprivate var stackContent: any View { content }
-}
-
-extension IgnoresSafeAreaView: PreviewEnvironmentModifier {
-    var environmentContent: any View { content }
-
-    // The browser device viewport has no system-reserved insets.
-    func applying(to environment: EnvironmentValues) -> EnvironmentValues { environment }
 }
 
 extension VerticalAlignment {
@@ -258,6 +254,10 @@ extension Circle: PreviewPrimitiveShape {
     fileprivate var previewShape: ShapeSpec { ShapeSpec(isCircle: true) }
 }
 
+extension Capsule: PreviewPrimitiveShape {
+    fileprivate var previewShape: ShapeSpec { ShapeSpec(radius: .greatestFiniteMagnitude) }
+}
+
 extension FilledShape: PreviewShape where S: PreviewPrimitiveShape {
     fileprivate var previewShape: ShapeSpec { shape.previewShape }
     fileprivate var previewFill: Color? { color }
@@ -288,6 +288,16 @@ extension StrokedShape: PreviewShape where S: PreviewPrimitiveShape {
 private protocol PreviewClip {
     var previewContent: any View { get }
     var previewShape: ShapeSpec { get }
+}
+
+@MainActor
+private protocol PreviewOpacity {
+    var opacityContent: any View { get }
+    var opacity: Double { get }
+}
+
+extension OpacityView: PreviewOpacity {
+    fileprivate var opacityContent: any View { content }
 }
 
 extension ClipShapeView: PreviewClip where S: PreviewPrimitiveShape {
@@ -504,15 +514,23 @@ private struct PendingFullScreenCover {
     let typography: FontContext
 }
 
+private struct AnimationValue {
+    let value: Any
+    let revision: UInt32
+}
+
 @MainActor
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
     let previousIDs: [ViewIdentity: UInt32]
     let previousNavigationPaths: [ViewIdentity: Binding<NavigationPath>]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
+    let previousAnimationValues: [ViewIdentity: AnimationValue]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
+    var animationValues: [ViewIdentity: AnimationValue] = [:]
     var controls: [UInt32: Control] = [:]
     var plainButtons = false
     var gesturesEnabled = true
@@ -549,9 +567,39 @@ private struct Render {
             let id = id(for: identity)
             let child = try render(clip.previewContent, at: childPath, enabled: enabled, typography: typography)
             return .clip(id: id, spec: clip.previewShape, child: child)
+        case let modifier as any PreviewOpacity:
+            let id = id(for: identity)
+            let child = try render(modifier.opacityContent, at: childPath, enabled: enabled, typography: typography)
+            let value = modifier.opacity.isNaN ? 0 : min(max(modifier.opacity, 0), 1)
+            return .opacity(id: id, value: value, child: child)
         case let offset as any PreviewOffset:
             let child = try render(offset.contentToOffset, at: childPath, enabled: enabled, typography: typography)
             return .offset(x: offset.x, y: offset.y, child: child)
+        case let modifier as any PreviewTransition:
+            let content = modifier.transitionContent
+            let transitionPath = (content as? any PreviewExplicitIdentity).map {
+                path.appending(.element($0.explicitIdentity))
+            } ?? path
+            // Transition keys outlive the view's state and control IDs during removal.
+            let identity = ViewIdentity(path: transitionPath, type: V.self)
+            var secondary = Hasher()
+            secondary.combine(1)
+            secondary.combine(identity)
+            let key = "\(identity.hashValue):\(secondary.finalize())"
+            let spec = modifier.transition.previewSpec(in: getCurrentEnvironment().layoutDirection)
+            let child = try render(content, at: childPath, enabled: enabled, typography: typography)
+            return .transition(id: key, spec: spec, child: child)
+        case let modifier as any PreviewAnimationScope:
+            let previous = previousAnimationValues[identity]
+            let revision = previous.map { modifier.matches($0.value) ? $0.revision : $0.revision &+ 1 } ?? 0
+            animationValues[identity] = AnimationValue(value: modifier.observedValue, revision: revision)
+            let child = try render(modifier.animationContent, at: childPath, enabled: enabled, typography: typography)
+            return .animationScope(id: id(for: identity), revision: revision,
+                                   animation: modifier.animation?.previewSpec, child: child)
+        case let modifier as any PreviewUnconditionalAnimation:
+            let child = try render(modifier.animationContent, at: childPath, enabled: enabled, typography: typography)
+            return .animationScope(id: id(for: identity), revision: nil,
+                                   animation: modifier.animation?.previewSpec, child: child)
         case let color as Color:
             return .color(id: id(for: identity), rgba: color.previewRGBA)
         case let image as any PreviewAsyncImage:
@@ -694,6 +742,34 @@ private struct Render {
                           child: child, decoration: decoration)
         case let frame as any PreviewFrame:
             return try .frame(spec: frame.previewFrame, child: render(frame.previewContent, at: childPath, enabled: enabled, typography: typography))
+        case let modifier as any PreviewIgnoresSafeArea:
+            return try .ignoresSafeArea(
+                container: modifier.previewRegions.contains(.container),
+                keyboard: modifier.previewRegions.contains(.keyboard),
+                edges: modifier.previewEdges,
+                child: render(modifier.previewContent, at: childPath, enabled: enabled, typography: typography)
+            )
+        case let modifier as any PreviewSafeAreaInset:
+            return try .safeAreaInset(
+                edge: modifier.previewEdge, alignment: modifier.previewAlignment, spacing: modifier.previewSpacing,
+                child: render(modifier.previewContent, at: childPath, enabled: enabled, typography: typography),
+                inset: render(modifier.previewInset, at: path.appending(.child(1)), enabled: enabled, typography: typography)
+            )
+        case let reader as any PreviewGeometryReader:
+            hasGeometryReaders = true
+            let id = id(for: identity)
+            // The reader reserves its own space before its builder can run.
+            guard let geometry = Preview.geometry(id) else {
+                return .geometryReader(id: id, children: [])
+            }
+            let insets = geometry.safeAreaInsets
+            let safeAreaInsets = getCurrentEnvironment().explicitSafeAreaInsets
+                ?? EdgeInsets(top: insets.top, leading: insets.leading, bottom: insets.bottom, trailing: insets.trailing)
+            let proxy = GeometryProxy(frame: geometry.rect, safeAreaInsets: safeAreaInsets)
+            let content = reader.previewContent(in: proxy)
+            let identified = stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+            let children = try renderChildren(identified, at: path, enabled: enabled, typography: typography)
+            return .geometryReader(id: id, children: children)
         case let spacer as Spacer:
             return .spacer(minLength: spacer.minLength)
         case let toggle as Toggle:

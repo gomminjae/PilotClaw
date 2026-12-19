@@ -6,7 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{FontResources, LabelStyle, ShapedLabel, shape_with_style};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct TextSpan {
     pub text: String,
     pub font: Option<LabelStyle>,

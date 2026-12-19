@@ -1,6 +1,11 @@
 // swift-tools-version: 6.4
 
 import PackageDescription
+import Foundation
+
+guard let swiftOpenUI = ProcessInfo.processInfo.environment["PILOTCLAW_SWIFTOPENUI_PATH"] else {
+    fatalError("Set PILOTCLAW_SWIFTOPENUI_PATH using scripts/prepare_swift_open_ui.py before building PilotClawIOS.")
+}
 
 let package = Package(
     name: "PilotClawIOS",
@@ -19,14 +24,12 @@ let package = Package(
         .library(name: "Security", targets: ["Security"]),
         .library(name: "os", targets: ["os"]),
         .library(name: "OSLog", targets: ["OSLog"]),
+        .library(name: "SwiftData", targets: ["SwiftData"]),
         .library(name: "Kingfisher", targets: ["Kingfisher"])
     ],
     dependencies: [
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", exact: "0.14.0"),
-        .package(
-            url: "https://github.com/codelynx/SwiftOpenUI.git",
-            revision: "be517e1c1b5a4e296ac1446ccfe319fe983b5ffe"
-        )
+        .package(path: swiftOpenUI)
     ],
     targets: [
         .systemLibrary(name: "PilotClawLayoutABI"),
@@ -34,7 +37,7 @@ let package = Package(
             name: "PilotClawRuntime",
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
-        .target(name: "SwiftUI", dependencies: ["Combine", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
+        .target(name: "SwiftUI", dependencies: ["Combine", "CoreGraphics", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         // The preview CLI aliases this target to Dispatch for WASI guests.
         // Native builds use the distinct name so the SDK's Dispatch stays visible.
         .target(name: "PilotClawDispatch", dependencies: ["PilotClawRuntime"], path: "Sources/Dispatch"),
@@ -58,6 +61,7 @@ let package = Package(
         .target(name: "FoundationNetworking", dependencies: [
             "PilotClawRuntime", .target(name: "PilotClawFoundation", condition: .when(platforms: [.wasi]))
         ]),
+        .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),
         .target(name: "ImageIO", dependencies: ["CoreGraphics"]),

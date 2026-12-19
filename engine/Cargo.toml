@@ -18,10 +18,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+color = "0.3"
 pilotclaw-layout = { path = "layout" }
 image.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sha2 = "0.10"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 glifo = { version = "0.6", default-features = false }
