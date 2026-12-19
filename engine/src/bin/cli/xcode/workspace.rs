@@ -20,7 +20,7 @@ pub(super) struct ProjectPaths<'a> {
 }
 
 pub(super) struct Importer<'a> {
-    projects: &'a [InputProject],
+    pub(super) projects: &'a [InputProject],
     pub(super) paths: Vec<ProjectPaths<'a>>,
     targets: HashSet<TargetRef<'a>>,
     products: HashMap<TargetRef<'a>, TargetRef<'a>>,
@@ -110,7 +110,7 @@ impl<'a> Importer<'a> {
             )?;
             let mut parents = HashMap::<&str, Vec<&str>>::new();
             for (id, object) in &project.objects {
-                if object.isa == "PBXGroup" {
+                if matches!(object.isa.as_str(), "PBXGroup" | "PBXVariantGroup") {
                     for child in &object.children {
                         parents.entry(child).or_default().push(id);
                     }
@@ -194,7 +194,7 @@ impl<'a> Importer<'a> {
         }
     }
 
-    fn object(&self, target: TargetRef<'a>) -> Result<&'a Object> {
+    pub(super) fn object(&self, target: TargetRef<'a>) -> Result<&'a Object> {
         self.projects[target.project].model.object(target.id)
     }
 
@@ -292,24 +292,24 @@ impl<'a> Importer<'a> {
             if active.contains_key(&id) {
                 return Err(format!("Xcode dependency cycle includes target {name:?}.").into());
             }
-            if id != app
-                && !target.is_resource_bundle()
-                && (target.isa != "PBXNativeTarget"
-                    || !matches!(
-                        target.product_type.as_deref(),
-                        Some(
-                            "com.apple.product-type.framework"
-                                | "com.apple.product-type.library.static"
-                                | "com.apple.product-type.library.dynamic"
-                        )
-                    ))
-            {
+            if id != app && !target.is_resource_bundle() && !target.is_swift_library_product() {
                 issues.push(format!("Xcode dependency {name:?} must be a source-only Swift framework or library target, or a resource bundle."));
                 complete.insert(id);
                 continue;
             }
 
-            let mut inputs = self.build_inputs(id, target, id == app)?;
+            let mut inputs = self.build_inputs(id, target, id == app, "ios")?;
+            // A downstream Swift target can declare a plugin from a tool reached
+            // through this target. Resolve those declarations after walking the graph.
+            let mut dependencies = Vec::new();
+            for dependency in inputs.dependencies.drain(..) {
+                if let Some(product) = self.host_tool_product(dependency)? {
+                    inputs.host_tools.push((dependency, product));
+                } else {
+                    dependencies.push(dependency);
+                }
+            }
+            inputs.dependencies = dependencies;
             issues.append(&mut inputs.issues);
             pending.push((id, true));
             pending.extend(
@@ -321,17 +321,19 @@ impl<'a> Importer<'a> {
             );
             active.insert(id, inputs);
         }
+        self.resolve_macro_loads(&mut graph, &mut issues)?;
         if !issues.is_empty() {
             return Err(issues.join("\n").into());
         }
         Ok(graph)
     }
 
-    fn build_inputs(
+    pub(super) fn build_inputs(
         &self,
         owner: TargetRef<'a>,
         target: &'a Object,
         is_app: bool,
+        platform: &str,
     ) -> Result<BuildInputs<'a>> {
         let project = &self.projects[owner.project].model;
         let name = target.name.as_deref().unwrap_or("<unnamed>");
@@ -342,7 +344,7 @@ impl<'a> Importer<'a> {
         let mut inputs = BuildInputs::default();
         for id in &target.dependencies {
             let dependency = project.object(id)?;
-            if !dependency.applies_to_ios() {
+            if !dependency.applies_to(platform) {
                 continue;
             }
             let local = dependency.target.as_deref().map(|id| TargetRef {
@@ -386,7 +388,7 @@ impl<'a> Importer<'a> {
             match phase.isa.as_str() {
                 "PBXSourcesBuildPhase" => {
                     for id in &phase.files {
-                        if project.object(id)?.applies_to_ios() {
+                        if project.object(id)?.applies_to(platform) {
                             inputs.sources.push(id);
                         }
                     }
@@ -394,7 +396,7 @@ impl<'a> Importer<'a> {
                 "PBXResourcesBuildPhase" => {
                     for id in &phase.files {
                         let entry = project.object(id)?;
-                        if !entry.applies_to_ios() {
+                        if !entry.applies_to(platform) {
                             continue;
                         }
                         let Some(reference) = entry.file_ref.as_deref() else {
@@ -403,7 +405,18 @@ impl<'a> Importer<'a> {
                         };
                         let file = project.object(reference)?;
                         let resource_path = file.path.as_deref();
-                        if file.isa == "PBXFileReference"
+                        if can_bundle_files
+                            && file.isa == "PBXVariantGroup"
+                            && file
+                                .name
+                                .as_deref()
+                                .map(Path::new)
+                                .or(resource_path)
+                                .and_then(Path::extension)
+                                .is_some_and(|ext| ext == "strings")
+                        {
+                            inputs.bundle_files.push(id);
+                        } else if file.isa == "PBXFileReference"
                             && resource_path
                                 .and_then(Path::file_name)
                                 .is_some_and(|part| part == PRIVACY_MANIFEST)
@@ -416,7 +429,7 @@ impl<'a> Importer<'a> {
                                 .and_then(Path::extension)
                                 .and_then(|ext| ext.to_str())
                                 .is_some_and(|ext| {
-                                    matches!(ext, "css" | "json" | "plist" | "txt" | "xml")
+                                    matches!(ext, "css" | "js" | "json" | "plist" | "txt" | "xml")
                                 })
                         {
                             inputs.bundle_files.push(id);
@@ -468,7 +481,7 @@ impl<'a> Importer<'a> {
                     let linking = phase.isa == "PBXFrameworksBuildPhase";
                     for id in &phase.files {
                         let build_file = project.object(id)?;
-                        if !build_file.applies_to_ios() {
+                        if !build_file.applies_to(platform) {
                             continue;
                         }
                         if linking && is_bundle {
@@ -505,26 +518,16 @@ impl<'a> Importer<'a> {
                                 continue;
                             }
                         }
+                        if linking && let Some((root, path)) = file.native_sdk_link() {
+                            inputs.skipped_sdk_links.push(format!(
+                                "Xcode target {name:?}: skipping native SDK link declaration {root}/{} for Wasm.",
+                                path.display()
+                            ));
+                            continue;
+                        }
                         let label = file.label(reference);
                         let kind = match file.source_tree.as_deref() {
                             Some("SDKROOT" | "DEVELOPER_DIR") if linking => {
-                                if file
-                                    .path
-                                    .as_deref()
-                                    .and_then(Path::file_name)
-                                    .and_then(|part| part.to_str())
-                                    .is_some_and(|name| {
-                                        matches!(
-                                            name,
-                                            "SwiftUI.framework"
-                                                | "UIKit.framework"
-                                                | "QuartzCore.framework"
-                                                | "Foundation.framework"
-                                        )
-                                    })
-                                {
-                                    continue;
-                                }
                                 "platform-specific link item"
                             }
                             _ if linking => "binary or external link dependency",
@@ -537,10 +540,7 @@ impl<'a> Importer<'a> {
                 }
                 "PBXHeadersBuildPhase" if phase.files.is_empty() => {}
                 "PBXShellScriptBuildPhase" => {
-                    let label = phase.name.as_deref().unwrap_or("Run Script");
-                    inputs.issues.push(format!(
-                        "Target {name:?} has unsupported build script {label:?}."
-                    ));
+                    inputs.scripts.push(phase);
                 }
                 kind => {
                     let label = phase.name.as_deref().unwrap_or(kind);

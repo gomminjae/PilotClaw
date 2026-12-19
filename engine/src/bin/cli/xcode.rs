@@ -1,7 +1,11 @@
+mod host_tools;
+mod macros;
 mod synchronized;
 mod workspace;
 
 use super::{Result, Sources, SwiftLanguageMode, SwiftModule, checked};
+pub(super) use host_tools::{HostTool, build_host_tools};
+pub(super) use macros::{MacroPlugin, plugin_setting};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,6 +38,16 @@ struct Object {
     product_reference: Option<String>,
     file_ref: Option<String>,
     product_ref: Option<String>,
+    shell_path: Option<String>,
+    shell_script: Option<String>,
+    #[serde(default)]
+    input_paths: Vec<String>,
+    #[serde(default)]
+    output_paths: Vec<String>,
+    #[serde(default)]
+    input_file_list_paths: Vec<String>,
+    #[serde(default)]
+    output_file_list_paths: Vec<String>,
     target: Option<String>,
     target_proxy: Option<String>,
     remote_ref: Option<String>,
@@ -93,6 +107,10 @@ struct BuildInputs<'a> {
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
     dependencies: Vec<TargetRef<'a>>,
+    scripts: Vec<&'a Object>,
+    host_tools: Vec<(TargetRef<'a>, &'a str)>,
+    plugins: Vec<macros::DeclaredPlugin<'a>>,
+    skipped_sdk_links: Vec<String>,
     issues: Vec<String>,
 }
 
@@ -178,16 +196,22 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     let mut names = HashMap::new();
     let mut owners = HashMap::new();
     let mut libraries = Vec::new();
+    let mut tool_indices = HashMap::new();
+    let mut host_tools = Vec::new();
     let mut app = None;
     let mut catalogs = Vec::new();
     let mut fonts = Vec::new();
     let mut privacy_manifests = BTreeMap::new();
     let mut bundle_files = BTreeMap::new();
+    let mut skipped_sdk_links = Vec::new();
     for (id, inputs) in graph {
+        skipped_sdk_links.extend(inputs.skipped_sdk_links);
         let project = &projects[id.project].model;
         let target = project.object(id.id)?;
         let label = target.name.as_deref().unwrap_or(id.id);
         let project_paths = &importer.paths[id.project];
+        let macro_plugins =
+            importer.stage_macro_plugins(inputs.plugins, &mut tool_indices, &mut host_tools)?;
         let synchronized =
             project.synchronized_inputs(id.id, target, project_paths, id == app_id)?;
         if !workspace
@@ -208,39 +232,14 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
                 (&inputs.bundle_files, &mut bundle_files),
             ] {
                 for file in files {
-                    let (_, reference, path) =
-                        project.build_reference(file, "Copy Bundle Resources")?;
-                    let resolved = project.reference_path(reference, path, project_paths)?;
-                    if !resolved.is_file() {
-                        return Err(format!(
-                            "Bundle resource {} must be a file.",
-                            resolved.display()
-                        )
-                        .into());
-                    }
-                    let source = resolved.strip_prefix(scope)?;
-                    let file_name = path
-                        .file_name()
-                        .ok_or("Xcode bundle resource has no filename.")?;
-                    let destination = directory.join(file_name);
-                    let existing = resources
-                        .entry(destination.clone())
-                        .or_insert_with(|| source.to_owned());
-                    if *existing != source {
-                        return Err(format!(
-                            "More than one bundle resource would occupy {}.",
-                            destination.display()
-                        )
-                        .into());
-                    }
+                    project.add_bundle_resources(file, project_paths, &directory, resources)?;
                 }
             }
         }
         if target.is_resource_bundle() {
             continue;
         }
-        let (name, language_mode) =
-            project.swift_module_settings(project.object(&project.root_object)?, target)?;
+        let (name, language_mode) = project.swift_module_settings(target)?;
         if let Some(previous) = owners.insert(name.clone(), label) {
             return Err(format!(
                 "Xcode targets {previous:?} and {label:?} both declare Swift module {name:?}."
@@ -262,15 +261,9 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         ) {
             return Err(format!("Swift module {name:?} of Xcode target {label:?} conflicts with the preview runtime.").into());
         }
-        let mut paths = inputs
-            .sources
-            .iter()
-            .filter_map(|file| project.source_path(file, project_paths).transpose())
-            .collect::<Result<Vec<_>>>()
+        let paths = project
+            .swift_paths(&inputs.sources, project_paths, synchronized.sources)
             .map_err(|error| format!("Xcode target {label:?} ({name}): {error}"))?;
-        paths.extend(synchronized.sources);
-        paths.sort();
-        paths.dedup();
         if paths.is_empty() {
             return Err(
                 format!("Xcode target {label:?} has no Swift files in Compile Sources.").into(),
@@ -298,6 +291,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
             paths,
             dependencies,
             language_mode,
+            macro_plugins,
         };
         if id == app_id {
             catalogs.extend(synchronized.catalogs);
@@ -330,14 +324,93 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         app: app.ok_or("Missing imported Xcode application module.")?,
         target_name: Some(name.to_owned()),
         libraries,
+        host_tools,
         catalogs: Some(catalogs),
         font_paths: Some(fonts),
+        skipped_sdk_links,
         privacy_manifests,
         bundle_files,
     })
 }
 
+fn insert_bundle_file(
+    files: &mut BTreeMap<PathBuf, PathBuf>,
+    destination: PathBuf,
+    source: &Path,
+) -> Result<()> {
+    let existing = files
+        .entry(destination.clone())
+        .or_insert_with(|| source.to_owned());
+    if *existing != source {
+        return Err(format!(
+            "More than one bundle resource would occupy {}.",
+            destination.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 impl Project {
+    fn add_bundle_resources(
+        &self,
+        entry: &str,
+        paths: &ProjectPaths<'_>,
+        directory: &Path,
+        files: &mut BTreeMap<PathBuf, PathBuf>,
+    ) -> Result<()> {
+        let reference = self
+            .object(entry)?
+            .file_ref
+            .as_deref()
+            .ok_or("Use file references in the target's Copy Bundle Resources phase.")?;
+        let file = self.object(reference)?;
+        let mut add_file = |id, path: &Path, destination| {
+            let resolved = self.reference_path(id, path, paths)?;
+            if !resolved.is_file() {
+                return Err(
+                    format!("Bundle resource {} must be a file.", resolved.display()).into(),
+                );
+            }
+            insert_bundle_file(files, destination, resolved.strip_prefix(paths.scope)?)
+        };
+        if file.isa == "PBXVariantGroup" {
+            let label = file.label(reference);
+            if file.children.is_empty() {
+                return Err(format!("Localized strings group {label:?} has no variants.").into());
+            }
+            for id in &file.children {
+                let child = self.object(id)?;
+                if child.isa == "PBXFileReference"
+                    && let Some(path) = child.path.as_deref()
+                    && path.extension().is_some_and(|ext| ext == "strings")
+                    && let Some(locale) = path.parent().and_then(Path::file_name)
+                    && Path::new(locale)
+                        .extension()
+                        .is_some_and(|ext| ext == "lproj")
+                    && let Some(filename) = path.file_name()
+                {
+                    add_file(id, path, directory.join(locale).join(filename))?;
+                } else {
+                    return Err(format!(
+                        "Localized strings group {label:?} needs a .strings file inside a .lproj directory for variant {:?}.",
+                        child.label(id)
+                    ).into());
+                };
+            }
+        } else {
+            let path = file
+                .path
+                .as_deref()
+                .ok_or("A Copy Bundle Resources entry has no path. Re-add the file in Xcode.")?;
+            let filename = path
+                .file_name()
+                .ok_or("Xcode bundle resource has no filename.")?;
+            add_file(reference, path, directory.join(filename))?;
+        }
+        Ok(())
+    }
+
     fn bundle_directory(&self, target: &Object, is_app: bool) -> Result<PathBuf> {
         if is_app {
             return Ok(PathBuf::new());
@@ -405,26 +478,25 @@ impl Project {
         Ok(fallback.or(first))
     }
 
-    fn swift_module_settings(
-        &self,
-        settings: &Object,
-        target: &Object,
-    ) -> Result<(String, SwiftLanguageMode)> {
+    fn build_settings(&self, target: &Object) -> Result<macros::BuildSettings<'_>> {
+        let config = self.configuration(target, None)?;
+        let project_config = self.configuration(
+            self.object(&self.root_object)?,
+            config.and_then(|config| config.name.as_deref()),
+        )?;
+        Ok(macros::BuildSettings {
+            target: config.and_then(|config| config.build_settings.as_ref()),
+            project: project_config.and_then(|config| config.build_settings.as_ref()),
+        })
+    }
+
+    fn swift_module_settings(&self, target: &Object) -> Result<(String, SwiftLanguageMode)> {
         let name = target
             .name
             .as_deref()
             .ok_or("A local Xcode target has no name.")?;
-        let config = self.configuration(target, None)?;
-        let project_config =
-            self.configuration(settings, config.and_then(|config| config.name.as_deref()))?;
-        let setting = |key: &str| -> Option<&str> {
-            config
-                .and_then(|x| x.build_settings.as_ref()?.get(key)?.as_str())
-                .filter(|value| !value.is_empty() && *value != "$(inherited)")
-                .or_else(|| {
-                    project_config.and_then(|x| x.build_settings.as_ref()?.get(key)?.as_str())
-                })
-        };
+        let settings = self.build_settings(target)?;
+        let setting = |key: &str| settings.string(key);
         for key in ["SWIFT_OBJC_BRIDGING_HEADER", "MODULEMAP_FILE"] {
             if let Some(value) =
                 setting(key).filter(|value| !value.is_empty() && *value != "$(inherited)")
@@ -519,6 +591,20 @@ impl Project {
         Ok(Some(resolved.strip_prefix(paths.scope)?.to_owned()))
     }
 
+    fn swift_paths(
+        &self,
+        files: &[&str],
+        paths: &ProjectPaths<'_>,
+        mut synchronized: Vec<PathBuf>,
+    ) -> Result<Vec<PathBuf>> {
+        for file in files {
+            synchronized.extend(self.source_path(file, paths)?);
+        }
+        synchronized.sort();
+        synchronized.dedup();
+        Ok(synchronized)
+    }
+
     fn catalog_path(&self, entry: &str, paths: &ProjectPaths<'_>) -> Result<PathBuf> {
         let (_, id, path) = self.build_reference(entry, "Copy Bundle Resources")?;
         if self.object(id)?.isa != "PBXFileReference"
@@ -605,20 +691,90 @@ impl Project {
 }
 
 impl Object {
+    fn is_swift_library_product(&self) -> bool {
+        self.isa == "PBXNativeTarget"
+            && matches!(
+                self.product_type.as_deref(),
+                Some(
+                    "com.apple.product-type.framework"
+                        | "com.apple.product-type.library.static"
+                        | "com.apple.product-type.library.dynamic"
+                )
+            )
+    }
+
     fn is_resource_bundle(&self) -> bool {
         self.isa == "PBXNativeTarget"
             && self.product_type.as_deref() == Some("com.apple.product-type.bundle")
     }
 
-    fn applies_to_ios(&self) -> bool {
+    fn applies_to(&self, target_platform: &str) -> bool {
         self.platform_filter
             .as_deref()
-            .is_none_or(|platform| platform == "ios")
+            .is_none_or(|platform| platform == target_platform)
             && (self.platform_filters.is_empty()
                 || self
                     .platform_filters
                     .iter()
-                    .any(|platform| platform == "ios"))
+                    .any(|platform| platform == target_platform))
+    }
+
+    fn native_sdk_link(&self) -> Option<(&str, &Path)> {
+        let source_tree = self.source_tree.as_deref()?;
+        let path = self.path.as_deref()?;
+        if self.isa != "PBXFileReference" || !matches!(source_tree, "SDKROOT" | "DEVELOPER_DIR") {
+            return None;
+        }
+
+        // Classify the declared path without resolving it against the installed Xcode.
+        let mut components = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(part) => {
+                    let part = part.to_str()?;
+                    if part.contains('$') {
+                        return None;
+                    }
+                    components.push(part);
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    components.pop()?;
+                }
+                _ => return None,
+            }
+        }
+
+        let sdk_path = match (source_tree, components.as_slice()) {
+            ("SDKROOT", sdk_path) => sdk_path,
+            (
+                "DEVELOPER_DIR",
+                [
+                    "Platforms",
+                    platform,
+                    "Developer",
+                    "SDKs",
+                    sdk,
+                    sdk_path @ ..,
+                ],
+            ) if is_iphone_sdk(platform, sdk) => sdk_path,
+            _ => return None,
+        };
+        let is_sdk_product = match sdk_path {
+            ["System", "Library", "Frameworks", framework] => Path::new(framework)
+                .extension()
+                .is_some_and(|ext| ext == "framework"),
+            ["usr", "lib", directories @ .., library] => {
+                matches!(
+                    Path::new(library).extension().and_then(|ext| ext.to_str()),
+                    Some("tbd" | "a" | "dylib")
+                ) && !directories
+                    .iter()
+                    .any(|dir| dir.ends_with(".xcframework") || dir.ends_with(".framework"))
+            }
+            _ => false,
+        };
+        is_sdk_product.then_some((source_tree, path))
     }
 
     fn label<'a>(&'a self, reference: &'a str) -> &'a str {
@@ -629,6 +785,22 @@ impl Object {
             .or(self.name.as_deref())
             .unwrap_or(reference)
     }
+}
+
+fn is_iphone_sdk(platform: &str, sdk: &str) -> bool {
+    let platform_name = match platform {
+        "iPhoneOS.platform" => "iPhoneOS",
+        "iPhoneSimulator.platform" => "iPhoneSimulator",
+        _ => return false,
+    };
+    sdk.strip_suffix(".sdk")
+        .and_then(|name| name.strip_prefix(platform_name))
+        .is_some_and(|version| {
+            version.is_empty()
+                || version
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
 }
 
 fn identifier(name: &str) -> String {
@@ -695,6 +867,54 @@ mod tests {
                 .map(|m| m.name.as_str())
                 .collect::<Vec<_>>(),
             ["ScoreValues", "PreviewWidgets"]
+        );
+    }
+
+    #[test]
+    fn validates_localized_bundle_destinations_and_source_scope() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/xcode-bundle-resources");
+        let root = Scratch::new().unwrap();
+        super::super::copy_tree(&fixture, &root.0).unwrap();
+        let project = root.0.join("BundleResourcesPreview.xcodeproj");
+        let pbxproj = project.join("project.pbxproj");
+        let original = fs::read_to_string(&pbxproj).unwrap();
+        let target = "BundleResourcesPreview";
+        let input = sources(&project, target).unwrap();
+        assert_eq!(input.bundle_files.len(), 13);
+        assert_eq!(
+            input.bundle_files[Path::new("ResourceKit.framework/ja.lproj/Preview.strings")],
+            Path::new("Framework/ja.lproj/Preview.strings")
+        );
+
+        let duplicate = root.0.join("App/Other/en.lproj/Preview.strings");
+        fs::create_dir_all(duplicate.parent().unwrap()).unwrap();
+        fs::write(duplicate, r#""greeting" = "Duplicate";"#).unwrap();
+        fs::write(
+            &pbxproj,
+            original.replacen(
+                "ko.lproj/Preview.strings",
+                "Other/en.lproj/Preview.strings",
+                1,
+            ),
+        )
+        .unwrap();
+        let error = sources(&project, target).err().unwrap().to_string();
+        assert!(
+            error.contains("More than one bundle resource would occupy en.lproj/Preview.strings"),
+            "{error}"
+        );
+
+        fs::write(pbxproj, original).unwrap();
+        let app_variant = root.0.join("App/en.lproj/Preview.strings");
+        let outside = Scratch::new().unwrap();
+        let external = outside.0.join("Preview.strings");
+        fs::rename(&app_variant, &external).unwrap();
+        std::os::unix::fs::symlink(external, app_variant).unwrap();
+        let error = sources(&project, target).err().unwrap().to_string();
+        assert!(
+            error.contains("resolves outside the Xcode input directory"),
+            "{error}"
         );
     }
 
@@ -1078,10 +1298,9 @@ mod tests {
             }
         }))
         .unwrap();
-        let settings = project.object("Project").unwrap();
         let target = project.object("Target").unwrap();
         assert_eq!(
-            project.swift_module_settings(settings, target).unwrap(),
+            project.swift_module_settings(target).unwrap(),
             ("Preview".into(), SwiftLanguageMode::V5)
         );
 
@@ -1093,14 +1312,93 @@ mod tests {
             .build_settings = Some(serde_json::json!({"SWIFT_VERSION": "6.0"}));
         assert_eq!(
             project
-                .swift_module_settings(
-                    project.object("Project").unwrap(),
-                    project.object("Target").unwrap()
-                )
+                .swift_module_settings(project.object("Target").unwrap())
                 .unwrap()
                 .1,
             SwiftLanguageMode::V6
         );
+    }
+
+    #[test]
+    fn recognizes_only_native_ios_sdk_link_paths() {
+        for (root, path, native) in [
+            (
+                "SDKROOT",
+                "System/Library/Frameworks/PDFKit.framework",
+                true,
+            ),
+            ("SDKROOT", "./usr//lib/libz.tbd", true),
+            (
+                "SDKROOT",
+                "usr/lib/../lib/updaters/libSavageUpdater_iOS_static.a",
+                true,
+            ),
+            (
+                "DEVELOPER_DIR",
+                "Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/CFNetwork.framework",
+                true,
+            ),
+            (
+                "DEVELOPER_DIR",
+                "./Platforms//iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk/usr/lib/libz.dylib",
+                true,
+            ),
+            ("SDKROOT", "Vendor/UIKit.framework", false),
+            (
+                "SDKROOT",
+                "/System/Library/Frameworks/UIKit.framework",
+                false,
+            ),
+            (
+                "SDKROOT",
+                "../System/Library/Frameworks/UIKit.framework",
+                false,
+            ),
+            (
+                "SDKROOT",
+                "System/Library/Frameworks/../../../Vendor/UIKit.framework",
+                false,
+            ),
+            (
+                "SDKROOT",
+                "System/Library/Frameworks/Vendor.xcframework",
+                false,
+            ),
+            (
+                "SDKROOT",
+                "usr/lib/Vendor.xcframework/ios-arm64/libVendor.a",
+                false,
+            ),
+            ("SDKROOT", "usr/lib/$(VENDOR).tbd", false),
+            ("DEVELOPER_DIR", "Library/Frameworks/UIKit.framework", false),
+            (
+                "DEVELOPER_DIR",
+                "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/UIKit.framework",
+                false,
+            ),
+            (
+                "DEVELOPER_DIR",
+                "Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneSimulator.sdk/usr/lib/libz.tbd",
+                false,
+            ),
+            (
+                "DEVELOPER_DIR",
+                "Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOSVendor.sdk/usr/lib/libz.tbd",
+                false,
+            ),
+            (
+                "<group>",
+                "System/Library/Frameworks/UIKit.framework",
+                false,
+            ),
+            ("SOURCE_ROOT", "usr/lib/libVendor.a", false),
+        ] {
+            let file: Object = serde_json::from_value(serde_json::json!({
+                "isa": "PBXFileReference", "sourceTree": root, "path": path
+            }))
+            .unwrap();
+            assert_eq!(file.native_sdk_link().is_some(), native, "{root}/{path}");
+        }
     }
 
     #[test]
@@ -1127,6 +1425,14 @@ mod tests {
             (
                 "Link",
                 serde_json::json!({"isa": "PBXFrameworksBuildPhase", "files": ["SDKBuild", "QuartzCoreBuild", "BinaryBuild", "OtherPlatformBuild"]}),
+            ),
+            (
+                "Copy",
+                serde_json::json!({"isa": "PBXCopyFilesBuildPhase", "files": ["SDKBuild"]}),
+            ),
+            (
+                "Resources",
+                serde_json::json!({"isa": "PBXResourcesBuildPhase", "files": ["SDKBuild"]}),
             ),
             (
                 "SDKBuild",
@@ -1158,19 +1464,18 @@ mod tests {
             ),
             (
                 "OtherPlatformFile",
-                serde_json::json!({"isa": "PBXFileReference", "sourceTree": "SDKROOT", "path": "System/Library/Frameworks/AppKit.framework"}),
+                serde_json::json!({"isa": "PBXFileReference", "sourceTree": "<group>", "path": "Vendor/AppKit.framework"}),
             ),
         ] {
             project
                 .objects
                 .insert(id.into(), serde_json::from_value(value).unwrap());
         }
-        project
-            .objects
-            .get_mut(&app)
-            .unwrap()
-            .build_phases
-            .push("Link".into());
+        project.objects.get_mut(&app).unwrap().build_phases.extend([
+            "Link".into(),
+            "Copy".into(),
+            "Resources".into(),
+        ]);
         project
             .objects
             .get_mut(&widget)
@@ -1192,9 +1497,18 @@ mod tests {
             "{error}"
         );
         assert!(
-            error.contains("platform-specific link item") && error.contains("PDFKit.framework"),
+            error.contains(
+                r#"unsupported copied native product "System/Library/Frameworks/PDFKit.framework""#
+            ),
             "{error}"
         );
+        assert!(
+            error.contains(
+                r#"unsupported bundle resource "System/Library/Frameworks/PDFKit.framework""#
+            ),
+            "{error}"
+        );
+        assert!(!error.contains("platform-specific link item"), "{error}");
         assert!(
             error.contains("binary or external link dependency")
                 && error.contains("Vendor.xcframework"),

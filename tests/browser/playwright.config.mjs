@@ -90,6 +90,12 @@ export default defineConfig({
         input: "examples/xcode-dependencies/DependencyPreview.xcworkspace",
       }),
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
+      previewProject("xcode-host-macros", 8710, { target: "MacroPreview" }),
+      previewProject("xcode-host-macros", 8711, { target: "MacroPreview", exported: true }),
+      previewProject("xcode-bundle-resources", 8712, { target: "BundleResourcesPreview" }),
+      previewProject("xcode-bundle-resources", 8713, { target: "BundleResourcesPreview", exported: true }),
+      previewProject("ios-preview-macro", 8714),
+      previewProject("ios-preview-macro", 8715, { exported: true }),
       previewProject("ios-foundation-macros", 8119, { exported: true }),
       previewProject("ios-swiftdata", 8122, { exported: true }),
       previewProject("ios-swiftdata-persistence", 8123, {

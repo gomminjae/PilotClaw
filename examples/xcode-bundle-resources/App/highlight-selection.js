@@ -1,0 +1,1 @@
+globalThis.pilotclawBundledScript = "App selection";
