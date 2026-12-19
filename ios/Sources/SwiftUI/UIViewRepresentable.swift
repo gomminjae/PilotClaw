@@ -106,28 +106,30 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         }
     }
 
-    func render<R: UIViewRepresentable>(_ representable: R, id: UInt32, enabled: Bool) throws -> (Element, [UInt32: Control])
+    func render<R: UIViewRepresentable>(
+        _ representable: R, id: UInt32, enabled: Bool, measuring: Bool
+    ) throws -> (Element, [UInt32: Control])
         where Instance == R.UIViewType, Coordinator == R.Coordinator
     {
         let context = R.Context(coordinator: coordinator, environment: getCurrentEnvironment())
         representable.updateUIView(instance, context: context)
-        return try render(id: id, enabled: enabled, name: "UIViewRepresentable") {
+        return try render(id: id, enabled: enabled, measuring: measuring, name: "UIViewRepresentable") {
             representable.sizeThatFits($0, uiView: instance, context: context)
         }
     }
 
     func render<R: UIViewControllerRepresentable>(
-        _ representable: R, id: UInt32, enabled: Bool
+        _ representable: R, id: UInt32, enabled: Bool, measuring: Bool
     ) throws -> (Element, [UInt32: Control]) where Instance == R.UIViewControllerType, Coordinator == R.Coordinator {
         let context = R.Context(coordinator: coordinator, environment: getCurrentEnvironment())
         representable.updateUIViewController(instance, context: context)
-        return try render(id: id, enabled: enabled, name: "UIViewControllerRepresentable") {
+        return try render(id: id, enabled: enabled, measuring: measuring, name: "UIViewControllerRepresentable") {
             representable.sizeThatFits($0, uiViewController: instance, context: context)
         }
     }
 
     private func render(
-        id: UInt32, enabled: Bool, name: String,
+        id: UInt32, enabled: Bool, measuring: Bool, name: String,
         sizeThatFits: (ProposedViewSize) -> CGSize?
     ) throws -> (Element, [UInt32: Control]) {
         let proposed = Preview.uiViewProposal(id)
@@ -144,7 +146,7 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         }
         let child: Element
         let controls: [UInt32: Control]
-        if proposed != nil, let view {
+        if !measuring, proposed != nil, let view {
             view.frame = CGRect(origin: .zero, size: size)
             if let controller, let parent = window.rootViewController {
                 let attaching = controller.parent !== parent

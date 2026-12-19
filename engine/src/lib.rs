@@ -2,7 +2,7 @@ use pilotclaw_layout::text::{FontResources, LabelStyle, ShapedLabel, shape_with_
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::HashSet};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 mod browser;
 mod layout;
 pub use layout::safe_area::{SafeAreaInsets, SafeAreaRegions};

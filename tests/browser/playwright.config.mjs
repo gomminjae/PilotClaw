@@ -90,6 +90,7 @@ export default defineConfig({
         input: "examples/xcode-dependencies/DependencyPreview.xcworkspace",
       }),
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
+    previewProject("uikit-hosting-controller", 8197, { exported: true }),
       previewProject("xcode-dependencies", 8750, {
         target: "WorkspacePreview",
         input: "examples/xcode-dependencies/DependencyPreview.xcworkspace",

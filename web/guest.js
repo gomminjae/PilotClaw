@@ -46,15 +46,22 @@ async function fetchBundleFiles(directory, filenames) {
 }
 
 export async function loadGuest(directory, name, framePrefix = "", imports = {}, appResources) {
+  const fontFiles = appResources?.then(({ fonts = [] }) => Promise.all(fonts.map(async (path) => {
+    const url = bundlePath(path).map(encodeURIComponent).join("/");
+    const font = await fetch(`${directory}/${url}`);
+    if (!font.ok) throw new Error(`Could not load font "${path}" (${font.status}).`);
+    return [path, new Uint8Array(await font.arrayBuffer())];
+  })));
   const bundle = appResources?.then(async ({ bundleFiles = [], bundles = {} }) => ({
     files: await fetchBundleFiles(directory, bundleFiles),
     directories: Object.keys(bundles).map(bundlePath),
   }));
-  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, resources, metadata] = await Promise.all([
+  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, resources, metadata, fonts] = await Promise.all([
     import(`${directory}/wasi/index.js`),
     fetch(`${directory}/${name}`),
     bundle,
     appResources,
+    fontFiles,
   ]);
   if (!response.ok) {
     throw new Error(`Could not load ${name} (${response.status}). Build the app before opening its preview.`);
@@ -92,6 +99,11 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     ]));
     fds.push(new PreopenDirectory(`/${appBundle}`, inodes(root)));
     args.push(`/${appBundle}/${name}`);
+  }
+  if (fonts?.length) {
+    fds.push(new PreopenDirectory("/PilotClawFonts", new Map(fonts.map(([path, bytes]) =>
+      [path.split("/").at(-1), new File(bytes, { readonly: true })],
+    ))));
   }
   const wasi = new WASI(args, [], fds);
   const module = await WebAssembly.compileStreaming(response);

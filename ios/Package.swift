@@ -34,7 +34,7 @@ let package = Package(
     targets: [
         .systemLibrary(name: "PilotClawLayoutABI"),
         .target(
-            name: "PilotClawRuntime",
+            name: "PilotClawRuntime", dependencies: ["PilotClawLayoutABI"],
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
         .target(name: "SwiftUI", dependencies: [

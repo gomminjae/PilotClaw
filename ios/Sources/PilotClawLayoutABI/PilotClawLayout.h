@@ -9,6 +9,7 @@ int32_t pilotclaw_layout_solve(
     double *frames, size_t frame_values,
     uint8_t *error, size_t error_length
 );
+int32_t pilotclaw_layout_fit(const uint8_t *input, size_t length, double *size);
 
 typedef struct {
     uint8_t *data;

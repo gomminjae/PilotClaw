@@ -305,7 +305,7 @@ impl BrowserEngine {
         id: u32,
         encoded: &[u8],
         scale: f64,
-    ) -> Result<(), JsValue> {
+    ) -> Result<Vec<f64>, JsValue> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(js_error("Remote image scale must be finite and positive."));
         }
@@ -314,7 +314,10 @@ impl BrowserEngine {
             Ok(image::ImageFormat::Jpeg) => "remote.jpg",
             _ => return Err(js_error("Remote images must be PNG or JPEG.")),
         };
-        self.insert_image(&remote_image_name(id), path, encoded, Some(scale), None)
+        let name = remote_image_name(id);
+        self.insert_image(&name, path, encoded, Some(scale), None)?;
+        let (_, (width, height)) = raster::resolve(&self.images, &name).map_err(js_error)?;
+        Ok(vec![width, height])
     }
 
     #[wasm_bindgen(js_name = releaseRemoteImage)]

@@ -50,18 +50,18 @@ extension WindowGroup: PreviewWindow {
 }
 
 @MainActor
-private final class Session {
-    let root: any View
+final class Session {
+    var root: any View
     let title: String
     let delegate: (any ObservableObject)?
     let lifecycle = PreviewLifecycle()
     let uiWindow = UIWindow()
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
-    var animationValues: [ViewIdentity: AnimationValue] = [:]
+    private var animationValues: [ViewIdentity: AnimationValue] = [:]
     var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
-    var activeModals: [ActiveModal] = []
+    private var activeModals: [ActiveModal] = []
     private var observation: PreviewObservation?
 
     init(root: any View, title: String, delegate: (any ObservableObject)?) {
@@ -72,7 +72,9 @@ private final class Session {
         uiWindow.isHidden = false
     }
 
-    func screen(viewport: CGSize) throws -> Screen {
+    func screen(
+        viewport: CGSize, enabled: Bool = true, environment: EnvironmentValues = EnvironmentValues()
+    ) throws -> Screen {
         observation = nil
         let nextObservation = PreviewObservation()
         let animation = consumePendingAnimation()?.previewSpec
@@ -83,17 +85,13 @@ private final class Session {
                             previousAnimationValues: animationValues,
                             previousModals: Dictionary(uniqueKeysWithValues: activeModals.map { ($0.identity, $0.lifetime) }),
                             viewport: viewport, uiWindow: uiWindow)
-        var environment = EnvironmentValues().setting(
-            \.colorScheme, to: PreviewPreferences.darkAppearance ? .dark : .light
-        ).setting(\.horizontalSizeClass, to: viewport.width < 600 ? .compact : .regular)
-        if let delegate { environment = environment.settingObject(delegate) }
         let tree: Element
         let controls: [UInt32: Control]
         do {
             let root = try nextObservation.track {
-                try withPreviewEnvironment(environment) {
-                    let root = try render.render(root, at: .root, enabled: true)
-                    return try render.presentModals(over: root)
+                try withPreviewEnvironment(configure(environment, width: viewport.width)) {
+                    let root = try render.render(root, at: .root, enabled: enabled)
+                    return try render.presentModals(over: root, enabled: enabled)
                 }
             }
             for (identity, view) in uiViews where render.uiViews[identity] == nil {
@@ -120,7 +118,7 @@ private final class Session {
         let dismissals = removed.compactMap(\.onDismiss)
         activeModals = render.activeModals
         let pages = uiViews.isEmpty ? render.navigationPages : uiWindow.controllerPages(over: render.navigationPages)
-        return Screen(title: title, root: .safeAreaRoot(child: tree), controls: controls,
+        return Screen(title: title, root: .safeAreaRoot(child: tree), controls: enabled ? controls : [:],
                       navigationPages: pages, animation: animation ?? render.asyncImageAnimation,
                       needsLayoutFeedback: !uiViews.isEmpty || render.hasGeometryReaders) { published in
             lifecycle.update(effects, published: published)
@@ -130,6 +128,35 @@ private final class Session {
                 }
             }
         }
+    }
+
+    func measure(_ size: CGSize, environment: EnvironmentValues) throws -> CGSize {
+        var render = Render(previousStorage: storage, previousIDs: controlIDs,
+                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
+                            previousAnimationValues: [:], previousModals: [:], viewport: size,
+                            uiWindow: uiWindow, measuring: true)
+        defer {
+            for (identity, view) in render.uiViews where uiViews[identity] == nil { try? view.dismantle() }
+        }
+        let root = try withPreviewEnvironment(configure(environment, width: size.width)) {
+            let root = try render.render(root, at: .root, enabled: false)
+            return try render.presentModals(over: root, enabled: false)
+        }
+        return try PreviewLayout.measure(root, in: size)
+    }
+
+    func disappear() {
+        lifecycle.update([], published: false)
+        for view in uiViews.values { try? view.dismantle() }
+        uiViews.removeAll()
+    }
+
+    private func configure(_ environment: EnvironmentValues, width: CGFloat) -> EnvironmentValues {
+        var environment = environment.setting(
+            \.colorScheme, to: PreviewPreferences.darkAppearance ? .dark : .light
+        ).setting(\.horizontalSizeClass, to: width < 600 ? .compact : .regular)
+        if let delegate { environment = environment.settingObject(delegate) }
+        return environment
     }
 }
 
@@ -623,6 +650,7 @@ private struct Render {
     let previousModals: [ViewIdentity: ModalLifetime]
     let viewport: CGSize
     let uiWindow: UIWindow
+    var measuring = false
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
@@ -946,7 +974,7 @@ private struct Render {
         }
     }
 
-    mutating func presentModals(over root: Element) throws -> Element {
+    mutating func presentModals(over root: Element, enabled: Bool = true) throws -> Element {
         guard hasModalModifier else { return root }
         var displayed = root
         var pages = navigationPages ?? [id(for: ViewIdentity(path: .root, type: ActiveModal.self))]
@@ -977,7 +1005,7 @@ private struct Render {
             sheetOptions = request.kind == .sheet ? SheetOptions() : nil
             let child = try withPreviewEnvironment(environment) {
                 try render(request.presentation.content(), at: path.appending(.child(0)),
-                           enabled: true, typography: request.typography)
+                           enabled: enabled, typography: request.typography)
             }
             if let options = sheetOptions {
                 displayed = withPreviewEnvironment(environment) {
@@ -1063,7 +1091,7 @@ private struct Render {
         let host = previousUIViews[identity] as? PreviewUIView<R.UIViewType, R.Coordinator>
             ?? PreviewUIView(representable, window: uiWindow)
         uiViews[identity] = host
-        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled)
+        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled, measuring: measuring)
         return collectUIKitControls(snapshot)
     }
 
@@ -1073,7 +1101,7 @@ private struct Render {
         let host = previousUIViews[identity] as? PreviewUIView<R.UIViewControllerType, R.Coordinator>
             ?? PreviewUIView(representable, window: uiWindow)
         uiViews[identity] = host
-        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled)
+        let snapshot = try host.render(representable, id: id(for: identity), enabled: enabled, measuring: measuring)
         return collectUIKitControls(snapshot)
     }
 

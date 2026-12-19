@@ -274,6 +274,11 @@ package protocol PreviewWebView: AnyObject {
     func handlePreviewEvent(_ event: WebEvent)
 }
 
+@MainActor
+package protocol PreviewEmbeddedView: AnyObject {
+    func previewContent(size: CGSize, enabled: Bool) throws -> (Element, [UInt32: Control])
+}
+
 extension UIView {
     package func previewTree(
         size: CGSize, enabled: Bool, origin: CGPoint = .zero, excluding: Set<ObjectIdentifier> = []
@@ -337,7 +342,11 @@ private struct WindowSnapshot {
                     : Element.fill(id: id, rgba: color.rgba)
                 elements.append(PositionedElement(frame: frame, element: fill))
             }
-            if let webView = view as? any PreviewWebView, let document = try webView.previewDocument() {
+            if let hosted = view as? any PreviewEmbeddedView {
+                let (element, actions) = try hosted.previewContent(size: frame.size, enabled: enabled)
+                controls.merge(actions) { _, latest in latest }
+                elements.append(PositionedElement(frame: frame, element: element))
+            } else if let webView = view as? any PreviewWebView, let document = try webView.previewDocument() {
                 let id = Self.id(for: &view.previewContentID)
                 controls[id] = .web { [weak webView] event in webView?.handlePreviewEvent(event) }
                 elements.append(PositionedElement(frame: frame, element: .webView(id: id, document: document)))

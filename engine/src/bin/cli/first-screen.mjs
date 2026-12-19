@@ -1,4 +1,5 @@
-import { readFileSync, readSync, writevSync } from 'node:fs';
+import { existsSync, readFileSync, readSync, writevSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WASI } from 'node:wasi';
 
@@ -88,10 +89,11 @@ function readLength() {
     return header.readUInt32LE();
 }
 try {
+    const fonts = join(dirname(process.argv[1]), 'fonts');
     const wasi = new WASI({
         version: 'preview1',
         args: ['/App.app/App.wasm'],
-        preopens: { '/App.app': process.argv[3] },
+        preopens: { '/App.app': process.argv[3], ...(existsSync(fonts) ? { '/PilotClawFonts': fonts } : {}) },
     });
     const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
         wasi_snapshot_preview1: stdioImports(wasi.wasiImport, () => app.exports.memory),
