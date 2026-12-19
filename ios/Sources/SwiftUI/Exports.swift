@@ -7,14 +7,8 @@ import Combine
 @_exported import func CoreGraphics.CGPointMake
 @_exported import func CoreGraphics.CGRectMake
 @_exported import func CoreGraphics.CGSizeMake
-@_exported import struct Foundation.CGFloat
-@_exported import struct Foundation.CGPoint
-@_exported import struct Foundation.CGRect
-@_exported import struct Foundation.CGSize
+@_exported import UIKit
 @_exported import typealias Foundation.TimeInterval
-@_exported import class UIKit.UIColor
-@_exported import class UIKit.UIImage
-@_exported import class UIKit.UIScreen
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject
