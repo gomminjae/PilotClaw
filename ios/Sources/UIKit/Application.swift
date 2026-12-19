@@ -374,8 +374,8 @@ private struct WindowSnapshot {
             let vertical = size.height > frame.height
             let axis = horizontal && vertical ? "both" : horizontal ? "horizontal" : "vertical"
             let id = Self.id(for: &scroll.previewScrollID)
-            controls[id] = .scroll { [weak scroll] revision, offset in
-                scroll?.recordScrollOffset(offset, revision: revision)
+            controls[id] = .scroll { [weak scroll] revision, offset, finished in
+                scroll?.recordScrollOffset(offset, revision: revision, finished: finished) ?? false
             }
             var children: [PositionedElement] = []
             for child in view.subviews {
@@ -383,7 +383,7 @@ private struct WindowSnapshot {
             }
             let content = Element.positioned(width: max(frame.width, size.width),
                                              height: max(frame.height, size.height), children: children)
-            let position = ScrollPosition(revision: scroll.previewScrollRevision, offset: scroll.contentOffset)
+            let position = scroll.previewScrollPosition
             elements.append(PositionedElement(frame: frame, element: .scroll(id: id, axis: axis, position: position, child: content)))
         } else {
             let childOrigin = CGPoint(x: frame.minX - view.bounds.minX, y: frame.minY - view.bounds.minY)

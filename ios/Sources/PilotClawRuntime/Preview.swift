@@ -61,11 +61,13 @@ package struct ScrollPosition: Encodable {
     let revision: UInt32
     let x: Double
     let y: Double
+    let animated: Bool?
 
-    package init(revision: UInt32, offset: CGPoint) {
+    package init(revision: UInt32, offset: CGPoint, animated: Bool) {
         self.revision = revision
         x = offset.x
         y = offset.y
+        self.animated = animated ? true : nil
     }
 }
 
@@ -228,7 +230,7 @@ package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
     case slider(@MainActor (SliderEvent) -> Void)
-    case scroll(@MainActor (UInt32, CGPoint) -> Void)
+    case scroll(@MainActor (UInt32, CGPoint, Bool) -> Bool)
     case gesture(@MainActor (GestureEvent) -> Void)
     case web(@MainActor (WebEvent) -> Void)
 }
@@ -345,16 +347,19 @@ package struct WebDocument: Encodable {
     package let html: String
     package let baseURL: String?
     package let scrollEnabled: Bool
+    package let scrollPosition: ScrollPosition
     package let scripts: [WebScript]
     package let handlers: [String: [String]]
     package let calls: [WebCall]
 
     package init(generation: UInt32, html: String, baseURL: String?, scrollEnabled: Bool,
+                 scrollPosition: ScrollPosition,
                  scripts: [WebScript], handlers: [String: [String]], calls: [WebCall]) {
         self.generation = generation
         self.html = html
         self.baseURL = baseURL
         self.scrollEnabled = scrollEnabled
+        self.scrollPosition = scrollPosition
         self.scripts = scripts
         self.handlers = handlers
         self.calls = calls
@@ -386,6 +391,14 @@ package struct WebCall: Encodable {
 }
 
 package struct WebEvent: Decodable {
+    package struct Scroll: Decodable {
+        package let revision: UInt32
+        package let x: Double
+        package let y: Double
+        package let programmatic: Bool
+        package let finished: Bool
+    }
+
     package let generation: UInt32
     package let kind: String
     package let world: String?
@@ -393,6 +406,7 @@ package struct WebEvent: Decodable {
     package let body: String?
     package let callID: UInt32?
     package let error: String?
+    package let scroll: Scroll?
 }
 
 package struct Screen {
@@ -760,10 +774,11 @@ public func refreshApp() -> Int32 {
 }
 
 @c(pilotclaw_app_record_scroll)
-public func recordScrollApp(_ id: UInt32, _ revision: UInt32, _ x: Double, _ y: Double) -> Int32 {
+public func recordScrollApp(_ id: UInt32, _ revision: UInt32, _ x: Double, _ y: Double, _ finished: Int32) -> Int32 {
     MainActor.assumeIsolated {
-        if x.isFinite, y.isFinite, case .scroll(let action) = Preview.controls[id] {
-            action(revision, CGPoint(x: x, y: y))
+        if x.isFinite, y.isFinite, case .scroll(let action) = Preview.controls[id],
+           action(revision, CGPoint(x: x, y: y), finished != 0) {
+            return Preview.publish(onlyIfChanged: true)
         }
         return 0
     }

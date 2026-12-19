@@ -279,7 +279,8 @@ export async function loadIOSApp(width, height, engine) {
   return {
     ...await appFrame(guest.run("pilotclaw_app_mount", width, height)),
     tap: (id) => appFrame(guest.run("pilotclaw_app_tap", id)),
-    recordScroll: (id, revision, x, y) => guest.run("pilotclaw_app_record_scroll", id, revision, x, y),
+    recordScroll: (id, revision, x, y, finished) => appFrame(
+      guest.run("pilotclaw_app_record_scroll", id, revision, x, y, Number(finished)), true),
     onScrollGeometryChange() {
       scrollGeometryChanged = true;
       requestRefresh();

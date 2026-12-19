@@ -19,12 +19,14 @@ test("nested UIKit scroll views publish offsets and follow programmatic scrollin
   await page.mouse.wheel(0, 48);
   await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeGreaterThan(120);
   const vertical = await feed.evaluate((element) => element.scrollTop);
+  await expect(page.getByText(`Scroll offset ${horizontal}, ${vertical}`, { exact: true })).toBeVisible();
   await card(7).click();
   await expect(page.getByText(`Card 7 at ${horizontal}, ${vertical}`, { exact: true })).toBeVisible();
 
   await reset.click();
   await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBe(140);
   await expect.poll(() => cards.evaluate((element) => element.scrollLeft)).toBe(0);
+  await expect(page.getByText("Scroll offset 0, 140", { exact: true })).toBeVisible();
   await card(1).click();
   await expect(page.getByText("Card 1 at 0, 140", { exact: true })).toBeVisible();
 });

@@ -1,9 +1,13 @@
 // This code runs inside a sandboxed iframe with its own opaque origin.
-function documentBridge(channel, nonce) {
+function documentBridge(channel, nonce, applyScrollPosition) {
   const notify = (kind, fields = {}) => parent.postMessage({ channel, kind, ...fields }, "*");
   let initialized = false;
   let handlers = {};
   let scrollEnabled = true;
+  let scrollRevision;
+  let scrollingToOffset = false;
+  let reportedOffset;
+  let savedOverflow;
 
   window.pilotclawContentWorld = (world) => new Proxy(window, {
     get(target, property) {
@@ -28,9 +32,36 @@ function documentBridge(channel, nonce) {
     script.remove();
   };
   const setScrollEnabled = (enabled) => {
+    if (enabled === scrollEnabled) return;
     scrollEnabled = enabled;
-    document.documentElement.style.overflow = enabled ? "" : "hidden";
+    const style = document.documentElement.style;
+    if (enabled) {
+      for (const [name, value, priority] of savedOverflow) style.setProperty(name, value, priority);
+    } else {
+      savedOverflow = ["overflow-x", "overflow-y"].map((name) =>
+        [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+      style.setProperty("overflow", "hidden", "important");
+    }
   };
+  const reportScroll = (programmatic, finished) => {
+    if (scrollRevision === undefined || (!scrollEnabled && !programmatic)) return;
+    const x = scrollX;
+    const y = scrollY;
+    if (!(programmatic && finished) && reportedOffset?.x === x && reportedOffset.y === y) return;
+    reportedOffset = { x, y };
+    notify("scroll", { scroll: { revision: scrollRevision, x, y, programmatic, finished } });
+  };
+  const setScrollPosition = (position) => {
+    scrollRevision = position.revision;
+    scrollingToOffset = applyScrollPosition(document.scrollingElement, position);
+    if (!scrollingToOffset) reportScroll(true, true);
+  };
+  addEventListener("scroll", () => reportScroll(scrollingToOffset, !scrollingToOffset));
+  addEventListener("scrollend", () => {
+    if (!scrollingToOffset) return;
+    scrollingToOffset = false;
+    reportScroll(true, true);
+  });
   addEventListener("message", ({ source, data }) => {
     if (source !== parent || data?.channel !== channel) return;
     if (data.kind === "initialize" && !initialized) {
@@ -39,8 +70,9 @@ function documentBridge(channel, nonce) {
       setScrollEnabled(data.scrollEnabled);
       for (const script of data.scripts) run(script.source, script.world);
       notify("ready");
-    } else if (data.kind === "scroll") {
+    } else if (data.kind === "scroll" && initialized) {
       setScrollEnabled(data.enabled);
+      if (data.position) setScrollPosition(data.position);
     } else if (data.kind === "call" && initialized) {
       const request = data.call;
       const args = JSON.parse(request.arguments);
@@ -82,7 +114,7 @@ function documentBridge(channel, nonce) {
   }, { once: true });
 }
 
-function documentHTML(spec, channel) {
+function documentHTML(spec, channel, applyScrollPosition) {
   const doc = new DOMParser().parseFromString(spec.html, "text/html");
   doc.querySelectorAll("script, iframe, frame, object, embed, base, meta[http-equiv]").forEach((node) => node.remove());
   if (spec.baseURL) {
@@ -100,12 +132,12 @@ function documentHTML(spec, channel) {
     + "img-src data: https: http:; font-src data: https: http:; base-uri https: http:; form-action 'none'";
   const bootstrap = doc.createElement("script");
   bootstrap.setAttribute("nonce", nonce);
-  bootstrap.textContent = `(${documentBridge})(${JSON.stringify(channel)}, ${JSON.stringify(nonce)})`;
+  bootstrap.textContent = `(${documentBridge})(${JSON.stringify(channel)}, ${JSON.stringify(nonce)}, (${applyScrollPosition}))`;
   doc.head.prepend(csp, bootstrap);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
-export function createWebViews({ onEvent, setBounds, scale, scroll }) {
+export function createWebViews({ onEvent, setBounds, scale, scroll, applyScrollPosition }) {
   const active = new Map();
   const post = (entry, kind, fields) => {
     entry.iframe.contentWindow.postMessage({ channel: entry.channel, kind, ...fields }, "*");
@@ -120,6 +152,13 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       if (call.id <= entry.lastCall) continue;
       entry.lastCall = call.id;
       post(entry, "call", { call });
+    }
+  };
+  const syncScroll = (entry, previous) => {
+    const { scrollEnabled, scrollPosition } = entry.document;
+    const position = previous?.scrollPosition.revision !== scrollPosition.revision ? scrollPosition : undefined;
+    if (position || previous?.scrollEnabled !== scrollEnabled) {
+      post(entry, "scroll", { enabled: scrollEnabled, position });
     }
   };
   addEventListener("message", ({ source, origin, data }) => {
@@ -137,14 +176,26 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       if (Math.abs(outer - data.width) <= 1) entry.viewportScale = 1;
       else if (Math.abs(outer - data.width * density) <= density) entry.viewportScale = density;
       resize(entry);
-    } else if (data.kind === "wheel" && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+    } else if (data.kind === "wheel" && !entry.document.scrollEnabled && Number.isFinite(data.x) && Number.isFinite(data.y)) {
       scroll(entry.scrollIndex, data.x, data.y);
-    } else if (["ready", "message", "link", "result"].includes(data.kind)) {
+    } else if (["ready", "message", "link", "result", "scroll"].includes(data.kind)) {
+      const current = () => active.get(entry.id) === entry && entry.channel === data.channel;
       if (data.kind === "ready") {
+        if (entry.ready) return;
         entry.ready = true;
+        syncScroll(entry);
         sendCalls(entry);
       }
-      onEvent(entry.id, { ...data, generation: entry.document.generation });
+      if (data.kind === "scroll") {
+        const offset = data.scroll;
+        if (!entry.ready || !Number.isFinite(offset?.x) || !Number.isFinite(offset.y)
+            || typeof offset.programmatic !== "boolean" || typeof offset.finished !== "boolean") return;
+        onEvent(entry.id, { kind: "scroll", scroll: offset, generation: entry.document.generation }, () =>
+          current() && offset.revision === entry.document.scrollPosition.revision
+          && (entry.document.scrollEnabled || offset.programmatic));
+      } else {
+        onEvent(entry.id, { ...data, generation: entry.document.generation }, current);
+      }
     }
   });
 
@@ -173,7 +224,8 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       const previous = entry.document;
       entry.document = node.webView;
       entry.scrollIndex = node.scrollIndex;
-      if (entry.element.parentElement !== layer.element) layer.element.append(entry.element);
+      const moved = entry.element.parentElement !== layer.element;
+      if (moved) layer.element.append(entry.element);
       setBounds(entry.element, node.bounds, layer);
       entry.width = node.bounds.right - node.bounds.left;
       entry.height = node.bounds.bottom - node.bounds.top;
@@ -181,15 +233,13 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       entry.element.toggleAttribute("inert", node.accessibilityHidden === true);
       entry.element.style.pointerEvents = node.hitTestingDisabled ? "none" : "";
       entry.element.style.opacity = node.overlayOpacity ?? "";
-      if (previous?.generation !== node.webView.generation) {
+      if (moved || previous?.generation !== node.webView.generation) {
         entry.channel = crypto.randomUUID();
         entry.ready = false;
         entry.lastCall = 0;
-        entry.iframe.srcdoc = documentHTML(node.webView, entry.channel);
+        entry.iframe.srcdoc = documentHTML(node.webView, entry.channel, applyScrollPosition);
       } else if (entry.ready) {
-        if (previous.scrollEnabled !== entry.document.scrollEnabled) {
-          post(entry, "scroll", { enabled: entry.document.scrollEnabled });
-        }
+        syncScroll(entry, previous);
         sendCalls(entry);
       }
     }

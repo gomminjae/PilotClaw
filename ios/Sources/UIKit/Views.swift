@@ -326,7 +326,17 @@ open class UIView: UIResponder {
     }
 }
 
+@MainActor
+public protocol UIScrollViewDelegate: AnyObject {
+    func scrollViewDidScroll(_ scrollView: UIScrollView)
+}
+
+extension UIScrollViewDelegate {
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {}
+}
+
 open class UIScrollView: UIView {
+    open weak var delegate: (any UIScrollViewDelegate)?
     open var isScrollEnabled = true
     open var contentSize: CGSize = .zero {
         didSet { if contentSize != oldValue { setNeedsLayout() } }
@@ -335,34 +345,99 @@ open class UIScrollView: UIView {
         get { super.bounds }
         set {
             guard newValue.origin.x.isFinite, newValue.origin.y.isFinite else { return }
-            if newValue.origin != super.bounds.origin { previewScrollRevision &+= 1 }
-            super.bounds = newValue
+            if newValue.origin != super.bounds.origin {
+                advanceScrollRevision()
+            }
+            updateScrollBounds(newValue)
         }
     }
     open var contentOffset: CGPoint {
         get { bounds.origin }
-        set { if newValue != bounds.origin { bounds.origin = newValue } }
+        set { requestScrollOffset(newValue, animated: false) }
     }
     var previewScrollID: UInt32?
-    private(set) var previewScrollRevision: UInt32 = 0
+    private let documentBacked: Bool
+    private var scrollRevision: UInt32 = 0
+    private var requestedOffset: CGPoint?
+    private var animatesScroll = false
+
+    package var previewScrollPosition: ScrollPosition {
+        ScrollPosition(revision: scrollRevision, offset: requestedOffset ?? contentOffset, animated: animatesScroll)
+    }
 
     public required init() {
+        documentBacked = false
         super.init()
         clipsToBounds = true
     }
 
     public override init(frame: CGRect) {
+        documentBacked = false
         super.init(frame: frame)
         clipsToBounds = true
     }
 
-    open func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
-        self.contentOffset = contentOffset
+    package init(documentBacked: Bool) {
+        self.documentBacked = documentBacked
+        super.init()
+        clipsToBounds = true
     }
 
-    func recordScrollOffset(_ offset: CGPoint, revision: UInt32) {
-        guard revision == previewScrollRevision, offset != super.bounds.origin else { return }
-        super.bounds.origin = offset
+    open func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        if animated {
+            requestScrollOffset(contentOffset, animated: true)
+        } else {
+            self.contentOffset = contentOffset
+        }
+    }
+
+    private func requestScrollOffset(_ offset: CGPoint, animated: Bool) {
+        guard offset.x.isFinite, offset.y.isFinite,
+              offset != (requestedOffset ?? contentOffset) || (animatesScroll && !animated) else { return }
+        if documentBacked || (animated && isScrollEnabled && previewScrollID != nil) {
+            // The browser resolves document bounds and reports each effective animation position.
+            advanceScrollRevision()
+            requestedOffset = offset
+            animatesScroll = animated
+        } else {
+            if requestedOffset != nil && offset == contentOffset { advanceScrollRevision() }
+            bounds.origin = offset
+        }
+    }
+
+    private func advanceScrollRevision() {
+        scrollRevision &+= 1
+        requestedOffset = nil
+        animatesScroll = false
+    }
+
+    package func resetPreviewScrollOffset() {
+        advanceScrollRevision()
+        updateScrollBounds(CGRect(origin: .zero, size: super.bounds.size))
+    }
+
+    @discardableResult
+    package func recordScrollOffset(_ offset: CGPoint, revision: UInt32,
+                                    programmatic: Bool = false, finished: Bool = true) -> Bool {
+        guard revision == scrollRevision, (isScrollEnabled || programmatic),
+              offset.x.isFinite, offset.y.isFinite else { return false }
+        let resolvedRequest = finished && requestedOffset != nil
+        if resolvedRequest {
+            requestedOffset = nil
+            animatesScroll = false
+        }
+        let notified = updateScrollBounds(CGRect(origin: offset, size: super.bounds.size))
+        return notified || resolvedRequest
+    }
+
+    @discardableResult
+    private func updateScrollBounds(_ bounds: CGRect) -> Bool {
+        let previous = super.bounds
+        guard bounds != previous else { return false }
+        super.bounds = bounds
+        guard previous.origin != bounds.origin, let delegate else { return false }
+        delegate.scrollViewDidScroll(self)
+        return true
     }
 }
 

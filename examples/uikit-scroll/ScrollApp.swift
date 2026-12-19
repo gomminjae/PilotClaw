@@ -16,10 +16,11 @@ final class ScrollApp: UIResponder, UIApplicationDelegate {
     }
 }
 
-private final class ScrollController: UIViewController {
+private final class ScrollController: UIViewController, UIScrollViewDelegate {
     private let feed = UIScrollView(frame: .init(x: 20, y: 80, width: 280, height: 310))
     private let cards = UIScrollView(frame: .init(x: 12, y: 220, width: 256, height: 92))
     private let selection = UILabel(frame: .init(x: 20, y: 6, width: 280, height: 30))
+    private let position = UILabel(frame: .init(x: 20, y: 392, width: 280, height: 28))
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -32,7 +33,7 @@ private final class ScrollController: UIViewController {
         reset.setTitle("Go to first card", for: .normal)
         reset.addAction(UIAction { [weak self] _ in
             self?.feed.setContentOffset(CGPoint(x: 0, y: 140), animated: false)
-            self?.cards.setContentOffset(.zero, animated: false)
+            self?.cards.setContentOffset(.zero, animated: true)
         }, for: .touchUpInside)
         view.addSubview(reset)
 
@@ -61,5 +62,19 @@ private final class ScrollController: UIViewController {
             }, for: .touchUpInside)
             cards.addSubview(button)
         }
+        feed.delegate = self
+        cards.delegate = self
+        view.addSubview(position)
+        updatePosition()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updatePosition()
+    }
+
+    private func updatePosition() {
+        let x = Int(cards.contentOffset.x.rounded())
+        let y = Int(feed.contentOffset.y.rounded())
+        position.text = "Scroll offset \(x), \(y)"
     }
 }

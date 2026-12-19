@@ -153,6 +153,8 @@ struct ScrollPosition {
     revision: u32,
     x: f64,
     y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    animated: Option<bool>,
 }
 
 #[derive(Serialize)]

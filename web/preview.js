@@ -70,14 +70,14 @@ async function start(loadApp, embedded) {
     x: Math.min(maxX, Math.max(0, viewport.scrollLeft / scale)),
     y: Math.min(maxY, Math.max(0, viewport.scrollTop / scale)),
   }));
-  const scroll = () => {
+  const scroll = (finishedViewport) => {
     const scale = scrollScale();
     if (!scale || controls.hidden) return;
     for (const entry of scrolling) {
       const { position, viewport } = entry;
+      if (viewport === finishedViewport) entry.animating = false;
       if (!position || entry.appliedRevision === position.revision) continue;
-      viewport.scrollLeft = position.x * scale;
-      viewport.scrollTop = position.y * scale;
+      entry.animating = applyScrollPosition(viewport, position, scale);
       entry.appliedRevision = position.revision;
       entry.reportedOffset = undefined;
     }
@@ -86,9 +86,15 @@ async function start(loadApp, embedded) {
     for (const [index, entry] of scrolling.entries()) {
       if (!entry.position) continue;
       const offset = offsets[index];
-      if (entry.reportedOffset?.x === offset.x && entry.reportedOffset.y === offset.y) continue;
-      app.recordScroll?.(entry.id, entry.appliedRevision, offset.x, offset.y);
-      entry.reportedOffset = offset;
+      const finished = !entry.animating;
+      const last = entry.reportedOffset;
+      if (last?.x === offset.x && last.y === offset.y && last.finished === finished) continue;
+      entry.reportedOffset = { ...offset, finished };
+      const revision = entry.appliedRevision;
+      act(() => {
+        if (viewports.get(entry.id) !== entry || entry.appliedRevision !== revision) return;
+        return app.recordScroll?.(entry.id, revision, offset.x, offset.y, finished);
+      });
     }
   };
   const layerFor = (node) => scrolling[node.scrollIndex]?.layer ?? fixed;
@@ -110,10 +116,11 @@ async function start(loadApp, embedded) {
   let frameRequest;
   let inspected = [];
   const syncWebViews = createWebViews({
-    onEvent: (id, event) => act(() => app.webEvent(id, event)),
+    onEvent: (id, event, isCurrent) => act(() => isCurrent() ? app.webEvent(id, event) : undefined),
     setBounds,
     scale: () => canvas.getBoundingClientRect().width / width,
     scroll: scrollWebView,
+    applyScrollPosition,
   });
   const animate = () => {
     frameRequest = undefined;
@@ -177,7 +184,7 @@ async function start(loadApp, embedded) {
         for (const entry of scrolling) {
           const { id, viewport, position } = entry;
           const offset = saved?.positions.get(id) ?? positions.get(id);
-          if (position && offset?.revision !== position.revision) {
+          if (position && (position.animated || offset?.revision !== position.revision)) {
             entry.appliedRevision = undefined;
             continue;
           }
@@ -185,6 +192,7 @@ async function start(loadApp, embedded) {
           viewport.scrollTop = (offset?.y ?? 0) * scale;
           entry.appliedRevision = position?.revision;
           entry.reportedOffset = undefined;
+          entry.animating = false;
         }
         const savedControl = activeControls.get(saved?.focus);
         const hadPreviewFocus = focusedControl !== undefined;
@@ -300,14 +308,15 @@ async function start(loadApp, embedded) {
     }, true);
     canvas.setAttribute("aria-hidden", "true");
     controls.hidden = false;
-    const updateScroll = () => {
+    const updateScroll = (event) => {
       try {
-        scroll();
+        scroll(event?.type === "scrollend" ? event.target : undefined);
       } catch (error) {
         showError(error);
       }
     };
     controls.addEventListener("scroll", updateScroll, true);
+    controls.addEventListener("scrollend", updateScroll, true);
     updateScroll();
     new ResizeObserver(() => {
       updateScroll();
@@ -325,6 +334,19 @@ async function start(loadApp, embedded) {
     button.disabled = false;
     button.addEventListener("click", () => reportHit(Number(button.dataset.x), Number(button.dataset.y)));
   }
+}
+
+// Also runs inside the isolated web document, where CSS pixels are preview points.
+function applyScrollPosition(element, { x, y, animated }, scale = 1) {
+  const maxX = element.scrollWidth - element.clientWidth;
+  const maxY = element.scrollHeight - element.clientHeight;
+  const rtl = getComputedStyle(element).direction === "rtl";
+  const left = Math.min(rtl ? 0 : maxX, Math.max(rtl ? -maxX : 0, x * scale));
+  const top = Math.min(maxY, Math.max(0, y * scale));
+  const moves = Math.abs(left - element.scrollLeft) >= 1 || Math.abs(top - element.scrollTop) >= 1;
+  const smooth = animated === true && moves && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollTo({ left, top, behavior: smooth ? "smooth" : "instant" });
+  return smooth;
 }
 
 function setBounds(element, bounds, layer) {
