@@ -31,7 +31,7 @@ private enum PendingTasks {
 }
 
 private final class PreviewExecutor: MainExecutor, TaskExecutor, SchedulingExecutor {
-    private static let runningGlobalJob = Mutex(false)
+    private static let runningOffMain = Mutex(false)
     private let main: Bool
 
     init(main: Bool) { self.main = main }
@@ -58,21 +58,28 @@ private final class PreviewExecutor: MainExecutor, TaskExecutor, SchedulingExecu
     }
 
     private func schedule(_ job: UnownedJob, after milliseconds: Double) {
-        PendingTasks.schedule(after: milliseconds) {
+        schedule(after: milliseconds) {
             if self.main {
                 job.runSynchronously(on: self.asUnownedSerialExecutor())
             } else {
-                Self.runningGlobalJob.withLock { $0 = true }
-                defer { Self.runningGlobalJob.withLock { $0 = false } }
                 job.runSynchronously(on: self.asUnownedTaskExecutor())
             }
         }
     }
 
+    func schedule(after milliseconds: Double, _ work: @escaping @Sendable () -> Void) {
+        PendingTasks.schedule(after: milliseconds) {
+            // The host invokes one token at a time. Each callback runs to completion.
+            Self.runningOffMain.withLock { $0 = !self.main }
+            defer { Self.runningOffMain.withLock { $0 = false } }
+            work()
+        }
+    }
+
     func isIsolatingCurrentContext() -> Bool? {
         // Host entry points run synchronously on the WASIp1 instance's only thread.
-        // A Swift job entered through the global executor does not inherit MainActor.
-        main && !Self.runningGlobalJob.withLock { $0 }
+        // Work entered through the global executor does not inherit MainActor.
+        main && !Self.runningOffMain.withLock { $0 }
     }
 
     func checkIsolated() {
@@ -85,9 +92,18 @@ private final class PreviewExecutor: MainExecutor, TaskExecutor, SchedulingExecu
 }
 
 private enum PreviewExecutorFactory: ExecutorFactory {
-    static let mainExecutor: any MainExecutor = PreviewExecutor(main: true)
-    static let defaultExecutor: any TaskExecutor = PreviewExecutor(main: false)
+    static let main = PreviewExecutor(main: true)
+    static let global = PreviewExecutor(main: false)
+    static let mainExecutor: any MainExecutor = main
+    static let defaultExecutor: any TaskExecutor = global
     static let installed = Mutex(false)
+}
+
+package func schedulePreviewCallback(
+    onMainExecutor: Bool, afterMilliseconds: Double = 0, _ work: @escaping @Sendable () -> Void
+) {
+    let executor = onMainExecutor ? PreviewExecutorFactory.main : PreviewExecutorFactory.global
+    executor.schedule(after: afterMilliseconds, work)
 }
 
 package func isOnPreviewMainExecutor() -> Bool {

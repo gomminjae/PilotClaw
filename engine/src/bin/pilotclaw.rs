@@ -889,6 +889,7 @@ finally:
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
                 r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
@@ -913,8 +914,14 @@ finally:
             let plugin_setting = xcode::plugin_setting(&module.macro_plugins, &host_executables)?;
             #[cfg(not(target_os = "macos"))]
             let plugin_setting = "";
+            // Apple's Foundation exposes Dispatch to each importing file. The
+            // WASI SDK's Foundation is already built, so supply Dispatch in
+            // the generated targets without replacing Foundation or editing sources.
             declarations.push(format!(
-                ".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [.swiftLanguageMode({language_mode}){plugin_setting}])",
+                r#".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [
+                    .swiftLanguageMode({language_mode}),
+                    .unsafeFlags(["-Xfrontend", "-import-module", "-Xfrontend", "Dispatch"], .when(platforms: [.wasi])){plugin_setting}
+                ])"#,
                 serde_json::to_string(&module.name)?,
                 dependencies.join(", "),
                 serde_json::to_string(relative)?,

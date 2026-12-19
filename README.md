@@ -247,6 +247,23 @@ SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage
 
 Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
+### Dispatch in Swift previews
+
+Use `import Dispatch` in app and library sources. The WASI preview runs queue callbacks through the same host scheduler and main-executor context used by Swift tasks.
+
+| API | WASI behavior |
+| --- | --- |
+| `DispatchQueue.async` | Serial queues and the main queue run submitted callbacks in FIFO order. Direct calls to `DispatchQueue.main.async` retain Swift's MainActor inference. Queues targeting the main queue also run on its executor. |
+| Target queues and queue identity | A target runs its children's callbacks alongside its own. `dispatchPrecondition` recognizes the originating queue and its target chain. Static `getSpecific` looks up the key along that chain, starting at the originating queue. Targets can be set in the initializer or before activating an initially inactive queue. |
+| Concurrent and global queues | Callbacks run to completion on the guest's single thread. Custom concurrent queues accept barrier submissions. QoS arguments do not change browser scheduling priority. |
+| `DispatchTime`, `asyncAfter`, and `DispatchWorkItem` | Deadlines use the WASI monotonic clock. The host makes delayed work eligible at its deadline. Cancellation skips a work item's body if it has yet to start. The scheduled attempt still completes and sends notifications, including for cancelled items. |
+| `DispatchGroup`, `DispatchSemaphore`, and waits | Group notifications run on the requested queue. Completed waits and uncontended semaphore waits return immediately. A poll with an expired deadline can return `.timedOut`. A call that would block the guest traps with a diagnostic. |
+| `DispatchQueue.sync` | Synchronous work can run inline on an available non-main queue. Submissions that would need to wait for the main queue, an inactive queue, or a busy private queue in the target chain trap. |
+
+Host timer resolution, browser throttling, and work already running can delay callbacks. WASI previews do not implement wall-clock deadlines, Dispatch sources, I/O, dispatch data, queue suspension, or Objective-C autorelease pools. `URLSessionTask`, `CachedURLResponse`, and `OperationQueue` are outside the Dispatch module's scope.
+
+The same [Dispatch fixture](examples/ios-dispatch/DispatchApp.swift) type-checks with the Apple iOS SDK and runs in PilotClaw's live and exported previews.
+
 ### SwiftData
 
 On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. PilotClaw uses the plugins and host server from the same selected Xcode. Run `pilotclaw run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
