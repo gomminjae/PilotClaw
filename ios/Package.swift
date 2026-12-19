@@ -13,7 +13,7 @@ let package = Package(
         .library(name: "ImageIO", targets: ["ImageIO"]),
         .library(name: "Combine", targets: ["Combine"]),
         .library(name: "SwiftData", targets: ["SwiftData"]),
-        .library(name: "Kingfisher", targets: ["Kingfisher"])
+        .library(name: "Kingfisher", targets: ["PilotClawStaticKingfisher"])
     ],
     dependencies: [
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", exact: "0.14.0"),
@@ -28,7 +28,14 @@ let package = Package(
             name: "PilotClawRuntime",
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
-        .target(name: "SwiftUI", dependencies: ["Combine", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
+        .target(name: "SwiftUI", dependencies: [
+            "Combine",
+            .target(name: "DeveloperToolsSupport", condition: .when(platforms: [.wasi])),
+            "PilotClawRuntime",
+            "UIKit",
+            .product(name: "SwiftOpenUI", package: "SwiftOpenUI")
+        ]),
+        .target(name: "DeveloperToolsSupport", dependencies: [.product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         .target(name: "UIKit", dependencies: ["PilotClawRuntime", "PilotClawLayoutABI", "CoreGraphics", "QuartzCore"]),
         .target(name: "QuartzCore", dependencies: ["CoreGraphics"]),
         .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
@@ -36,6 +43,10 @@ let package = Package(
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),
         .target(name: "ImageIO", dependencies: ["CoreGraphics"]),
-        .target(name: "Kingfisher", dependencies: ["SwiftUI", "UIKit", "ImageIO", "PilotClawRuntime"])
+        .target(
+            name: "PilotClawStaticKingfisher",
+            dependencies: ["SwiftUI", "UIKit", "ImageIO", "PilotClawRuntime"],
+            path: "Sources/Kingfisher"
+        )
     ]
 )

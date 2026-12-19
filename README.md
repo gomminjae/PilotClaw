@@ -87,7 +87,13 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
 
 Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. PilotClaw honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
 
+PilotClaw reports native iOS SDK frameworks and libraries from Link Binary With Libraries on stderr and omits those declarations from the Wasm link. The guest Swift compiler and linker still check the imports and symbols used by the staged source. `compat --json` keeps its report on stdout.
+
+Project Swift macros use a macOS tool target with `SDKROOT = macosx` and a declared dependency reachable from the consumer. Add `-load-plugin-executable $(BUILT_PRODUCTS_DIR)/Tool#Module` to that consumer's `OTHER_SWIFT_FLAGS`. PilotClaw stages Swift sources for the tool and its Swift-only macOS library dependencies, builds them with the selected Swift toolchain and the Xcode macOS SDK, and passes the executable to the WASI compiler for that consumer. It recognizes Tuist's generated macro copy phase when its commands and paths match the declared tool. A prebuilt macOS executable can also be declared with an absolute path or a `$(SRCROOT)/...` path inside the Xcode input directory. This is useful for tools that depend on mixed-language libraries or build steps outside the source importer.
+
 ### SwiftUI
+
+On macOS with an Xcode installation that ships `PreviewsMacros`, ordinary WASI app builds expand named and unnamed SwiftUI `#Preview` declarations using the selected Xcode's host plug-in. Each generated registry factory returns a main-actor preview whose name and view are available through `name` and `makeView()`. The browser starts the app's normal `@main` entry point. [SwiftUI preview macro example](examples/ios-preview-macro/PreviewMacroApp.swift)
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-checklist
@@ -189,7 +195,7 @@ Read the browser's motion preference through `@Environment(\.accessibilityReduce
 
 Xcode previews preserve `PrivacyInfo.xcprivacy` from the selected app, Swift frameworks, and resource-only bundle targets. Preview builds keep each manifest under its original product name in the exported resources. The importer loads these bundle targets as resources and classifies DocC catalogs as documentation inputs.
 
-Add CSS, JSON, property lists, text, and XML files to the target's Copy Bundle Resources phase to read them through Foundation in a preview. Application files are available through `Bundle.main.url(forResource:withExtension:)`. Framework and resource-bundle files retain their product directory inside the guest app bundle.
+Add CSS, JavaScript, JSON, property lists, text, XML, and localized `.strings` variant groups to the target's Copy Bundle Resources phase to read them through Foundation in a preview. PilotClaw copies JavaScript as data and retains each strings table's `.lproj` directory. Application files are available through `Bundle.main.url(forResource:withExtension:)`. Framework and resource-bundle files retain their product directory inside the guest app bundle.
 
 Use `UIColor(named:)` or `Color("PreviewArt/Background")` with a color set in the app's Xcode asset catalog. PilotClaw honors group namespaces and light and dark variants. It converts Display P3 components to sRGB for the canvas. UIKit named colors resolve against the active appearance at draw time. Construct a SwiftUI color in the view body to resolve it again after an appearance change. [Apple named color assets](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/Named_Color.html)
 

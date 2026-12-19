@@ -4,7 +4,11 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLUGINS: [&str; 2] = ["libFoundationMacros.dylib", "libSwiftDataMacros.dylib"];
+const PLUGINS: [&str; 3] = [
+    "libFoundationMacros.dylib",
+    "libSwiftDataMacros.dylib",
+    "libPreviewsMacros.dylib",
+];
 
 pub(super) fn external_plugin_path(scratch: &Path) -> io::Result<Option<String>> {
     let Some(platform) = xcrun_path(&["--show-sdk-platform-path"]) else {

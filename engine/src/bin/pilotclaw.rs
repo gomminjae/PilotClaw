@@ -125,9 +125,13 @@ try {
         target_name: Option<String>,
         libraries: Vec<SwiftModule>,
         #[cfg(target_os = "macos")]
+        host_tools: Vec<xcode::HostTool>,
+        #[cfg(target_os = "macos")]
         catalogs: Option<Vec<PathBuf>>,
         #[cfg(target_os = "macos")]
         font_paths: Option<Vec<PathBuf>>,
+        #[cfg(target_os = "macos")]
+        skipped_sdk_links: Vec<String>,
         privacy_manifests: BTreeMap<PathBuf, PathBuf>,
         bundle_files: BTreeMap<PathBuf, PathBuf>,
     }
@@ -137,6 +141,8 @@ try {
         paths: Vec<PathBuf>,
         dependencies: Vec<String>,
         language_mode: SwiftLanguageMode,
+        #[cfg(target_os = "macos")]
+        macro_plugins: Vec<xcode::MacroPlugin>,
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,6 +172,8 @@ try {
                 paths,
                 dependencies: Vec::new(),
                 language_mode: SwiftLanguageMode::default(),
+                #[cfg(target_os = "macos")]
+                macro_plugins: Vec::new(),
             }
         }
     }
@@ -335,6 +343,10 @@ try {
             let scratch = Scratch::new()?;
             let input = source.canonicalize()?;
             let mut sources = sources(&input, target.as_deref(), &scratch.0)?;
+            #[cfg(target_os = "macos")]
+            for link in &sources.skipped_sdk_links {
+                eprintln!("{link}");
+            }
             if static_kingfisher {
                 sources
                     .libraries
@@ -590,9 +602,13 @@ try {
                 target_name: None,
                 libraries: Vec::new(),
                 #[cfg(target_os = "macos")]
+                host_tools: Vec::new(),
+                #[cfg(target_os = "macos")]
                 catalogs: None,
                 #[cfg(target_os = "macos")]
                 font_paths: None,
+                #[cfg(target_os = "macos")]
+                skipped_sdk_links: Vec::new(),
                 privacy_manifests: BTreeMap::new(),
                 bundle_files: BTreeMap::new(),
             });
@@ -661,9 +677,13 @@ try {
             target_name,
             libraries: Vec::new(),
             #[cfg(target_os = "macos")]
+            host_tools: Vec::new(),
+            #[cfg(target_os = "macos")]
             catalogs: None,
             #[cfg(target_os = "macos")]
             font_paths: None,
+            #[cfg(target_os = "macos")]
+            skipped_sdk_links: Vec::new(),
             privacy_manifests: BTreeMap::new(),
             bundle_files: BTreeMap::new(),
         })
@@ -837,6 +857,9 @@ try {
     ) -> Result<PathBuf> {
         let swift_scratch = Scratch::in_directory(scratch)?;
         let package = &swift_scratch.0;
+        #[cfg(target_os = "macos")]
+        let host_executables =
+            xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
         let layout = package.join("libpilotclaw_layout.a");
         with_wasm_target(workspace, "wasm32-wasip1", |manifest, target| {
             checked(
@@ -868,6 +891,19 @@ try {
             .collect::<Vec<_>>();
         modules.push((&sources.app, "App".into(), true));
         let mut declarations = Vec::new();
+        if static_kingfisher {
+            // The facade preserves both imports and module-qualified lookups.
+            let facade = package.join("Modules/Kingfisher");
+            fs::create_dir_all(&facade)?;
+            fs::write(
+                facade.join("Exports.swift"),
+                "@_exported import PilotClawStaticKingfisher\n",
+            )?;
+            declarations.push(
+                r#".target(name: "Kingfisher", dependencies: [.product(name: "Kingfisher", package: "ios")], path: "Modules/Kingfisher")"#
+                    .to_owned(),
+            );
+        }
         let mut staged_sources = Vec::new();
         for (module, relative, executable) in &modules {
             staged_sources.extend(stage_swift_sources(
@@ -886,14 +922,12 @@ try {
                 r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
-                && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
+                && *executable
+                && !module.dependencies.iter().any(|name| name == "Kingfisher")
             {
-                dependencies.push(r#".product(name: "Kingfisher", package: "ios")"#.to_owned());
+                dependencies.push(r#".target(name: "Kingfisher")"#.to_owned());
             }
             for dependency in &module.dependencies {
-                if static_kingfisher && dependency == "Kingfisher" {
-                    continue;
-                }
                 dependencies.push(format!(
                     ".target(name: {})",
                     serde_json::to_string(dependency)?
@@ -904,12 +938,16 @@ try {
             } else {
                 "target"
             };
+            let language_mode = module.language_mode.manifest_value();
+            #[cfg(target_os = "macos")]
+            let plugin_setting = xcode::plugin_setting(&module.macro_plugins, &host_executables)?;
+            #[cfg(not(target_os = "macos"))]
+            let plugin_setting = "";
             declarations.push(format!(
-                ".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [.swiftLanguageMode({})])",
+                ".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [.swiftLanguageMode({language_mode}){plugin_setting}])",
                 serde_json::to_string(&module.name)?,
                 dependencies.join(", "),
                 serde_json::to_string(relative)?,
-                module.language_mode.manifest_value(),
             ));
         }
         let sdk_path = workspace.join("ios");
