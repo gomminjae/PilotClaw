@@ -11,6 +11,7 @@ import Combine
 @_exported import struct Foundation.CGPoint
 @_exported import struct Foundation.CGRect
 @_exported import struct Foundation.CGSize
+@_exported import typealias Foundation.TimeInterval
 @_exported import class UIKit.UIColor
 @_exported import class UIKit.UIImage
 @_exported import class UIKit.UIScreen

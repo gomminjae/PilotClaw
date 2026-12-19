@@ -1,4 +1,4 @@
-import { fstatSync, readFileSync, writevSync } from 'node:fs';
+import { readFileSync, readSync, writevSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { WASI } from 'node:wasi';
 
@@ -75,6 +75,18 @@ function stdioImports(native, getMemory) {
 const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
 const { ephemeralStoreImports } = await import(pathToFileURL(process.argv[4]));
 const scheduler = createTaskScheduler(() => {});
+// The host sends a length, followed by exactly that many bytes for the guest
+// to consume from WASI stdin. EOF (or zero length) ends the layout exchange.
+function readLength() {
+    const header = Buffer.alloc(4);
+    let offset = 0;
+    while (offset < header.length) {
+        const count = readSync(0, header, offset, header.length - offset);
+        if (count === 0) return 0;
+        offset += count;
+    }
+    return header.readUInt32LE();
+}
 try {
     const wasi = new WASI({
         version: 'preview1',
@@ -88,11 +100,14 @@ try {
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();
-    if (app.exports.pilotclaw_app_set_images(fstatSync(0).size) !== 0) {
+    if (app.exports.pilotclaw_app_set_images(readLength()) !== 0) {
         process.exitCode = 1;
     } else {
         app.exports.__main_argc_argv(0, 0);
         if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
+        for (let length; !process.exitCode && (length = readLength()) !== 0;) {
+            if (app.exports.pilotclaw_app_layout_views(length) !== 0) process.exitCode = 1;
+        }
     }
 } finally {
     scheduler.dispose();
