@@ -49,8 +49,15 @@
 		};
 		D0000000000000000000000C = {
 			isa = "PBXGroup";
-			children = ("D00000000000000000000008", "D00000000000000000000009", "D0000000000000000000000A", "D0000000000000000000000B");
+			children = ("D00000000000000000000008", "D00000000000000000000009", "D0000000000000000000000A", "D0000000000000000000000B", "D00000000000000000000025");
 			sourceTree = "<group>";
+		};
+		D00000000000000000000025 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "wrapper.framework";
+			name = "CFNetwork.framework";
+			path = "Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks/CFNetwork.framework";
+			sourceTree = "DEVELOPER_DIR";
 		};
 		D0000000000000000000000E = {
 			isa = "XCBuildConfiguration";
@@ -184,8 +191,12 @@
 		D00000000000000000000022 = {
 			isa = "PBXFrameworksBuildPhase";
 			buildActionMask = 2147483647;
-			files = ();
+			files = ("D00000000000000000000026");
 			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00000000000000000000026 = {
+			isa = "PBXBuildFile";
+			fileRef = "D00000000000000000000025";
 		};
 		D00000000000000000000023 = {
 			isa = "PBXContainerItemProxy";

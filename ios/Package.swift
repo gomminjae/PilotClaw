@@ -25,7 +25,7 @@ let package = Package(
         .library(name: "os", targets: ["os"]),
         .library(name: "OSLog", targets: ["OSLog"]),
         .library(name: "SwiftData", targets: ["SwiftData"]),
-        .library(name: "Kingfisher", targets: ["Kingfisher"])
+        .library(name: "Kingfisher", targets: ["PilotClawStaticKingfisher"])
     ],
     dependencies: [
         .package(url: "https://github.com/OpenCombine/OpenCombine.git", exact: "0.14.0"),
@@ -37,7 +37,14 @@ let package = Package(
             name: "PilotClawRuntime",
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
-        .target(name: "SwiftUI", dependencies: ["Combine", "CoreGraphics", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
+        .target(name: "SwiftUI", dependencies: [
+            "Combine", "CoreGraphics",
+            .target(name: "DeveloperToolsSupport", condition: .when(platforms: [.wasi])),
+            "PilotClawRuntime",
+            "UIKit",
+            .product(name: "SwiftOpenUI", package: "SwiftOpenUI")
+        ]),
+        .target(name: "DeveloperToolsSupport", dependencies: [.product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         // The preview CLI aliases this target to Dispatch for WASI guests.
         // Native builds use the distinct name so the SDK's Dispatch stays visible.
         .target(name: "PilotClawDispatch", dependencies: ["PilotClawRuntime"], path: "Sources/Dispatch"),
@@ -65,6 +72,10 @@ let package = Package(
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),
         .target(name: "ImageIO", dependencies: ["CoreGraphics"]),
-        .target(name: "Kingfisher", dependencies: ["SwiftUI", "UIKit", "ImageIO", "PilotClawRuntime"])
+        .target(
+            name: "PilotClawStaticKingfisher",
+            dependencies: ["SwiftUI", "UIKit", "ImageIO", "PilotClawRuntime"],
+            path: "Sources/Kingfisher"
+        )
     ]
 )
