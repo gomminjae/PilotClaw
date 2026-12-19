@@ -3,9 +3,11 @@ import CoreGraphics
 import PilotClawRuntime
 import Synchronization
 
-public final class UIScreen: Sendable {
+@MainActor
+public final class UIScreen {
     public static let main = UIScreen()
 
+    public var bounds: CGRect { CGRect(origin: .zero, size: Preview.viewportSize) }
     public var scale: CGFloat { CGFloat(PreviewPreferences.displayScale) }
 
     private init() {}

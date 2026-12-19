@@ -1,7 +1,6 @@
 import Foundation
 import Kingfisher
 import SwiftUI
-import UIKit
 
 @main
 struct StaticKingfisherApp: App {
@@ -11,6 +10,7 @@ struct StaticKingfisherApp: App {
 }
 
 private struct Covers: View {
+    @Environment(\.displayScale) private var displayScale
     @State private var selection: Cover = .network
     @State private var report = "No cached image selected"
     private let processor = DownsamplingImageProcessor(size: CGSize(width: 12, height: 12))
@@ -20,7 +20,7 @@ private struct Covers: View {
             KFImage(source: selection.source)
                 .placeholder { Color.gray }
                 .setProcessor(processor)
-                .scaleFactor(UIScreen.main.scale)
+                .scaleFactor(displayScale)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 84, height: 84)
@@ -28,7 +28,7 @@ private struct Covers: View {
 
             Text(report)
             Button("Inspect image") {
-                let options: KingfisherOptionsInfo = [.processor(processor), .scaleFactor(UIScreen.main.scale)]
+                let options: KingfisherOptionsInfo = [.processor(processor), .scaleFactor(displayScale)]
                 if let key = selection.source?.cacheKey,
                    let image = ImageCache.default.retrieveImageInMemoryCache(forKey: key, options: options),
                    let pixels = image.cgImage {
