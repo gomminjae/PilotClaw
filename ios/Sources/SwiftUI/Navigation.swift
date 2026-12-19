@@ -9,7 +9,7 @@ extension NavigationStack {
         let erased = Binding<NavigationPath>(
             get: {
                 var result = NavigationPath()
-                result.elements = path.wrappedValue.map(AnyHashable.init)
+                result.elements = path.wrappedValue.map { AnyHashable($0) }
                 return result
             },
             set: { updated in
@@ -55,6 +55,7 @@ extension View {
     }
 }
 
+@MainActor
 protocol PreviewNavigationStack {
     var navigationRoot: any View { get }
     var navigationBinding: Binding<NavigationPath>? { get }
@@ -65,6 +66,7 @@ extension NavigationStack: PreviewNavigationStack {
     var navigationBinding: Binding<NavigationPath>? { pathBinding }
 }
 
+@MainActor
 protocol PreviewNavigationLink {
     var navigationLabel: any View { get }
     var navigationValue: AnyHashable? { get }
@@ -75,6 +77,7 @@ extension NavigationLink: PreviewNavigationLink {
     var navigationValue: AnyHashable? { pushValue }
 }
 
+@MainActor
 protocol PreviewNavigationDestination {
     var navigationContent: any View { get }
     var navigationType: ObjectIdentifier { get }
@@ -91,6 +94,7 @@ extension NavigationDestinationModifier: PreviewNavigationDestination {
     }
 }
 
+@MainActor
 protocol PreviewNavigationTitle: NavigationTitled {
     var titledContent: any View { get }
 }
@@ -99,6 +103,7 @@ extension TitledView: PreviewNavigationTitle {
     var titledContent: any View { content }
 }
 
+@MainActor
 protocol PreviewNavigationBar {
     var barContent: any View { get }
     func update(_ bar: inout NavigationBar)
@@ -140,13 +145,5 @@ final class NavigationContext {
     init(path: Binding<NavigationPath>) {
         self.path = path
     }
-}
-
-@MainActor
-func withPreviewEnvironment<Value>(_ environment: EnvironmentValues, _ action: () throws -> Value) rethrows -> Value {
-    let previous = getCurrentEnvironment()
-    setCurrentEnvironment(environment)
-    defer { setCurrentEnvironment(previous) }
-    return try action()
 }
 #endif

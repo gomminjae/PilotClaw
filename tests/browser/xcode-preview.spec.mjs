@@ -16,12 +16,13 @@ test("Xcode target images resolve by name, retain point size, and load on demand
   expect(bundleRequests).toEqual(["/pkg/ios/App.app/Button%20Label.txt"]);
 
   const response = await page.request.get("./pkg/ios/images.json");
-  const { files: assets } = await response.json();
+  const { files: assets, templateImages } = await response.json();
   expect(assets).toMatchObject([
     { name: "Resources/PreviewArt/Alternate", scale: 3, pointSize: [32.125, 24] },
     { name: "Resources/PreviewArt/Badge", scale: 2, pointSize: [32, 24] },
     { name: "Resources/PreviewArt/Badge", scale: 3, pointSize: [32, 24] },
   ]);
+  expect(templateImages).toEqual([assets[0].resource]);
   const [alternate, badge, denseBadge] = assets.map(({ path }) => `/pkg/ios/${path}`);
   expect(requests).toEqual([badge]);
   const background = [26, 51, 128];
@@ -43,7 +44,8 @@ test("Xcode target images resolve by name, retain point size, and load on demand
 
   await button.click();
   const samplePDF = () => canvasPixels(page, [[145, 191], [160, 188], [160, 198]], cdp);
-  const pdfColors = [background, [200, 35, 165], green];
+  const yellow = [255, 255, 0];
+  const pdfColors = [background, yellow, yellow];
   await expect.poll(samplePDF).toEqual(pdfColors);
   await setScale(2, 2);
   await expect(page.locator("#preview")).toHaveAttribute("width", "640");
@@ -57,7 +59,7 @@ test("Xcode target images resolve by name, retain point size, and load on demand
   const dark = [0, 123, 255];
   await expect.poll(sampleBadge).toEqual([dark, green, green, dark, dark, green]);
   await button.click();
-  await expect.poll(samplePDF).toEqual([dark, [200, 35, 165], green]);
+  await expect.poll(samplePDF).toEqual([dark, yellow, yellow]);
 
   await page.emulateMedia({ colorScheme: "light" });
   await expect.poll(samplePDF).toEqual(pdfColors);

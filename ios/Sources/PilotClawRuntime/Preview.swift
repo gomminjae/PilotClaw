@@ -7,13 +7,15 @@ package indirect enum Element: Encodable {
     case safeAreaRoot(child: Element)
     case ignoresSafeArea(container: Bool, keyboard: Bool, edges: [String], child: Element)
     case safeAreaInset(edge: String, alignment: String, spacing: Double, child: Element, inset: Element)
-    case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?)
+    case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?, templateForeground: [UInt8]? = nil,
+               accessibilityLabel: String? = nil)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
     case clip(id: UInt32? = nil, spec: ShapeSpec, child: Element)
-    case accessibilityLabel(label: String, child: Element)
+    case contentShape(id: UInt32, spec: ShapeSpec, child: Element)
+    case accessibility(id: UInt32, modifier: AccessibilityModifier, child: Element)
     case accessibilityHidden(child: Element)
     case hitTestingDisabled(child: Element)
-    case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, child: Element)
+    case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, blocksTouchScroll: Bool? = nil, child: Element)
     case offset(x: Double, y: Double, child: Element)
     case transition(id: String, spec: TransitionSpec, child: Element)
     case opacity(id: UInt32, value: Double, child: Element)
@@ -30,8 +32,10 @@ package indirect enum Element: Encodable {
     case geometryReader(id: UInt32, children: [Element])
     case fixedSize(horizontal: Bool, vertical: Bool, child: Element)
     case spacer(minLength: Int?)
+    case divider(id: UInt32, thickness: Double, rgba: [UInt8])
     case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
     case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
+    case slider(id: UInt32, range: SliderRange, enabled: Bool, accessibilityLabel: String?)
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
@@ -40,6 +44,17 @@ package indirect enum Element: Encodable {
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
     case webView(id: UInt32, document: WebDocument)
+}
+
+package enum AccessibilityModifier: Encodable, Sendable {
+    case label(value: String)
+    case identifier(value: String)
+    case traits(adding: UInt16, removing: UInt16)
+    case children(behavior: AccessibilityGrouping)
+}
+
+package enum AccessibilityGrouping: String, Encodable, Hashable, Sendable {
+    case combine, contain, ignore
 }
 
 package struct ScrollPosition: Encodable {
@@ -95,11 +110,13 @@ package struct FontSpec: Encodable {
     let size: Double
     let name: String?
     let weight: UInt16?
+    let cascade: [String?]?
 
-    package init(size: Double, name: String?, weight: UInt16?) {
+    package init(size: Double, name: String?, weight: UInt16?, cascade: [String?] = []) {
         self.size = size
         self.name = name
         self.weight = weight
+        self.cascade = cascade.isEmpty ? nil : cascade
     }
 }
 
@@ -107,11 +124,13 @@ package struct ShapeSpec: Encodable {
     let radius: Double
     let continuous: Bool
     let isCircle: Bool
+    let topCornersOnly: Bool?
 
-    package init(radius: Double = 0, continuous: Bool = false, isCircle: Bool = false) {
+    package init(radius: Double = 0, continuous: Bool = false, isCircle: Bool = false, topCornersOnly: Bool? = nil) {
         self.radius = radius
         self.continuous = continuous
         self.isCircle = isCircle
+        self.topCornersOnly = topCornersOnly
     }
 }
 
@@ -208,9 +227,47 @@ package struct PositionedElement: Encodable {
 package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
+    case slider(@MainActor (SliderEvent) -> Void)
     case scroll(@MainActor (UInt32, CGPoint) -> Void)
     case gesture(@MainActor (GestureEvent) -> Void)
     case web(@MainActor (WebEvent) -> Void)
+}
+
+package struct SliderRange: Encodable {
+    let minimum: Float
+    let maximum: Float
+    let value: Float
+
+    package init(minimum: Float, maximum: Float, value: Float) {
+        self.minimum = minimum
+        self.maximum = maximum
+        self.value = value
+    }
+}
+
+package struct SliderEvent: Decodable {
+    package enum Kind: String, Decodable {
+        case begin, move, end, cancel, set, increment, decrement, minimum, maximum
+    }
+
+    package let kind: Kind
+    package let position: Double?
+}
+
+@c(pilotclaw_app_slider)
+public func sliderApp(_ id: UInt32, _ length: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        guard case .slider(let action) = Preview.controls[id], length <= 256 else { return 0 }
+        do {
+            guard let bytes = try readInput(length: Int(length)) else {
+                return Preview.failure("Incomplete slider event.")
+            }
+            action(try JSONDecoder().decode(SliderEvent.self, from: bytes))
+            return Preview.publish(onlyIfChanged: true)
+        } catch {
+            return Preview.failure("Invalid slider event: \(error)")
+        }
+    }
 }
 
 package enum GesturePriority: String, Encodable {
@@ -385,39 +442,82 @@ package struct NamedImage: Decodable, Sendable {
     }
 }
 
-package enum PreviewImages {
-    private static let decoded = Mutex<[String: NamedImage]>([:])
+package enum PreviewAssets {
+    private struct Catalog: Decodable, Sendable {
+        let names: [String: NamedImage]
+        let colors: [String: NamedColor]?
+    }
 
-    package static func image(named name: String) -> NamedImage? {
-        let scale = PreviewPreferences.displayScale
-        return decoded.withLock { names in
-            guard let image = names[name] else { return nil }
-            return image.variant(for: scale) ?? image
+    private struct ImageIndex: Decodable, Sendable {
+        let app: Catalog
+        let bundles: [String: Catalog]
+        let templateImages: Set<String>?
+        let fontNames: Set<String>?
+
+        private enum CodingKeys: String, CodingKey { case bundles, fontNames, templateImages }
+
+        init(from decoder: any Decoder) throws {
+            app = try Catalog(from: decoder)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            bundles = try container.decodeIfPresent([String: Catalog].self, forKey: .bundles) ?? [:]
+            fontNames = try container.decodeIfPresent(Set<String>.self, forKey: .fontNames)
+            templateImages = try container.decodeIfPresent(Set<String>.self, forKey: .templateImages)
         }
+
+        func catalog(in directory: String) -> Catalog? {
+            directory.isEmpty ? app : bundles[directory]
+        }
+    }
+
+    private static let decoded = Mutex<ImageIndex?>(nil)
+    private static let appPrefix = "Resources/"
+    private static let bundlePrefix = "pilotclaw:bundle/"
+
+    private static func directory(for bundle: Bundle?) -> String? {
+        guard let bundle else { return "" }
+        let root = Bundle.main.bundleURL.standardizedFileURL.pathComponents
+        let path = bundle.bundleURL.standardizedFileURL.pathComponents
+        if path == root { return "" }
+        guard path.count == root.count + 1, path.starts(with: root) else { return nil }
+        return path.last
+    }
+
+    private static func image(named name: String, directory: String) -> NamedImage? {
+        decoded.withLock { $0?.catalog(in: directory)?.names[name] }
+    }
+
+    package static func image(named name: String, in bundle: Bundle?) -> NamedImage? {
+        guard let directory = directory(for: bundle),
+              let image = image(named: name, directory: directory) else { return nil }
+        return image.variant(for: PreviewPreferences.displayScale) ?? image
+    }
+
+    package static func imageReference(named name: String, in bundle: Bundle?) -> String {
+        guard let directory = directory(for: bundle) else { return "\(bundlePrefix)/\(name)" }
+        return directory.isEmpty ? appPrefix + name : "\(bundlePrefix)\(directory)/\(name)"
     }
 
     static func resource(_ path: String) -> String {
-        let prefix = "Resources/"
-        guard path.hasPrefix(prefix) else { return path }
-        let name = String(path.dropFirst(prefix.count))
         let scale = PreviewPreferences.displayScale
-        return decoded.withLock { $0[name]?.variant(for: scale)?.path ?? path }
+        if path.hasPrefix(appPrefix) {
+            let image = image(named: String(path.dropFirst(appPrefix.count)), directory: "")
+            return image?.variant(for: scale)?.path ?? path
+        }
+        guard path.hasPrefix(bundlePrefix) else { return path }
+        let parts = path.dropFirst(bundlePrefix.count).split(separator: "/", maxSplits: 1,
+                                                            omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty else { return path }
+        let image = image(named: String(parts[1]), directory: String(parts[0]))
+        return image?.variant(for: scale)?.path ?? path
     }
 
     fileprivate static func configure(_ input: Data) throws {
-        struct ImageIndex: Decodable {
-            let names: [String: NamedImage]
-            let fontNames: Set<String>?
-            let colors: [String: PreviewColors.NamedColor]?
-        }
         let images = try JSONDecoder().decode(ImageIndex.self, from: input)
-        decoded.withLock { $0 = images.names }
+        decoded.withLock { $0 = images }
+        PreviewTemplateImages.resources.withLock { $0 = images.templateImages ?? [] }
         PreviewFonts.names.withLock { $0 = images.fontNames ?? [] }
-        PreviewColors.names.withLock { $0 = images.colors ?? [:] }
     }
-}
 
-package enum PreviewColors {
     package struct NamedColor: Decodable, Sendable {
         private let light: [UInt8]
         private let dark: [UInt8]
@@ -429,10 +529,17 @@ package enum PreviewColors {
         }
     }
 
-    fileprivate static let names = Mutex<[String: NamedColor]>([:])
+    package static func color(named name: String, in bundle: Bundle?) -> NamedColor? {
+        guard let directory = directory(for: bundle) else { return nil }
+        return decoded.withLock { $0?.catalog(in: directory)?.colors?[name] }
+    }
+}
 
-    package static func color(named name: String) -> NamedColor? {
-        names.withLock { $0[name] }
+package enum PreviewTemplateImages {
+    fileprivate static let resources = Mutex<Set<String>>([])
+
+    package static func contains(_ path: String) -> Bool {
+        resources.withLock { $0.contains(path) }
     }
 }
 
@@ -625,7 +732,7 @@ public func configureAppImages(_ length: UInt32) -> Int32 {
                   let bytes = try readInput(length: length) else {
                 return Preview.failure("Incomplete bundled image index.")
             }
-            try PreviewImages.configure(bytes)
+            try PreviewAssets.configure(bytes)
             return 0
         } catch {
             return Preview.failure("Could not configure bundled images: \(error)")

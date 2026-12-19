@@ -1,0 +1,114 @@
+diff --git a/Sources/SwiftOpenUI/App/App.swift b/Sources/SwiftOpenUI/App/App.swift
+index c3743b2..0d2c57f 100644
+--- a/Sources/SwiftOpenUI/App/App.swift
++++ b/Sources/SwiftOpenUI/App/App.swift
+@@ -2,17 +2,17 @@
+ ///
+ /// Platform backends provide the concrete app lifecycle (GTK application,
+ /// Win32 message loop, etc.).
+-public protocol App {
++@preconcurrency @MainActor public protocol App {
+     associatedtype Body: Scene
+-    @SceneBuilder var body: Body { get }
++    @SceneBuilder @MainActor @preconcurrency var body: Body { get }
+
+-    init()
++    @MainActor @preconcurrency init()
+ }
+
+ /// A part of an app's user interface with a lifecycle managed by the system.
+-public protocol Scene {
++@preconcurrency @MainActor public protocol Scene {
+     associatedtype Body: Scene
+-    @SceneBuilder var body: Body { get }
++    @SceneBuilder @MainActor @preconcurrency var body: Body { get }
+ }
+
+ extension Never: Scene {}
+diff --git a/Sources/SwiftOpenUI/Modifiers/ViewModifier.swift b/Sources/SwiftOpenUI/Modifiers/ViewModifier.swift
+index a22527a..0327b11 100644
+--- a/Sources/SwiftOpenUI/Modifiers/ViewModifier.swift
++++ b/Sources/SwiftOpenUI/Modifiers/ViewModifier.swift
+@@ -1,8 +1,8 @@
+ /// A modifier that you apply to a view, producing a different version
+ /// of the original value.
+-public protocol ViewModifier {
++@preconcurrency @MainActor public protocol ViewModifier {
+     associatedtype Body: View
+-    @ViewBuilder func body(content: Content) -> Body
++    @ViewBuilder @MainActor @preconcurrency func body(content: Content) -> Body
+
+     /// The type representing the content view being modified.
+     typealias Content = _ViewModifierContent<Self>
+@@ -10,7 +10,7 @@ public protocol ViewModifier {
+
+ /// Wraps the original view being modified, so custom modifiers can
+ /// compose around it via `content` in their `body(content:)`.
+-public struct _ViewModifierContent<Modifier: ViewModifier>: View {
++nonisolated public struct _ViewModifierContent<Modifier: ViewModifier>: View {
+     public typealias Body = Never
+
+     /// The wrapped original view, type-erased.
+@@ -24,7 +24,7 @@ public struct _ViewModifierContent<Modifier: ViewModifier>: View {
+ }
+
+ /// A view produced by applying a modifier to a source view.
+-public struct ModifiedContent<Content: View, Modifier: ViewModifier>: View {
++nonisolated public struct ModifiedContent<Content: View, Modifier: ViewModifier>: View {
+     public let content: Content
+     public let modifier: Modifier
+
+@@ -33,14 +33,14 @@ public struct ModifiedContent<Content: View, Modifier: ViewModifier>: View {
+         self.modifier = modifier
+     }
+
+-    public var body: some View {
++    @MainActor public var body: some View {
+         modifier.body(content: _ViewModifierContent<Modifier>(AnyView(content)))
+     }
+ }
+
+ extension View {
+     /// Apply a ViewModifier to this view.
+-    public func modifier<T: ViewModifier>(_ modifier: T) -> ModifiedContent<Self, T> {
++    nonisolated public func modifier<T: ViewModifier>(_ modifier: T) -> ModifiedContent<Self, T> {
+         ModifiedContent(content: self, modifier: modifier)
+     }
+ }
+diff --git a/Sources/SwiftOpenUI/Views/Shapes.swift b/Sources/SwiftOpenUI/Views/Shapes.swift
+index cc5898e..fd1aa5c 100644
+--- a/Sources/SwiftOpenUI/Views/Shapes.swift
++++ b/Sources/SwiftOpenUI/Views/Shapes.swift
+@@ -9,7 +9,7 @@ public protocol Shape: View {
+
+ // MARK: - Rounded Corner Style
+
+-public enum RoundedCornerStyle: Equatable {
++public enum RoundedCornerStyle: Equatable, Sendable {
+     case circular
+     case continuous
+ }
+@@ -56,7 +56,7 @@ public struct RoundedRectangle: Shape, PrimitiveView {
+     public let cornerRadius: Double
+     public let style: RoundedCornerStyle
+
+-    public init(cornerRadius: Double, style: RoundedCornerStyle = .circular) {
++    nonisolated public init(cornerRadius: Double, style: RoundedCornerStyle = .circular) {
+         self.cornerRadius = cornerRadius
+         self.style = style
+     }
+diff --git a/Sources/SwiftOpenUI/Views/View.swift b/Sources/SwiftOpenUI/Views/View.swift
+index f8134f3..85cd3c2 100644
+--- a/Sources/SwiftOpenUI/Views/View.swift
++++ b/Sources/SwiftOpenUI/Views/View.swift
+@@ -1,8 +1,8 @@
+ /// A type that represents part of the UI.
+ /// Conforming types declare their body as a composition of other views.
+-public protocol View {
++@preconcurrency @MainActor public protocol View {
+     associatedtype Body: View
+-    @ViewBuilder var body: Body { get }
++    @ViewBuilder @MainActor @preconcurrency var body: Body { get }
+ }
+
+ /// A marker protocol for views that have no reactive properties (@State, etc.)

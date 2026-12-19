@@ -18,7 +18,7 @@ public struct KFImage {
     @State private var loaded: LoadedImage?
     private let source: Source?
     private var options = KingfisherParsedOptionsInfo()
-    private var placeholderView: () -> AnyView = { AnyView(Color.clear) }
+    private var placeholderView: @MainActor () -> AnyView = { AnyView(Color.clear) }
     private var isResizable = false
     private var contentMode: ContentMode?
 
@@ -45,7 +45,7 @@ public struct KFImage {
     }
 
     public func placeholder<Placeholder: View>(
-        @ViewBuilder _ view: @escaping () -> Placeholder
+        @ViewBuilder _ view: @escaping @MainActor () -> Placeholder
     ) -> Self {
         var copy = self
         copy.placeholderView = { AnyView(view()) }
@@ -87,7 +87,7 @@ public struct KFImage {
         return ImageCache.default.image(for: request.source.cacheKey, options: options)
     }
 
-    @ViewBuilder
+    @MainActor @ViewBuilder
     private func picture(_ bitmap: UIImage) -> some View {
         let original = Image(uiImage: bitmap)
         let image = isResizable ? original.resizable() : original

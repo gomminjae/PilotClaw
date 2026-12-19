@@ -53,11 +53,19 @@ impl<'a> NamedImage<'a> {
 }
 
 pub fn named_images(images: &ImageResources) -> BTreeMap<String, NamedImage<'_>> {
+    named_images_with_prefix(images, "Resources/")
+}
+
+pub fn named_images_with_prefix<'a>(
+    images: &'a ImageResources,
+    prefix: &str,
+) -> BTreeMap<String, NamedImage<'a>> {
     let mut names = BTreeSet::new();
-    for (key, resource) in images {
-        let (Some(name), ImageResource::Raster(raster)) =
-            (key.strip_prefix("Resources/"), resource)
-        else {
+    for (key, resource) in images.range(prefix.to_owned()..) {
+        let Some(name) = key.strip_prefix(prefix) else {
+            break;
+        };
+        let ImageResource::Raster(raster) = resource else {
             continue;
         };
         names.insert(name.to_owned());
@@ -73,7 +81,7 @@ pub fn named_images(images: &ImageResources) -> BTreeMap<String, NamedImage<'_>>
     names
         .into_iter()
         .filter_map(|name| {
-            let (path, (width, height)) = resolve(images, &format!("Resources/{name}")).ok()?;
+            let (path, (width, height)) = resolve(images, &format!("{prefix}{name}")).ok()?;
             let Some(ImageResource::Raster(image)) = images.get(path) else {
                 return None;
             };

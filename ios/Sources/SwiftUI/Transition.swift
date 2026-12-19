@@ -45,6 +45,7 @@ public struct AnyTransition: Sendable {
     }
 }
 
+@MainActor
 protocol PreviewTransition {
     var transitionContent: any View { get }
     var transition: AnyTransition { get }
@@ -58,6 +59,7 @@ private struct TransitionView<Content: View>: View, PreviewTransition {
     var body: Never { fatalError("TransitionView is a primitive view") }
 }
 
+@MainActor
 protocol PreviewAnimationScope {
     var animationContent: any View { get }
     var animation: Animation? { get }
@@ -97,6 +99,7 @@ extension View {
     }
 }
 
+@MainActor
 protocol PreviewUnconditionalAnimation {
     var animationContent: any View { get }
     var animation: Animation? { get }

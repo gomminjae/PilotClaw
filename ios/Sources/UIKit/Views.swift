@@ -9,18 +9,32 @@ import PilotClawRuntime
 open class UIResponder: ObjectAssociationOwner {
     package var objectAssociations = ObjectAssociations()
 
-    public required init() {}
+    public init() {}
+}
+
+public enum UIUserInterfaceSizeClass: Int, Sendable {
+    case unspecified, compact, regular
 }
 
 public enum UIUserInterfaceStyle: Sendable {
     case unspecified, light, dark
 }
 
-public struct UITraitCollection: Sendable {
+public struct UITraitCollection: Equatable, Sendable {
     public let userInterfaceStyle: UIUserInterfaceStyle
+    public let horizontalSizeClass: UIUserInterfaceSizeClass
+    public let verticalSizeClass: UIUserInterfaceSizeClass
 
     public init(userInterfaceStyle: UIUserInterfaceStyle) {
         self.userInterfaceStyle = userInterfaceStyle
+        horizontalSizeClass = .unspecified
+        verticalSizeClass = .unspecified
+    }
+
+    init(previewSize: CGSize) {
+        userInterfaceStyle = Self.current.userInterfaceStyle
+        horizontalSizeClass = min(previewSize.width, previewSize.height) < 600 ? .compact : .regular
+        verticalSizeClass = previewSize.height < 500 ? .compact : .regular
     }
 
     public static var current: Self {
@@ -66,8 +80,7 @@ public final class UIColor: Sendable {
     }
 
     public convenience init?(named name: String, in bundle: Bundle?, compatibleWith _: UITraitCollection?) {
-        guard bundle == nil || bundle == Bundle.main,
-              let color = PreviewColors.color(named: name),
+        guard let color = PreviewAssets.color(named: name, in: bundle),
               let light = color.rgba(darkAppearance: false),
               let dark = color.rgba(darkAppearance: true) else { return nil }
         self.init(light: light, dark: dark)
@@ -157,6 +170,7 @@ open class UIView: UIResponder {
     public private(set) lazy var safeAreaLayoutGuide = UILayoutGuide(owningView: self)
     public internal(set) var constraints: [NSLayoutConstraint] = []
     public private(set) weak var superview: UIView?
+    weak var owningViewController: UIViewController?
     package weak var previewHostWindow: UIWindow?
     open var window: UIWindow? { (self as? UIWindow) ?? superview?.window ?? previewHostWindow }
     public private(set) var subviews: [UIView] = []
@@ -170,7 +184,7 @@ open class UIView: UIResponder {
     var previewBackgroundID: UInt32?
     var previewBorderID: UInt32?
 
-    public required init() {
+    public required override init() {
         frame = .zero
         super.init()
     }
@@ -210,7 +224,16 @@ open class UIView: UIResponder {
         if view.superview === self {
             subviews.removeAll { $0 === view }
         } else {
-            view.removeFromSuperview()
+            let destination = window
+            if view.window !== destination {
+                view.removeFromSuperview()
+            } else {
+                if let old = view.superview {
+                    destination?.beginSubviewAppearance(view, under: old, appearing: false, excluding: self)
+                }
+                view.detachFromSuperview()
+            }
+            destination?.beginSubviewAppearance(view, under: self, appearing: true)
             view.superview = self
         }
         subviews.append(view)
@@ -218,6 +241,12 @@ open class UIView: UIResponder {
     }
 
     open func removeFromSuperview() {
+        guard let superview else { return }
+        window?.beginSubviewAppearance(self, under: superview, appearing: false)
+        detachFromSuperview()
+    }
+
+    private func detachFromSuperview() {
         guard let superview else { return }
         var ancestor: UIView? = superview
         while let owner = ancestor {
@@ -227,7 +256,22 @@ open class UIView: UIResponder {
         (superview as? UIStackView)?.removeArrangedSubview(self)
         superview.subviews.removeAll { $0 === self }
         self.superview = nil
+        stopPreviewAnimations()
         superview.setNeedsLayout()
+    }
+
+    package func stopPreviewAnimations() {
+        (self as? UIImageView)?.stopAnimating()
+        for subview in subviews { subview.stopPreviewAnimations() }
+    }
+
+    func isInside(_ view: UIView) -> Bool {
+        self === view || superview?.isInside(view) == true
+    }
+
+    func containedControllers() -> [UIViewController] {
+        if let owningViewController { return [owningViewController] }
+        return subviews.flatMap { $0.containedControllers() }
     }
 
     open func setNeedsLayout() {
@@ -242,7 +286,7 @@ open class UIView: UIResponder {
         try? root.layoutHierarchy()
     }
 
-    func layoutHierarchy() throws {
+    package func layoutHierarchy() throws {
         guard needsLayout, !isPerformingLayout else { return }
         isPerformingLayout = true
         defer { isPerformingLayout = false }
@@ -254,7 +298,9 @@ open class UIView: UIResponder {
     private func layoutDescendants() {
         if needsLayout {
             needsLayout = false
+            owningViewController?.viewWillLayoutSubviews()
             layoutSubviews()
+            owningViewController?.viewDidLayoutSubviews()
         }
         for subview in subviews { subview.layoutDescendants() }
     }
@@ -320,28 +366,6 @@ open class UIScrollView: UIView {
     }
 }
 
-open class UIViewController: UIResponder {
-    open var title: String?
-    private var loadedView: UIView?
-
-    open var view: UIView {
-        get {
-            if let loadedView { return loadedView }
-            loadView()
-            let root = loadedView ?? UIView()
-            loadedView = root
-            viewDidLoad()
-            return loadedView ?? root
-        }
-        set { loadedView = newValue }
-    }
-
-    open func loadView() { view = UIView() }
-    open func viewDidLoad() {}
-    open func viewWillLayoutSubviews() {}
-    open func viewDidLayoutSubviews() {}
-}
-
 open class UILabel: UIView {
     open var text: String? { didSet { if oldValue != text { setNeedsLayout() } } }
     open var textColor: UIColor = .label
@@ -377,10 +401,18 @@ open class UIControl: UIView {
         public init(rawValue: UInt) { self.rawValue = rawValue }
 
         public static let normal: State = []
+        public static let highlighted = State(rawValue: 1 << 0)
         public static let disabled = State(rawValue: 1 << 1)
     }
 
     open var isEnabled = true { didSet { if oldValue != isEnabled { setNeedsLayout() } } }
+    open var isHighlighted = false
+    open var state: State {
+        var state = State.normal
+        if isHighlighted { state.insert(.highlighted) }
+        if !isEnabled { state.insert(.disabled) }
+        return state
+    }
     private var actions: [(action: UIAction, events: Event)] = []
 
     open func addAction(_ action: UIAction, for controlEvents: Event) {

@@ -8,7 +8,7 @@ publish = false
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
-image.workspace = true
+image = { workspace = true, features = ["gif"] }
 cassowary = "0.3.0"
 rustybuzz = "0.20.1"
 skrifa = "0.50"

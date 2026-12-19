@@ -152,14 +152,16 @@ async function start(loadApp, embedded) {
       const nextPage = navigationPages.at(-1);
       const pageChanged = currentPage !== nextPage;
       const scale = scrollScale() || 1;
+      const focusedElement = document.activeElement;
       const focusedControl = pageChanged
-        ? [...activeControls].find(([, entry]) => entry.input === document.activeElement)?.[0]
+        ? [...activeControls].find(([, entry]) => entry.input === focusedElement)?.[0]
         : undefined;
-      if (pageChanged && currentPage !== undefined) {
-        const offsets = readScroll();
-        const positions = new Map(scrolling.map(({ id, appliedRevision }, index) =>
+      let positions;
+      if (pageChanged) {
+        const offsets = readScroll(scale);
+        positions = new Map(scrolling.map(({ id, appliedRevision }, index) =>
           [id, { ...offsets[index], revision: appliedRevision }]));
-        pageState.set(currentPage, { positions, focus: focusedControl });
+        if (currentPage !== undefined) pageState.set(currentPage, { positions, focus: focusedControl });
       }
       const motion = engine.setTree(
         JSON.stringify(tree), animation && JSON.stringify(animation), performance.now(), pageChanged,
@@ -174,7 +176,7 @@ async function start(loadApp, embedded) {
         const saved = pageState.get(nextPage);
         for (const entry of scrolling) {
           const { id, viewport, position } = entry;
-          const offset = saved?.positions.get(id);
+          const offset = saved?.positions.get(id) ?? positions.get(id);
           if (position && offset?.revision !== position.revision) {
             entry.appliedRevision = undefined;
             continue;
@@ -184,12 +186,14 @@ async function start(loadApp, embedded) {
           entry.appliedRevision = position?.revision;
           entry.reportedOffset = undefined;
         }
-        if (focusedControl !== undefined) {
-          const savedControl = activeControls.get(saved?.focus);
-          const target = savedControl && !savedControl.accessibilityHidden
-            ? savedControl
-            : [...activeControls.values()].find((entry) =>
-              entry.role === "button" && !entry.accessibilityHidden && !entry.input.disabled);
+        const savedControl = activeControls.get(saved?.focus);
+        const hadPreviewFocus = focusedControl !== undefined;
+        if (savedControl && !savedControl.accessibilityHidden && !savedControl.input.disabled &&
+            (hadPreviewFocus || focusedElement === document.body)) {
+          savedControl.input.focus({ preventScroll: true });
+        } else if (hadPreviewFocus) {
+          const target = [...activeControls.values()].find((entry) =>
+            entry.role === "button" && !entry.accessibilityHidden && !entry.input.disabled);
           target?.input.focus({ preventScroll: true });
         }
         currentPage = nextPage;
@@ -213,18 +217,36 @@ async function start(loadApp, embedded) {
     didRender?.();
   };
   render(app);
+  const eventPoint = (event) => {
+    const bounds = canvas.getBoundingClientRect();
+    return [
+      (event.clientX - bounds.left) * width / bounds.width,
+      (event.clientY - bounds.top) * height / bounds.height,
+    ];
+  };
+  const controlAt = (x, y) => {
+    scroll();
+    return activeControls.get(engine.hitTest(x, y))?.input;
+  };
   if (app.gesture) {
     installGestures(device, canvas, width, height,
       (x, y) => {
         scroll();
         return JSON.parse(engine.gestureRegions(x, y));
       },
-      (id, value) => act(() => app.gesture(id, value)));
+      (id, value) => act(() => app.gesture(id, value)),
+      controlAt);
   }
   app.onUpdate?.(act);
+  let displayResolution;
+  let displayScale;
   const updateDisplayScale = () => {
     const scale = window.devicePixelRatio;
-    matchMedia(`(resolution: ${scale}dppx)`).addEventListener("change", updateDisplayScale, { once: true });
+    if (scale === displayScale) return;
+    displayScale = scale;
+    displayResolution?.removeEventListener("change", updateDisplayScale);
+    displayResolution = matchMedia(`(resolution: ${scale}dppx)`);
+    displayResolution.addEventListener("change", updateDisplayScale);
     try {
       engine.setDisplayScale(scale);
       app.onDisplayScaleChange?.();
@@ -232,29 +254,50 @@ async function start(loadApp, embedded) {
       showError(error);
     }
   };
+  window.addEventListener("resize", updateDisplayScale);
   updateDisplayScale();
   device.hidden = false;
 
   const reportHit = (x, y) => {
-    if (app.tree) scroll();
     const id = engine.hitTest(x, y);
     if (!app.tap) {
       status.textContent = id === undefined ? "No node hit." : `Node ${id} hit.`;
     } else if (id !== undefined) {
       const control = activeControls.get(id);
-      if (control?.role === "textField") control.input.focus();
+      if (control?.role === "textField" || control?.role === "slider") control.input.focus();
       else act(() => app.tap(id), id);
     }
   };
 
   canvas.addEventListener("click", (event) => {
-    const bounds = canvas.getBoundingClientRect();
-    const x = (event.clientX - bounds.left) * width / bounds.width;
-    const y = (event.clientY - bounds.top) * height / bounds.height;
-    reportHit(x, y);
+    if (!app.tree) reportHit(...eventPoint(event));
   });
 
   if (app.tree) {
+    // The DOM elements provide focus and accessibility. Pointer activation follows
+    // the engine's measured regions, including when a corner falls through to a control below.
+    let pressedControl;
+    device.addEventListener("pointerdown", (event) => {
+      if (event.isPrimary && event.button === 0) pressedControl = controlAt(...eventPoint(event));
+    }, true);
+    device.addEventListener("pointercancel", (event) => {
+      if (event.isPrimary) pressedControl = undefined;
+    }, true);
+    device.addEventListener("mousedown", (event) => {
+      if (event.button === 0 && event.target.matches("#app-controls button, #app-controls input")
+          && event.target !== pressedControl) event.preventDefault();
+    }, true);
+    device.addEventListener("click", (event) => {
+      if (event.detail === 0 || event.target.closest(".web-view")) return;
+      const target = controlAt(...eventPoint(event));
+      const active = target === pressedControl ? target : undefined;
+      pressedControl = undefined;
+      if (active === event.target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (active && !active.hasAttribute("aria-hidden")) active.focus({ preventScroll: true });
+      if (active?.tagName === "BUTTON") active.click();
+    }, true);
     canvas.setAttribute("aria-hidden", "true");
     controls.hidden = false;
     const updateScroll = () => {
@@ -296,7 +339,7 @@ function syncScrollViewports(specs, active, fixed, controls) {
   const ids = new Set(specs.map(({ id }) => id));
   const ordered = [];
   for (const spec of specs) {
-    const { id, parent, bounds, axis, contentWidth, contentHeight } = spec;
+    const { id, parent, bounds, axis, contentWidth, contentHeight, hitTestingDisabled } = spec;
     let entry = active.get(id);
     if (!entry) {
       const viewport = document.createElement("div");
@@ -317,6 +360,7 @@ function syncScrollViewports(specs, active, fixed, controls) {
     if (viewport.parentElement !== mount) mount.insertBefore(viewport, upperLayer.element);
     viewport.id = ordered.length === 0 ? "scroll-viewport" : "";
     viewport.dataset.axis = axis;
+    viewport.toggleAttribute("data-hit-testing-disabled", hitTestingDisabled === true);
     const { left, top, right, bottom } = bounds;
     const width = right - left;
     const height = bottom - top;
@@ -348,14 +392,26 @@ function syncControls(nodes, active, app, act, layerFor) {
     entry.input.remove();
     active.delete(id);
   }
+  const owned = new Map();
+  for (const node of nodes) {
+    const parent = node.accessibilityParent;
+    if (parent == null || node.accessibilitySuppressed || node.accessibilityHidden) continue;
+    if (!owned.has(parent)) owned.set(parent, []);
+    owned.get(parent).push(accessibilityDOMId(node.id));
+  }
   const positions = new Map();
   for (const node of nodes) {
+    const field = node.role === "textField";
+    const slider = node.role === "slider";
+    const passive = node.role === "text" || node.role === "image" || node.accessibilityOnly === true;
+    const surface = node.role === "decoration" && node.blocksTouchScroll === true;
     let entry = active.get(node.id);
     if (!entry) {
-      const field = node.role === "textField";
-      const text = node.role === "text";
-      const input = document.createElement(field ? "input" : text ? "span" : "button");
-      if (field) {
+      const input = document.createElement(surface ? "div" : (field || slider) ? "input" : passive ? "span" : "button");
+      if (surface) {
+        input.className = "gesture-surface";
+        input.setAttribute("aria-hidden", "true");
+      } else if (field) {
         input.type = "text";
         input.maxLength = 16384;
         const edit = () => {
@@ -367,49 +423,170 @@ function syncControls(nodes, active, app, act, layerFor) {
         };
         input.addEventListener("input", (event) => { if (!event.isComposing) edit(); });
         input.addEventListener("compositionend", edit);
-      } else if (text) {
-        input.className = "label";
+      } else if (slider) {
+        input.type = "range";
+        input.step = "any";
+        installSliderInput(input, (event) => act(() => app.slider(node.id, event), node.id));
+      } else if (passive) {
+        input.className = node.role === "text" ? "label" : "accessibility-element";
+        if (node.accessibilityGroup) {
+          const activate = () => {
+            const id = entry.accessibilityAction;
+            if (id != null && !entry.accessibilityHidden) act(() => app.tap(id), id);
+          };
+          input.addEventListener("click", activate);
+          input.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            if (!event.repeat) activate();
+          });
+        }
       } else {
         input.type = "button";
-        if (node.role === "toggle") input.setAttribute("role", "switch");
         input.addEventListener("mousedown", (event) => {
           if (entry.accessibilityHidden) event.preventDefault();
         });
         input.addEventListener("click", () => act(() => app.tap(node.id), node.id));
       }
       entry = { role: node.role, input };
+      input.id = accessibilityDOMId(node.id);
+      if (!passive) {
+        input.addEventListener("focus", () => syncAccessibilityVisibility(entry));
+        input.addEventListener("blur", () => syncAccessibilityVisibility(entry));
+      }
       active.set(node.id, entry);
     }
     const { input } = entry;
+    const layer = layerFor(node);
+    if (surface) {
+      setBounds(input, node.bounds, layer);
+      if (input.parentElement !== layer.element) layer.element.append(input);
+      continue;
+    }
+    syncAccessibility(input, node, owned.get(node.id)?.join(" "));
     const hidden = node.accessibilityHidden === true;
     if (hidden && !entry.accessibilityHidden && input === document.activeElement) input.blur();
     entry.accessibilityHidden = hidden;
-    if (entry.accessibilityHidden) input.setAttribute("aria-hidden", "true");
-    else input.removeAttribute("aria-hidden");
-    const layer = layerFor(node);
-    if (node.role !== "text") {
-      setBounds(input, node.bounds, layer);
+    entry.accessibilitySuppressed = node.accessibilitySuppressed === true;
+    entry.accessibilityAction = node.enabled ? node.accessibilityAction : undefined;
+    syncAccessibilityVisibility(entry);
+    if (node.role !== "text") setBounds(input, node.bounds, layer);
+    if (node.accessibilityGroup) {
+      if (entry.accessibilityAction != null && !hidden && !entry.accessibilitySuppressed) input.tabIndex = -1;
+      else input.removeAttribute("tabindex");
+    } else if (!passive) {
       input.disabled = !node.enabled;
-      input.style.pointerEvents = node.hitTestingDisabled ? "none" : "";
+      input.inert = hidden && node.hitTestingDisabled === true;
+      input.style.pointerEvents = node.hitTestingDisabled || !node.enabled ? "none" : "";
       if (entry.accessibilityHidden) input.tabIndex = -1;
       else input.removeAttribute("tabindex");
     }
-    if (node.role === "toggle") input.setAttribute("aria-checked", String(node.checked));
-    if (node.role === "textField") {
+    if (field) {
       input.style.opacity = node.overlayOpacity ?? "";
-      input.setAttribute("aria-label", node.accessibilityLabel ?? node.label);
       input.placeholder = node.label;
       const ink = node.foreground;
       input.style.setProperty("--input-ink", ink ? `rgb(${ink[0]} ${ink[1]} ${ink[2]} / ${ink[3] / 255})` : "");
       entry.value = node.value;
       if (input.value !== node.value) input.value = node.value;
-    } else {
-      input.textContent = node.label;
-      if (node.accessibilityLabel) input.setAttribute("aria-label", node.accessibilityLabel);
-      else input.removeAttribute("aria-label");
+    } else if (slider) {
+      const { minimum, maximum, value } = node.range;
+      input.min = minimum;
+      input.max = maximum;
+      input.value = value;
+    } else if (!node.accessibilityGroup) {
+      const text = (passive ? node.accessibilityLabel ?? node.label : node.label) ?? "";
+      if (input.textContent !== text) input.textContent = text;
     }
     const position = positions.has(layer) ? positions.get(layer) : layer.element.firstElementChild;
     if (input !== position) layer.element.insertBefore(input, position);
     positions.set(layer, input.nextElementSibling);
   }
+}
+
+function accessibilityDOMId(id) {
+  return `pilotclaw-ax-${id}`;
+}
+
+function syncAccessibilityVisibility({ input, accessibilityHidden, accessibilitySuppressed }) {
+  // A search field or button inside a collapsed group is still a keyboard target.
+  // Expose it while focused so assistive technology can follow keyboard interaction.
+  if (accessibilityHidden || (accessibilitySuppressed && input !== document.activeElement)) {
+    input.setAttribute("aria-hidden", "true");
+  } else {
+    input.removeAttribute("aria-hidden");
+  }
+}
+
+function syncAccessibility(input, node, owns) {
+  const role = node.accessibilityRole;
+  const name = node.accessibilityLabel ?? node.label;
+  const nameFromAttribute = node.accessibilityGroup || node.role === "textField" || role === "img" || role === "group";
+  const pressed = node.accessibilitySelected && role === "button";
+  const attributes = {
+    role,
+    "aria-label": node.role === "slider" ? name ?? "Slider" :
+      nameFromAttribute ? name : role ? node.accessibilityLabel : null,
+    "aria-level": role === "heading" ? "2" : null,
+    "aria-checked": role === "switch" ? String(node.checked) : null,
+    "aria-pressed": pressed ? "true" : null,
+    "aria-current": node.accessibilitySelected && !pressed ? "true" : null,
+    "aria-disabled": node.accessibilityAction != null && !node.enabled ? "true" : null,
+    "aria-owns": owns,
+    // Keep the latest name or value readable without requesting live announcements.
+    "aria-live": node.updatesFrequently ? "off" : null,
+    "data-accessibility-identifier": node.accessibilityIdentifier,
+  };
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value != null && input.getAttribute(key) !== value) input.setAttribute(key, value);
+    else if (value == null) input.removeAttribute(key);
+  }
+}
+
+const sliderKeys = new Map([
+  ["ArrowLeft", "decrement"], ["ArrowDown", "decrement"],
+  ["ArrowRight", "increment"], ["ArrowUp", "increment"],
+  ["Home", "minimum"], ["End", "maximum"],
+]);
+
+function installSliderInput(input, send) {
+  let pointer;
+  const location = (event) => {
+    const bounds = input.getBoundingClientRect();
+    return (event.clientX - bounds.left) / bounds.width;
+  };
+  input.addEventListener("pointerdown", (event) => {
+    if (input.disabled || pointer !== undefined || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    if (input.tabIndex >= 0) input.focus({ preventScroll: true });
+    pointer = event.pointerId;
+    input.setPointerCapture(pointer);
+    send({ kind: "begin", position: location(event) });
+  });
+  input.addEventListener("pointermove", (event) => {
+    if (event.pointerId === pointer) send({ kind: "move", position: location(event) });
+  });
+  const finish = (event, kind) => {
+    if (event.pointerId !== pointer) return;
+    pointer = undefined;
+    send({ kind, position: kind === "end" ? location(event) : undefined });
+  };
+  input.addEventListener("pointerup", (event) => finish(event, "end"));
+  input.addEventListener("pointercancel", (event) => finish(event, "cancel"));
+  input.addEventListener("lostpointercapture", (event) => finish(event, "cancel"));
+  // The native range also has a touch handler. The preview uses the painted thumb's travel.
+  const suppressNativeTouch = (event) => {
+    if (pointer !== undefined) event.preventDefault();
+  };
+  input.addEventListener("touchstart", suppressNativeTouch, { passive: false });
+  input.addEventListener("touchmove", suppressNativeTouch, { passive: false });
+  input.addEventListener("keydown", (event) => {
+    const kind = sliderKeys.get(event.key);
+    if (!kind) return;
+    event.preventDefault();
+    send({ kind });
+  });
+  // Assistive technology can set the native range through the browser.
+  input.addEventListener("input", () => {
+    if (pointer === undefined) send({ kind: "set", position: input.valueAsNumber });
+  });
 }

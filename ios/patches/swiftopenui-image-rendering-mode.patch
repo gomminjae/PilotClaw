@@ -1,0 +1,34 @@
+diff --git a/Sources/SwiftOpenUI/Views/Image.swift b/Sources/SwiftOpenUI/Views/Image.swift
+--- a/Sources/SwiftOpenUI/Views/Image.swift
++++ b/Sources/SwiftOpenUI/Views/Image.swift
+@@ -38,6 +38,11 @@
+ /// A view that displays an image from an icon name, file path, or in-memory pixels.
+ public struct Image: View {
+     public typealias Body = Never
++
++    public enum TemplateRenderingMode: Sendable {
++        case template
++        case original
++    }
+-
++
+     public enum Source {
+         case systemName(String)
+@@ -153,6 +158,16 @@
+         self.source = .decoded(pixels: pixels, width: width, height: height, format: format)
+     }
+-
++
++    public private(set) var renderingModeOverride: TemplateRenderingMode?
++
++    /// Choose whether to draw the image as a foreground mask or in its original colors.
++    /// Passing `nil` restores original rendering for bitmap images.
++    public func renderingMode(_ renderingMode: TemplateRenderingMode?) -> Image {
++        var copy = self
++        copy.renderingModeOverride = renderingMode ?? .original
++        return copy
++    }
++
+     /// Set the scale of the image. It wins over a container's
+     /// `.imageScale(_:)`.
+     public func imageScale(_ scale: ImageScale) -> Image {

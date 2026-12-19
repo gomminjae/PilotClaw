@@ -17,6 +17,7 @@ extension EnvironmentValues {
     }
 }
 
+@MainActor
 protocol PreviewEnvironmentModifier {
     var environmentContent: any View { get }
     func applying(to environment: EnvironmentValues) -> EnvironmentValues
@@ -72,7 +73,7 @@ public struct AnyLayout: Sendable {
     }
 }
 
-private struct AdaptiveStack<Content: View>: View, PreviewStack {
+private nonisolated struct AdaptiveStack<Content: View>: View, PreviewStack {
     let layout: AnyLayout
     let content: Content
 

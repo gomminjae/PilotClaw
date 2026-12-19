@@ -37,6 +37,8 @@ button { margin-top: 12px; }
 .scroll-viewport[data-scroll-x] { overflow-x: auto; pointer-events: auto; }
 .scroll-viewport[data-scroll-y] { overflow-y: auto; pointer-events: auto; }
 .scroll-content { position: relative; }
+.scroll-viewport[data-hit-testing-disabled] { overflow: hidden; pointer-events: none; }
+.gesture-surface { pointer-events: auto; position: absolute; touch-action: none; }
 #device[data-drag-gestures] { touch-action: pan-x pan-y pinch-zoom; }
 #device[data-multitouch-gestures] { touch-action: pan-x pan-y; }
 .web-view { overflow: hidden; pointer-events: auto; position: absolute; }
@@ -53,19 +55,35 @@ button { margin-top: 12px; }
 }
 #app-controls button:enabled { cursor: pointer; }
 #app-controls :focus-visible { outline: 2px solid #eef2ff; outline-offset: -2px; }
-#app-controls input:focus {
+#app-controls input[type="text"]:focus {
   background: #e4ebfb;
   color: var(--input-ink, #0a101a);
   font-size: 1.25rem;
   padding: 0 8px;
   text-align: center;
 }
+#app-controls input[type="range"] {
+  appearance: none;
+  direction: ltr;
+  padding: 0;
+  touch-action: none;
+}
+#app-controls input[type="range"]:enabled { cursor: ew-resize; }
+#app-controls input[type="range"]::-webkit-slider-thumb { appearance: none; }
+#app-controls input[type="range"]::-moz-range-thumb { background: transparent; border: 0; }
 #app-controls .label {
   clip-path: inset(50%);
   height: 1px;
   overflow: hidden;
   position: absolute;
   width: 1px;
+  white-space: nowrap;
+}
+#app-controls .accessibility-element {
+  color: transparent;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
   white-space: nowrap;
 }
 #app-controls input:not(:focus)::placeholder { color: transparent; }

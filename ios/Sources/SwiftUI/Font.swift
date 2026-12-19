@@ -42,15 +42,18 @@ public struct Font: Equatable, Sendable {
     private let size: CGFloat
     private let name: String?
     private let weightValue: UInt16?
+    private let cascade: [String?]
 
-    private init(size: CGFloat, name: String? = nil, weight: UInt16? = nil) {
+    private init(size: CGFloat, name: String? = nil, weight: UInt16? = nil, cascade: [String?] = []) {
         self.size = size
         self.name = name
         self.weightValue = weight
+        self.cascade = cascade
     }
 
     public init(_ font: UIFont) {
-        self.init(size: font.pointSize, name: font.previewName, weight: font.previewWeight)
+        self.init(size: font.pointSize, name: font.previewName, weight: font.previewWeight,
+                  cascade: font.previewCascade)
     }
 
     public static func system(size: CGFloat, weight: Weight? = nil, design: Design? = nil) -> Self {
@@ -74,7 +77,7 @@ public struct Font: Equatable, Sendable {
     }
 
     public func weight(_ weight: Weight) -> Self {
-        Self(size: size, name: name, weight: weight.previewNumber)
+        Self(size: size, name: name, weight: weight.previewNumber, cascade: cascade)
     }
 
     public func bold() -> Self { weight(.bold) }
@@ -99,7 +102,8 @@ public struct Font: Equatable, Sendable {
 
     func renderSpec(weight: Weight?) -> FontSpec {
         let size = size.isFinite && size > 0 ? size : TextStyle.body.size
-        return FontSpec(size: size, name: name, weight: weight?.previewNumber ?? weightValue)
+        return FontSpec(size: size, name: name, weight: weight?.previewNumber ?? weightValue,
+                        cascade: cascade)
     }
 }
 

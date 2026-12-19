@@ -103,14 +103,13 @@ struct Object {
 struct BuildInputs<'a> {
     sources: Vec<&'a str>,
     catalogs: Vec<&'a str>,
-    fonts: Vec<&'a str>,
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
     dependencies: Vec<TargetRef<'a>>,
+    skipped_sdk_links: Vec<String>,
     scripts: Vec<&'a Object>,
     host_tools: Vec<(TargetRef<'a>, &'a str)>,
     plugins: Vec<macros::DeclaredPlugin<'a>>,
-    skipped_sdk_links: Vec<String>,
     issues: Vec<String>,
 }
 
@@ -199,8 +198,8 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     let mut tool_indices = HashMap::new();
     let mut host_tools = Vec::new();
     let mut app = None;
-    let mut catalogs = Vec::new();
-    let mut fonts = Vec::new();
+    let mut catalogs = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+    let mut bundle_owners = HashMap::new();
     let mut privacy_manifests = BTreeMap::new();
     let mut bundle_files = BTreeMap::new();
     let mut skipped_sdk_links = Vec::new();
@@ -212,21 +211,38 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         let project_paths = &importer.paths[id.project];
         let macro_plugins =
             importer.stage_macro_plugins(inputs.plugins, &mut tool_indices, &mut host_tools)?;
-        let synchronized =
-            project.synchronized_inputs(id.id, target, project_paths, id == app_id)?;
-        if !workspace
-            && !(inputs.catalogs.is_empty()
-                && inputs.fonts.is_empty()
-                && inputs.privacy_manifests.is_empty()
-                && inputs.bundle_files.is_empty()
-                && synchronized.catalogs.is_empty()
-                && synchronized.fonts.is_empty())
-            && !scope.starts_with(parent)
-        {
-            return Err("Xcode resource paths must stay inside the project directory.".into());
-        }
-        if !inputs.privacy_manifests.is_empty() || !inputs.bundle_files.is_empty() {
+        let synchronized = project.synchronized_inputs(
+            id.id,
+            target,
+            project_paths,
+            target.can_bundle_files(id == app_id),
+        )?;
+        let has_resources = !(inputs.catalogs.is_empty()
+            && inputs.privacy_manifests.is_empty()
+            && inputs.bundle_files.is_empty()
+            && synchronized.catalogs.is_empty()
+            && synchronized.fonts.is_empty());
+        if has_resources {
+            if !workspace && !scope.starts_with(parent) {
+                return Err("Xcode resource paths must stay inside the project directory.".into());
+            }
             let directory = project.bundle_directory(target, id == app_id)?;
+            if let Some(previous) = bundle_owners.insert(directory.clone(), label) {
+                return Err(format!(
+                    "Xcode targets {previous:?} and {label:?} both stage resources in {}.",
+                    directory.display()
+                )
+                .into());
+            }
+            if !(inputs.catalogs.is_empty() && synchronized.catalogs.is_empty()) {
+                let catalogs = catalogs.entry(directory.clone()).or_default();
+                catalogs.extend(synchronized.catalogs);
+                for file in inputs.catalogs {
+                    catalogs.push(project.catalog_path(file, project_paths)?);
+                }
+                catalogs.sort();
+                catalogs.dedup();
+            }
             for (files, resources) in [
                 (&inputs.privacy_manifests, &mut privacy_manifests),
                 (&inputs.bundle_files, &mut bundle_files),
@@ -235,8 +251,17 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
                     project.add_bundle_resources(file, project_paths, &directory, resources)?;
                 }
             }
+            for source in synchronized.fonts {
+                let filename = source.file_name().ok_or("Bundled font has no filename.")?;
+                insert_bundle_file(&mut bundle_files, directory.join(filename), &source)?;
+            }
         }
         if target.is_resource_bundle() {
+            if !synchronized.sources.is_empty() {
+                return Err(
+                    format!("Resource bundle {label:?} must contain only resources.").into(),
+                );
+            }
             continue;
         }
         let (name, language_mode) = project.swift_module_settings(target)?;
@@ -251,13 +276,13 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
             "SwiftUI"
                 | "UIKit"
                 | "WebKit"
-                | "ObjectiveC"
-                | "os"
-                | "OSLog"
                 | "CoreGraphics"
                 | "QuartzCore"
+                | "ObjectiveC"
                 | "ImageIO"
                 | "Combine"
+                | "os"
+                | "OSLog"
                 | "SwiftOpenUI"
                 | "PilotClawRuntime"
                 | "PilotClawLayoutABI"
@@ -297,29 +322,16 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
             macro_plugins,
         };
         if id == app_id {
-            catalogs.extend(synchronized.catalogs);
-            fonts.extend(synchronized.fonts);
-            for file in inputs.catalogs {
-                catalogs.push(project.catalog_path(file, project_paths)?);
-            }
-            for file in inputs.fonts {
-                let (_, reference, path) =
-                    project.build_reference(file, "Copy Bundle Resources")?;
-                let resolved = project.reference_path(reference, path, project_paths)?;
-                if !resolved.is_file() {
-                    return Err(
-                        format!("Bundled font {} must be a file.", resolved.display()).into(),
-                    );
-                }
-                fonts.push(resolved.strip_prefix(scope)?.to_owned());
-            }
             app = Some(module);
         } else {
             libraries.push(module);
         }
     }
-    catalogs.sort();
-    catalogs.dedup();
+    let mut fonts = bundle_files
+        .iter()
+        .filter(|(destination, _)| super::is_font(destination))
+        .map(|(_, source)| source.clone())
+        .collect::<Vec<_>>();
     fonts.sort();
     fonts.dedup();
     Ok(Sources {
@@ -434,17 +446,17 @@ impl Project {
         } else {
             "framework"
         };
-        if !matches!(components.next(), Some(Component::Normal(_)))
-            || components.next().is_some()
-            || path.extension().is_none_or(|actual| actual != extension)
+        if let Some(Component::Normal(name)) = components.next()
+            && components.next().is_none()
+            && path.extension().is_some_and(|actual| actual == extension)
         {
-            return Err(format!(
-                "Unsupported Xcode bundle resource destination {}.",
-                path.display()
-            )
-            .into());
+            return Ok(PathBuf::from(name));
         }
-        Ok(path.to_owned())
+        Err(format!(
+            "Unsupported Xcode bundle resource destination {}.",
+            path.display()
+        )
+        .into())
     }
 
     fn object(&self, id: &str) -> Result<&Object> {
@@ -694,6 +706,12 @@ impl Project {
 }
 
 impl Object {
+    fn can_bundle_files(&self, is_app: bool) -> bool {
+        is_app
+            || self.is_resource_bundle()
+            || self.product_type.as_deref() == Some("com.apple.product-type.framework")
+    }
+
     fn is_swift_library_product(&self) -> bool {
         self.isa == "PBXNativeTarget"
             && matches!(
@@ -851,7 +869,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            source.catalogs.unwrap(),
+            source.catalogs.unwrap()[Path::new("")],
             [PathBuf::from("App/Assets.xcassets")]
         );
         assert!(source.bundle_files.is_empty());
@@ -870,6 +888,134 @@ mod tests {
                 .map(|m| m.name.as_str())
                 .collect::<Vec<_>>(),
             ["ScoreValues", "PreviewWidgets"]
+        );
+    }
+
+    #[test]
+    fn stages_dependency_catalogs_and_fonts_by_product_for_projects_and_workspaces() {
+        use super::super::{stage_assets, stage_bundle_files, stage_fonts};
+
+        let project = dependency_fixture();
+        let workspace = project.with_extension("xcworkspace");
+        for (input, target) in [
+            (&project, "DependencyPreview"),
+            (&workspace, "WorkspacePreview"),
+        ] {
+            let source = sources(input, target).unwrap();
+            let scratch = Scratch::new().unwrap();
+            let staged = stage_assets(&source, &scratch.0).unwrap();
+            let app = serde_json::to_value(staged.index(Path::new(""))).unwrap();
+            let widgets =
+                serde_json::to_value(staged.index(Path::new("PreviewWidgets.framework"))).unwrap();
+            let palette =
+                serde_json::to_value(staged.index(Path::new("PreviewPalette.bundle"))).unwrap();
+            assert_ne!(app["colors"]["Panel"], widgets["colors"]["Panel"]);
+            assert_ne!(widgets["colors"]["Panel"], palette["colors"]["Panel"]);
+            let app_variants = app["names"]["Tile"]["variants"].as_array().unwrap();
+            let widget_variants = widgets["names"]["Tile"]["variants"].as_array().unwrap();
+            assert_eq!(app_variants.len(), 2);
+            assert_eq!(widget_variants.len(), 2);
+            for (scale, (app, framework)) in [1, 3]
+                .into_iter()
+                .zip(app_variants.iter().zip(widget_variants))
+            {
+                assert_eq!(app["scale"].as_f64(), Some(f64::from(scale)));
+                assert_eq!(app["scale"], framework["scale"]);
+                assert_ne!(app["path"], framework["path"]);
+            }
+            let bundle = scratch.0.join("App.app");
+            let font = PathBuf::from("PreviewWidgets.framework/AtkinsonHyperlegible-Regular.ttf");
+            assert_eq!(
+                stage_bundle_files(&source, &bundle).unwrap().as_slice(),
+                std::slice::from_ref(&font)
+            );
+            assert!(bundle.join("PreviewPalette.bundle").is_dir());
+            assert_eq!(
+                fs::read(bundle.join(&font)).unwrap(),
+                fs::read(source.root.join(&source.bundle_files[&font])).unwrap()
+            );
+            let fonts = stage_fonts(&source, &scratch.0).unwrap();
+            assert_eq!(
+                fonts.resources.names().collect::<Vec<_>>(),
+                ["AtkinsonHyperlegible-Regular"]
+            );
+        }
+    }
+
+    #[test]
+    fn imports_synchronized_resources_in_framework_and_bundle_targets() {
+        use super::super::{copy_tree, stage_bundle_files};
+        use serde_json::json;
+
+        let fixture = dependency_fixture();
+        let scratch = Scratch::new().unwrap();
+        copy_tree(fixture.parent().unwrap(), &scratch.0).unwrap();
+        let project = scratch.0.join(fixture.file_name().unwrap());
+        let pbxproj = project.join("project.pbxproj");
+        let converted = checked(
+            Command::new("/usr/bin/plutil")
+                .args(["-convert", "json", "-o", "-", "--"])
+                .arg(&pbxproj)
+                .output()
+                .unwrap(),
+            "Reading project.pbxproj",
+        )
+        .unwrap();
+        let mut model: Value = serde_json::from_str(&converted).unwrap();
+        let objects = model["objects"].as_object_mut().unwrap();
+        for (target, resources, folder) in [
+            (
+                "D00000000000000000000003",
+                "D00000000000000000000030",
+                "Libraries/Widgets",
+            ),
+            (
+                "D00000000000000000000032",
+                "D00000000000000000000031",
+                "Libraries/Palette",
+            ),
+        ] {
+            objects.get_mut(resources).unwrap()["files"] = json!([]);
+            objects.get_mut(target).unwrap()["fileSystemSynchronizedGroups"] = json!([folder]);
+            objects.insert(folder.into(), json!({
+                "isa": "PBXFileSystemSynchronizedRootGroup", "sourceTree": "SOURCE_ROOT", "path": folder
+            }));
+        }
+        fs::write(&pbxproj, model.to_string()).unwrap();
+
+        let source = sources(&project, "DependencyPreview").unwrap();
+        let catalogs = source.catalogs.as_ref().unwrap();
+        assert_eq!(
+            catalogs[Path::new("PreviewWidgets.framework")],
+            [PathBuf::from("Libraries/Widgets/WidgetAssets.xcassets")]
+        );
+        assert_eq!(
+            catalogs[Path::new("PreviewPalette.bundle")],
+            [PathBuf::from("Libraries/Palette/PaletteAssets.xcassets")]
+        );
+        assert_eq!(
+            source.font_paths.as_ref().unwrap(),
+            &[PathBuf::from(
+                "Libraries/Widgets/AtkinsonHyperlegible-Regular.ttf"
+            )]
+        );
+        let bundle = scratch.0.join("App.app");
+        assert_eq!(
+            stage_bundle_files(&source, &bundle).unwrap(),
+            [PathBuf::from(
+                "PreviewWidgets.framework/AtkinsonHyperlegible-Regular.ttf"
+            )]
+        );
+        assert!(bundle.join("PreviewPalette.bundle").is_dir());
+
+        fs::write(scratch.0.join("Libraries/Palette/NotAResource.swift"), "").unwrap();
+        let error = sources(&project, "DependencyPreview")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("Resource bundle \"PreviewPalette\" must contain only resources"),
+            "{error}"
         );
     }
 
@@ -950,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn stages_app_framework_and_dependency_bundle_privacy_manifests() {
+    fn stages_app_framework_and_dependency_bundle_files() {
         use super::super::{stage_bundle_files, stage_privacy_manifests};
         use serde_json::json;
 
@@ -979,11 +1125,13 @@ mod tests {
                 "Link": {"isa":"PBXFrameworksBuildPhase","files":["LinkSDK"]},
                 "LinkSDK": {"isa":"PBXBuildFile","fileRef":"SDKProduct"},
                 "SDKProduct": {"isa":"PBXFileReference","path":"SDK.framework","sourceTree":"BUILT_PRODUCTS_DIR"},
-                "Resources": {"isa":"PBXResourcesBuildPhase","files":["CopyBundle","CopyManifest"]},
+                "Resources": {"isa":"PBXResourcesBuildPhase","files":["CopyBundle","CopyManifest","CopyGIF"]},
                 "CopyBundle": {"isa":"PBXBuildFile","fileRef":"PrivacyProduct"},
                 "PrivacyProduct": {"isa":"PBXFileReference","path":"SDKPrivacy.bundle","sourceTree":"BUILT_PRODUCTS_DIR"},
                 "CopyManifest": {"isa":"PBXBuildFile","fileRef":"Manifest"},
-                "Manifest": {"isa":"PBXFileReference","path":PRIVACY_MANIFEST,"sourceTree":"SOURCE_ROOT"}
+                "Manifest": {"isa":"PBXFileReference","path":PRIVACY_MANIFEST,"sourceTree":"SOURCE_ROOT"},
+                "CopyGIF": {"isa":"PBXBuildFile","fileRef":"GIF"},
+                "GIF": {"isa":"PBXFileReference","path":"App.GIF","sourceTree":"SOURCE_ROOT"}
             }
         }).to_string()).unwrap();
         fs::create_dir(root.0.join("SDK/Documentation.docc")).unwrap();
@@ -1001,14 +1149,16 @@ mod tests {
                 "SDKSource": {"isa":"PBXBuildFile","fileRef":"Swift"},
                 "Swift": {"isa":"PBXFileReference","path":"SDK.swift","sourceTree":"SOURCE_ROOT"},
                 "SDKProduct": {"isa":"PBXFileReference","path":"SDK.framework","sourceTree":"BUILT_PRODUCTS_DIR"},
-                "FrameworkResources": {"isa":"PBXResourcesBuildPhase","files":["CopyFrameworkPrivacy"]},
+                "FrameworkResources": {"isa":"PBXResourcesBuildPhase","files":["CopyFrameworkPrivacy","CopyGIF"]},
+                "CopyGIF": {"isa":"PBXBuildFile","fileRef":"GIF"},
+                "GIF": {"isa":"PBXFileReference","path":"Metadata/Animation.gif","sourceTree":"SOURCE_ROOT"},
                 "CopyFrameworkPrivacy": {"isa":"PBXBuildFile","fileRef":"FrameworkManifest"},
                 "FrameworkManifest": {"isa":"PBXFileReference","path":PRIVACY_MANIFEST,"sourceTree":"SOURCE_ROOT"},
                 "PrivacyDependency": {"isa":"PBXTargetDependency","target":"Privacy"},
                 "Privacy": {"isa":"PBXNativeTarget","name":"SDK Privacy","productReference":"PrivacyProduct",
                             "productType":"com.apple.product-type.bundle","buildPhases":["BundleResources"]},
                 "PrivacyProduct": {"isa":"PBXFileReference","path":"SDKPrivacy.bundle","sourceTree":"BUILT_PRODUCTS_DIR"},
-                "BundleResources": {"isa":"PBXResourcesBuildPhase","files":["CopyBundlePrivacy","CopyBundleData"]},
+                "BundleResources": {"isa":"PBXResourcesBuildPhase","files":["CopyBundlePrivacy","CopyBundleData","CopyGIF"]},
                 "CopyBundlePrivacy": {"isa":"PBXBuildFile","fileRef":"BundleManifest"},
                 "BundleManifest": {"isa":"PBXFileReference","path":"Metadata/PrivacyInfo.xcprivacy","sourceTree":"SOURCE_ROOT"},
                 "CopyBundleData": {"isa":"PBXBuildFile","fileRef":"BundleData"},
@@ -1051,6 +1201,9 @@ mod tests {
         }
         let bundle_data = r#"{"title":"Preview"}"#;
         fs::write(root.0.join("SDK/Metadata/Preview Data.json"), bundle_data).unwrap();
+        let gif = include_bytes!("../../../../examples/ios-gif/Resources/Sequence.gif");
+        fs::write(root.0.join("App.GIF"), gif).unwrap();
+        fs::write(root.0.join("SDK/Metadata/Animation.gif"), gif).unwrap();
 
         let input = sources(&workspace, "App").unwrap();
         assert_eq!(input.app.dependencies, ["SDK"]);
@@ -1069,7 +1222,18 @@ mod tests {
         }
         let bundle = staged.0.join("App.app");
         let data = PathBuf::from("SDKPrivacy.bundle/Preview Data.json");
-        assert_eq!(stage_bundle_files(&input, &bundle).unwrap(), [data.clone()]);
+        let gifs = [
+            PathBuf::from("App.GIF"),
+            PathBuf::from("SDK.framework/Animation.gif"),
+            PathBuf::from("SDKPrivacy.bundle/Animation.gif"),
+        ];
+        let staged_files = stage_bundle_files(&input, &bundle).unwrap();
+        assert_eq!(staged_files.len(), 4);
+        for path in gifs {
+            assert!(staged_files.contains(&path));
+            assert_eq!(fs::read(bundle.join(path)).unwrap(), gif);
+        }
+        assert!(staged_files.contains(&data));
         assert_eq!(fs::read_to_string(bundle.join(data)).unwrap(), bundle_data);
 
         let outside = staged.0.join(PRIVACY_MANIFEST);
@@ -1096,6 +1260,7 @@ mod tests {
             })
             .unwrap();
         let product_id = target.product_reference.as_deref().unwrap();
+        let widgets_id = target_id.clone();
         let bundle = scope.join("WorkspaceApp/WorkspacePreview.xcodeproj");
         let mut app = read_project(&bundle).unwrap();
         let (app_id, _) = app
@@ -1159,15 +1324,25 @@ mod tests {
         let importer = Importer::new(&projects, scope).unwrap();
         let root = importer.application_target("WorkspacePreview").unwrap();
         let graph = importer.dependency_graph(root).unwrap();
-        assert_eq!(
-            graph
-                .iter()
-                .map(|(target, _)| target.project)
-                .collect::<Vec<_>>(),
-            [1, 1, 0]
-        );
-        assert_eq!(graph[2].1.dependencies.len(), 1);
-        assert!(graph[2].1.dependencies[0] == graph[1].0);
+        let widgets = TargetRef {
+            project: 1,
+            id: &widgets_id,
+        };
+        assert!(graph.iter().any(|(target, _)| *target == widgets));
+        let (_, app) = graph.iter().find(|(target, _)| *target == root).unwrap();
+        let framework_dependencies = app
+            .dependencies
+            .iter()
+            .filter(|dependency| {
+                !projects[dependency.project]
+                    .model
+                    .object(dependency.id)
+                    .unwrap()
+                    .is_resource_bundle()
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        assert!(framework_dependencies == [widgets]);
     }
 
     #[test]
@@ -1206,31 +1381,17 @@ mod tests {
     #[test]
     fn opens_the_workspace_embedded_in_an_xcode_project() {
         let scratch = Scratch::new().unwrap();
+        let fixture = dependency_fixture();
+        super::super::copy_tree(fixture.parent().unwrap(), &scratch.0).unwrap();
         let workspace = scratch
             .0
             .join("DependencyPreview.xcodeproj/project.xcworkspace");
         fs::create_dir_all(&workspace).unwrap();
-        fs::copy(
-            dependency_fixture().join("project.pbxproj"),
-            workspace.parent().unwrap().join("project.pbxproj"),
-        )
-        .unwrap();
         fs::write(
             workspace.join("contents.xcworkspacedata"),
             r#"<Workspace version="1.0"><FileRef location="self:"/></Workspace>"#,
         )
         .unwrap();
-        let fixture = dependency_fixture();
-        let root = fixture.parent().unwrap();
-        for source in [
-            "App/DependencyApp.swift",
-            "Libraries/Text/ScoreText.swift",
-            "Libraries/Widgets/ScoreCaption.swift",
-        ] {
-            let target = scratch.0.join(source);
-            fs::create_dir_all(target.parent().unwrap()).unwrap();
-            fs::copy(root.join(source), target).unwrap();
-        }
         let source = sources(&workspace, "DependencyPreview").unwrap();
         assert_eq!(source.root, scratch.0);
         assert_eq!(source.libraries.len(), 2);
@@ -1467,7 +1628,7 @@ mod tests {
             ),
             (
                 "OtherPlatformFile",
-                serde_json::json!({"isa": "PBXFileReference", "sourceTree": "<group>", "path": "Vendor/AppKit.framework"}),
+                serde_json::json!({"isa": "PBXFileReference", "sourceTree": "SDKROOT", "path": "System/Library/Frameworks/AppKit.framework"}),
             ),
         ] {
             project
@@ -1614,11 +1775,11 @@ mod tests {
         let other = sources(&bundle, "OtherPreview").unwrap();
         assert_eq!(other.app.paths, [PathBuf::from("App/OtherApp.swift")]);
         assert_eq!(
-            preview.catalogs.unwrap(),
+            preview.catalogs.unwrap()[Path::new("")],
             [PathBuf::from("App/PreviewAssets.xcassets")]
         );
         assert_eq!(
-            other.catalogs.unwrap(),
+            other.catalogs.unwrap()[Path::new("")],
             [PathBuf::from("App/OtherAssets.xcassets")]
         );
         assert_eq!(

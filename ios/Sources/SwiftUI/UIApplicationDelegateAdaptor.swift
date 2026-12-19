@@ -3,18 +3,18 @@ import Combine
 import SwiftOpenUI
 import UIKit
 
+@MainActor
 protocol PreviewAppDelegateAdaptor {
-    @MainActor
     var previewAppDelegate: any UIApplicationDelegate { get }
 }
 
+@MainActor @preconcurrency
 @propertyWrapper
 public struct UIApplicationDelegateAdaptor<DelegateType: UIApplicationDelegate>: PreviewAppDelegateAdaptor, Sendable {
     private let storage: Storage
 
     public init(_ delegateType: DelegateType.Type = DelegateType.self) {
-        // SwiftOpenUI's App initializer is nonisolated. The preview invokes it on the main actor.
-        storage = MainActor.assumeIsolated { Storage(delegateType.init()) }
+        storage = Storage(delegateType.init())
     }
 
     @MainActor

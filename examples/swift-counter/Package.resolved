@@ -2,11 +2,12 @@
   "originHash" : "2327cde5aec60c8db560cbca7b12e499ebfe46619799c0c4b50c428df610d54e",
   "pins" : [
     {
-      "identity" : "swiftopenui",
+      "identity" : "opencombine",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/codelynx/SwiftOpenUI.git",
+      "location" : "https://github.com/OpenCombine/OpenCombine.git",
       "state" : {
-        "revision" : "be517e1c1b5a4e296ac1446ccfe319fe983b5ffe"
+        "revision" : "8576f0d579b27020beccbccc3ea6844f3ddfc2c2",
+        "version" : "0.14.0"
       }
     }
   ],

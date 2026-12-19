@@ -34,7 +34,7 @@ package enum PreviewBitmaps {
     }
 
     package static func resource(_ path: String) throws -> String {
-        guard path.hasPrefix(prefix) else { return PreviewImages.resource(path) }
+        guard path.hasPrefix(prefix) else { return PreviewAssets.resource(path) }
         if let id = visible[path] ?? previous[path] {
             visible[path] = id
             return "pilotclaw:bitmap/\(id)"

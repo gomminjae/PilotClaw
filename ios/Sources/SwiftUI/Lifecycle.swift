@@ -37,6 +37,7 @@ extension View {
     }
 }
 
+@MainActor
 protocol PreviewAppearanceModifier {
     var appearanceContent: any View { get }
     var appearanceEffect: PreviewLifecycleEffect { get }
@@ -60,7 +61,8 @@ private struct KeyedTaskView<Content: View, ID: Equatable>: View, PreviewAppeara
 
     var appearanceContent: any View { content }
     var appearanceEffect: PreviewLifecycleEffect {
-        .task(PreviewTask(key: PreviewTaskKey(id), priority: priority, action: action))
+        .task(PreviewTask(key: PreviewTaskKey(id), priority: priority, action: action,
+                          environment: getCurrentEnvironment()))
     }
 
     var body: Never { fatalError("KeyedTaskView is a primitive view") }
@@ -84,6 +86,7 @@ struct PreviewTask {
     let key: PreviewTaskKey
     let priority: TaskPriority
     let action: @isolated(any) @Sendable () async -> Void
+    let environment: EnvironmentValues
 }
 
 enum PreviewLifecycleEffect {
@@ -193,9 +196,11 @@ final class PreviewLifecycle {
         }
         for (identity, request) in startingTasks {
             let action = request.action
-            let handle = Task(priority: request.priority) {
-                guard !Task.isCancelled else { return }
-                await action()
+            let handle = withPreviewEnvironment(request.environment) {
+                Task(priority: request.priority) {
+                    guard !Task.isCancelled else { return }
+                    await action()
+                }
             }
             activeTasks[identity] = (request.key, handle)
         }

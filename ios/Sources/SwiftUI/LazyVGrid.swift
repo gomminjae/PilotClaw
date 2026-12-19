@@ -29,6 +29,7 @@ public struct LazyVGrid<Content: View>: View {
     public var body: Never { fatalError("LazyVGrid is a primitive view") }
 }
 
+@MainActor
 protocol PreviewGrid {
     var gridColumns: [GridItem] { get }
     var gridAlignment: HorizontalAlignment { get }

@@ -14,7 +14,7 @@ impl Project {
         target_id: &str,
         target: &Object,
         paths: &ProjectPaths<'_>,
-        is_app: bool,
+        can_bundle_files: bool,
     ) -> Result<SynchronizedInputs> {
         let mut inputs = SynchronizedInputs::default();
         for id in &target.file_system_synchronized_groups {
@@ -69,7 +69,7 @@ impl Project {
                 }
                 excluded.extend(exception.membership_exceptions.iter().map(PathBuf::as_path));
             }
-            inputs.read_folder(&root, &root, paths.scope, &excluded, is_app)?;
+            inputs.read_folder(&root, &root, paths.scope, &excluded, can_bundle_files)?;
         }
         Ok(inputs)
     }
@@ -82,7 +82,7 @@ impl SynchronizedInputs {
         root: &Path,
         scope: &Path,
         excluded: &HashSet<&Path>,
-        is_app: bool,
+        can_bundle_files: bool,
     ) -> Result<()> {
         let entries = fs::read_dir(directory).map_err(|error| {
             format!(
@@ -102,11 +102,15 @@ impl SynchronizedInputs {
             let extension = path.extension().and_then(|part| part.to_str());
             let source = path.strip_prefix(scope)?.to_owned();
             match (kind.is_dir(), kind.is_file(), extension) {
-                (true, _, None) => self.read_folder(&path, root, scope, excluded, is_app)?,
+                (true, _, None) => {
+                    self.read_folder(&path, root, scope, excluded, can_bundle_files)?;
+                }
                 (true, _, Some("docc")) => {}
-                (true, _, Some("xcassets")) if is_app => self.catalogs.push(source),
+                (true, _, Some("xcassets")) if can_bundle_files => self.catalogs.push(source),
                 (_, true, Some("swift")) => self.sources.push(source),
-                (_, true, _) if is_app && super::super::is_font(&path) => self.fonts.push(source),
+                (_, true, _) if can_bundle_files && super::super::is_font(&path) => {
+                    self.fonts.push(source);
+                }
                 _ => {
                     return Err(format!(
                         "Unsupported synchronized Xcode entry {}. Use target membership to exclude it, or add supported resources with explicit build phases.",

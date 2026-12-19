@@ -15,6 +15,8 @@ let package = Package(
                         "-Xclang-linker", "-mexec-model=reactor",
                         "-Xlinker", "--export=pilotclaw_mount",
                         "-Xlinker", "--export=pilotclaw_tap",
+                        "-Xlinker", "--export=pilotclaw_app_install_executors",
+                        "-Xlinker", "--export=pilotclaw_app_run_task",
                     ],
                     .when(platforms: [.wasi])
                 )

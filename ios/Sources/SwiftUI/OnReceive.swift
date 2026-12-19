@@ -11,9 +11,10 @@ extension View {
     }
 }
 
+@MainActor
 protocol PreviewReceiveModifier {
     var subscribedContent: any View { get }
-    @MainActor func request(in environment: EnvironmentValues) -> PreviewReceiveRequest
+    func request(in environment: EnvironmentValues) -> PreviewReceiveRequest
 }
 
 private struct OnReceiveView<Content: View, Source: Publisher>: View, PreviewReceiveModifier
@@ -24,7 +25,6 @@ private struct OnReceiveView<Content: View, Source: Publisher>: View, PreviewRec
 
     var subscribedContent: any View { content }
 
-    @MainActor
     func request(in environment: EnvironmentValues) -> PreviewReceiveRequest {
         PreviewReceiveRequest(publisher: publisher) { value in
             withPreviewEnvironment(environment) { action(value) }

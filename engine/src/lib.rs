@@ -9,16 +9,73 @@ pub use layout::safe_area::{SafeAreaInsets, SafeAreaRegions};
 #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 mod motion;
 pub mod raster;
+mod shape;
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
     Text,
+    Image,
     Decoration,
     #[default]
     Button,
     Toggle,
     TextField,
+    Slider,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct SliderRange {
+    minimum: f64,
+    maximum: f64,
+    value: f64,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+struct AccessibilityTraits(u16);
+
+impl AccessibilityTraits {
+    const BUTTON: u16 = 1 << 0;
+    const HEADER: u16 = 1 << 1;
+    const SELECTED: u16 = 1 << 2;
+    const LINK: u16 = 1 << 3;
+    const SEARCH_FIELD: u16 = 1 << 4;
+    const IMAGE: u16 = 1 << 5;
+    const STATIC_TEXT: u16 = 1 << 6;
+    const UPDATES_FREQUENTLY: u16 = 1 << 7;
+    const TOGGLE: u16 = 1 << 8;
+
+    fn for_role(role: Role) -> Self {
+        Self(match role {
+            Role::Button => Self::BUTTON,
+            Role::Toggle => Self::TOGGLE,
+            Role::Text => Self::STATIC_TEXT,
+            Role::Image => Self::IMAGE,
+            _ => 0,
+        })
+    }
+
+    fn apply(&mut self, adding: Self, removing: Self) {
+        self.0 = (self.0 | adding.0) & !removing.0;
+    }
+
+    fn merge_for_group(&mut self, child: Self) {
+        self.0 |= child.0 & (Self::HEADER | Self::SELECTED | Self::UPDATES_FREQUENTLY);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn contains(self, trait_bit: u16) -> bool {
+        self.0 & trait_bit != 0
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum AccessibilityGrouping {
+    Combine,
+    Contain,
+    Ignore,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -107,10 +164,10 @@ struct ScrollViewport {
     axis: ScrollAxis,
     content_width: f64,
     content_height: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    position: Option<ScrollPosition>,
     #[serde(skip_serializing_if = "is_false")]
     hit_testing_disabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<ScrollPosition>,
     #[serde(skip)]
     offset: ScrollOffset,
 }
@@ -166,8 +223,11 @@ enum PaintEvent {
         scroll_index: Option<usize>,
         scope: Option<usize>,
         translation: ScrollOffset,
+        paint: bool,
     },
-    EndClip,
+    EndClip {
+        paint: bool,
+    },
     BeginGroup(PaintGroup),
     EndGroup,
 }
@@ -198,14 +258,21 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HitRegion {
+    bounds: Bounds,
+    shape: ShapeSpec,
+}
+
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct ShapeSpec {
     radius: f64,
     continuous: bool,
     #[serde(default)]
     is_circle: bool,
+    #[serde(default)]
+    top_corners_only: bool,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -252,6 +319,8 @@ pub struct Node {
     #[serde(skip)]
     label_bounds: Option<Bounds>,
     #[serde(skip)]
+    divider_axis: Option<layout::Axis>,
+    #[serde(skip)]
     scope: Option<usize>,
     #[serde(skip)]
     opacity_group: Option<usize>,
@@ -271,6 +340,23 @@ pub struct Node {
     pub label: Option<String>,
     #[serde(rename = "accessibilityLabel")]
     pub accessibility_label: Option<String>,
+    #[serde(
+        rename = "accessibilityIdentifier",
+        skip_serializing_if = "Option::is_none"
+    )]
+    accessibility_identifier: Option<String>,
+    #[serde(skip)]
+    accessibility_traits: Option<AccessibilityTraits>,
+    #[serde(skip)]
+    accessibility_only: bool,
+    #[serde(skip)]
+    accessibility_group: Option<AccessibilityGrouping>,
+    #[serde(skip)]
+    accessibility_parent: Option<u32>,
+    #[serde(skip)]
+    accessibility_suppressed: bool,
+    #[serde(skip)]
+    accessibility_action: Option<u32>,
     #[serde(default)]
     pub role: Role,
     #[serde(default = "enabled_by_default")]
@@ -295,16 +381,30 @@ pub struct Node {
         skip_serializing_if = "is_false"
     )]
     hit_testing_disabled: bool,
+    #[serde(
+        default,
+        rename = "blocksTouchScroll",
+        skip_serializing_if = "is_false"
+    )]
+    blocks_touch_scroll: bool,
+    #[serde(skip)]
+    hit_regions: Option<Vec<HitRegion>>,
+    #[serde(skip)]
+    gesture_parent: Option<u32>,
     #[serde(skip)]
     gesture: Option<GestureRegion>,
     #[serde(skip)]
     merged_button_label: bool,
     pub checked: Option<bool>,
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<SliderRange>,
     #[serde(rename = "webView", default, skip_serializing_if = "Option::is_none")]
     web_view: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    #[serde(rename = "imageTint", skip_serializing_if = "Option::is_none")]
+    image_tint: Option<[u8; 4]>,
     #[serde(skip)]
     shaped_label: std::sync::Arc<ShapedLabel>,
     #[serde(skip)]
@@ -481,31 +581,88 @@ impl Scene {
     }
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
+        self.pointer_hits(x, y)
+            .filter(|node| !matches!(node.role, Role::Text | Role::Image | Role::Decoration))
+            .last()
+            .and_then(|node| node.enabled.then_some(node.id))
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn gesture_hits(&self, x: f64, y: f64) -> Vec<&Node> {
+        let hits: Vec<_> = self.pointer_hits(x, y).collect();
+        let mut next = hits.last().and_then(|node| {
+            if node.gesture.is_some() {
+                Some(node.id)
+            } else {
+                node.gesture_parent
+            }
+        });
+        hits.into_iter()
+            .rev()
+            .filter_map(|node| {
+                let gesture = node.gesture.as_ref()?;
+                if next != Some(node.id) {
+                    return None;
+                }
+                next = gesture.parent;
+                Some(node)
+            })
+            .collect()
+    }
+
+    fn pointer_hits(&self, x: f64, y: f64) -> impl Iterator<Item = &Node> {
         let offsets = self.scroll_offsets();
-        // The last painted node is on top.
+        let mut events = self.paint_events.iter().peekable();
+        let mut clips = Vec::new();
         self.nodes
             .iter()
-            .rev()
-            .find(|node| {
-                if matches!(node.role, Role::Text | Role::Decoration) || node.hit_testing_disabled {
-                    return false;
-                }
-
-                // Each viewport moves with its ancestors, while its content also moves by its own offset.
-                let mut index = node.scroll_index;
-                while let Some(current) = index {
-                    let viewport = &self.scroll_viewports[current];
-                    let offset = viewport_offset(&offsets, viewport.parent);
-                    if !viewport.bounds.contains(x + offset.x, y + offset.y) {
-                        return false;
+            .enumerate()
+            .filter_map(move |(index, node)| {
+                while let Some((_, event)) = events.next_if(|(at, _)| *at == index) {
+                    match event {
+                        PaintEvent::BeginClip {
+                            bounds,
+                            shape,
+                            scroll_index,
+                            translation,
+                            ..
+                        } => {
+                            let offset = viewport_offset(&offsets, *scroll_index);
+                            clips.push(
+                                clips.last().copied().unwrap_or(true)
+                                    && shape.contains(
+                                        bounds.translated(*translation),
+                                        x + offset.x,
+                                        y + offset.y,
+                                    ),
+                            );
+                        }
+                        PaintEvent::EndClip { .. } => {
+                            clips.pop();
+                        }
+                        PaintEvent::BeginGroup(_) | PaintEvent::EndGroup => {}
                     }
-                    index = viewport.parent;
                 }
-
+                if node.hit_testing_disabled
+                    || !clips.last().copied().unwrap_or(true)
+                    || (matches!(node.role, Role::Text | Role::Image | Role::Decoration)
+                        && node.gesture.is_none())
+                {
+                    return None;
+                }
                 let offset = viewport_offset(&offsets, node.scroll_index);
-                node.visual_bounds().contains(x + offset.x, y + offset.y)
+                let (x, y) = (
+                    x + offset.x - node.translation.x,
+                    y + offset.y - node.translation.y,
+                );
+                let contains = match &node.hit_regions {
+                    Some(regions) => regions
+                        .iter()
+                        .any(|region| region.shape.contains(region.bounds, x, y)),
+                    None => node.bounds.contains(x, y),
+                };
+                contains.then_some(node)
             })
-            .and_then(|node| node.enabled.then_some(node.id))
     }
 }
 
@@ -530,12 +687,22 @@ impl Node {
             id,
             label: Some(label),
             accessibility_label: None,
+            accessibility_identifier: None,
+            accessibility_traits: None,
+            accessibility_only: false,
+            accessibility_group: None,
+            accessibility_parent: None,
+            accessibility_suppressed: false,
+            accessibility_action: None,
             role,
             enabled,
             scroll_index: None,
             _legacy_scrolls: false,
             accessibility_hidden: false,
             hit_testing_disabled: false,
+            blocks_touch_scroll: false,
+            hit_regions: None,
+            gesture_parent: None,
             gesture: None,
             merged_button_label: false,
             rgb,
@@ -544,10 +711,13 @@ impl Node {
             foreground: None,
             checked: None,
             value: None,
+            range: None,
             web_view: None,
             image: None,
+            image_tint: None,
             bounds: Bounds::default(),
             label_bounds: None,
+            divider_axis: None,
             scope: None,
             opacity_group: None,
             overlay_opacity: None,
@@ -555,6 +725,17 @@ impl Node {
             shaped_label: Default::default(),
             shape: None,
         }
+    }
+
+    fn is_accessibility_element(&self) -> bool {
+        (self.role != Role::Decoration || self.accessibility_only) && !self.merged_button_label
+    }
+
+    fn is_accessibility_root(&self) -> bool {
+        self.is_accessibility_element()
+            && !self.accessibility_hidden
+            && !self.accessibility_suppressed
+            && self.accessibility_parent.is_none()
     }
 
     fn shape_label(&mut self, style: Option<&LabelStyle>, fonts: Option<&FontResources>) {
@@ -889,9 +1070,9 @@ mod tests {
                     ..
                 },
             ),
-            (2, super::PaintEvent::EndClip),
-            (2, super::PaintEvent::EndClip),
-            (2, super::PaintEvent::EndClip),
+            (2, super::PaintEvent::EndClip { paint: true }),
+            (2, super::PaintEvent::EndClip { paint: true }),
+            (2, super::PaintEvent::EndClip { paint: true }),
         ] = scene.paint_events.as_slice()
         else {
             panic!("expected a stationary clip around the two scrolling controls");
@@ -1125,6 +1306,51 @@ mod tests {
         assert_eq!(
             scene.hit_test(hidden.bounds.left + 1.0, hidden.bounds.top + 1.0),
             Some(4)
+        );
+    }
+
+    #[test]
+    fn accessible_images_keep_their_raster_bounds_and_do_not_intercept_buttons() {
+        use super::{Role, raster};
+
+        let path = "Resources/Tile";
+        let images = raster::ImageResources::from([(
+            path.into(),
+            raster::ImageResource::Raster(raster::Raster {
+                pixels: (32, 16),
+                catalog_size: Some((16.0, 8.0)),
+            }),
+        )]);
+        let tree = json!({"zStack": {"horizontal": "center", "vertical": "center", "children": [
+            {"buttonContent": {"id": 1, "enabled": true, "plain": true, "child": {
+                "image": {"id": 2, "path": path, "accessibilityLabel": "Open tile"}
+            }}},
+            {"image": {"id": 3, "path": path, "accessibilityLabel": "Tile illustration"}},
+            {"accessibilityHidden": {"child": {"image": {"id": 4, "path": path}}}}
+        ]}});
+        let scene = Scene::from_tree_with_images(&tree.to_string(), 320, 420, &images).unwrap();
+        let [button, icon, illustration, decorative] = scene.nodes() else {
+            panic!("The render should include all three images and the button");
+        };
+        assert_eq!(button.label.as_deref(), Some("Open tile"));
+        assert!(icon.merged_button_label);
+        assert!(illustration.role == Role::Image);
+        assert_eq!(
+            illustration.accessibility_label.as_deref(),
+            Some("Tile illustration")
+        );
+        assert!(decorative.role == Role::Decoration && decorative.accessibility_hidden);
+        for image in [icon, illustration, decorative] {
+            assert_eq!(image.image.as_deref(), Some(path));
+            assert_eq!(image.bounds.right - image.bounds.left, 16.0);
+            assert_eq!(image.bounds.bottom - image.bounds.top, 8.0);
+        }
+        assert_eq!(
+            scene.hit_test(
+                illustration.bounds.left + 1.0,
+                illustration.bounds.top + 1.0
+            ),
+            Some(1)
         );
     }
 

@@ -27,12 +27,17 @@ function guestStderr(line) {
   console.error(line);
 }
 
+function bundlePath(path) {
+  const components = path.split("/");
+  if (components.some((part) => !part || part === "." || part === "..")) {
+    throw new Error(`Invalid app bundle resource path "${path}".`);
+  }
+  return components;
+}
+
 async function fetchBundleFiles(directory, filenames) {
   return Promise.all(filenames.map(async (path) => {
-    const components = path.split("/");
-    if (components.some((part) => !part || part === "." || part === "..")) {
-      throw new Error(`Invalid app bundle resource path "${path}".`);
-    }
+    const components = bundlePath(path);
     const encoded = components.map(encodeURIComponent).join("/");
     const response = await fetch(`${directory}/${appBundle}/${encoded}`);
     if (!response.ok) throw new Error(`Could not load app bundle resource "${path}" (${response.status}).`);
@@ -40,11 +45,16 @@ async function fetchBundleFiles(directory, filenames) {
   }));
 }
 
-export async function loadGuest(directory, name, framePrefix = "", imports = {}, manifest) {
-  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, metadata] = await Promise.all([
+export async function loadGuest(directory, name, framePrefix = "", imports = {}, appResources) {
+  const bundle = appResources?.then(async ({ bundleFiles = [], bundles = {} }) => ({
+    files: await fetchBundleFiles(directory, bundleFiles),
+    directories: Object.keys(bundles).map(bundlePath),
+  }));
+  const [{ ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI }, response, resources, metadata] = await Promise.all([
     import(`${directory}/wasi/index.js`),
     fetch(`${directory}/${name}`),
-    manifest,
+    bundle,
+    appResources,
   ]);
   if (!response.ok) {
     throw new Error(`Could not load ${name} (${response.status}). Build the app before opening its preview.`);
@@ -61,16 +71,19 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
     ConsoleStdout.lineBuffered(guestStderr),
   ];
   const args = [];
-  if (metadata) {
-    const resources = await fetchBundleFiles(directory, metadata.bundleFiles ?? []);
+  if (resources) {
     const root = new Map();
-    for (const [components, data] of resources) {
+    const entriesAt = (components) => {
       let entries = root;
-      for (const part of components.slice(0, -1)) {
+      for (const part of components) {
         if (!entries.has(part)) entries.set(part, new Map());
         entries = entries.get(part);
       }
-      entries.set(components.at(-1), data);
+      return entries;
+    };
+    for (const components of resources.directories) entriesAt(components);
+    for (const [components, data] of resources.files) {
+      entriesAt(components.slice(0, -1)).set(components.at(-1), data);
     }
     const inodes = (entries) => new Map(Array.from(entries, ([path, value]) => [
       path, value instanceof Map

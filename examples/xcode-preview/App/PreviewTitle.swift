@@ -11,6 +11,7 @@ struct PreviewTitle: View {
             Group {
                 if alternate, let page = UIImage(named: "PreviewArt/Alternate") {
                     Image(uiImage: page)
+                        .foregroundStyle(Color(red: 1, green: 1, blue: 0))
                 } else {
                     Image("PreviewArt/Badge")
                 }

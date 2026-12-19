@@ -7,16 +7,17 @@ import Combine
 @_exported import func CoreGraphics.CGPointMake
 @_exported import func CoreGraphics.CGRectMake
 @_exported import func CoreGraphics.CGSizeMake
+@_exported import Foundation
 @_exported import UIKit
-@_exported import class Foundation.NotificationCenter
-@_exported import struct Foundation.Notification
-@_exported import typealias Foundation.TimeInterval
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject
 
+@_exported import class Foundation.NotificationCenter
+@_exported import struct Foundation.Notification
+
 extension RoundedRectangle {
-    public init(cornerRadius: Double) {
+    nonisolated public init(cornerRadius: Double) {
         self.init(cornerRadius: cornerRadius, style: .continuous)
     }
 }
@@ -38,8 +39,6 @@ extension View {
 }
 
 extension View {
-    public func contentShape(_ shape: Rectangle) -> Self { self }
-
     public func offset(_ size: CGSize) -> OffsetView<Self> {
         offset(x: Double(size.width), y: Double(size.height))
     }
@@ -69,6 +68,20 @@ extension Color {
 extension Image {
     public init(_ name: String) {
         self.init(resource: name)
+    }
+
+    public init(_ name: String, bundle: Bundle?) {
+        self.init(filePath: PreviewAssets.imageReference(named: name, in: bundle))
+    }
+
+    public init(_ name: String, bundle: Bundle? = nil, label: Text) {
+        let path = PreviewAssets.imageReference(named: name, in: bundle)
+        self.init(filePath: path, accessibility: .labeled(label))
+    }
+
+    public init(decorative name: String, bundle: Bundle? = nil) {
+        let path = PreviewAssets.imageReference(named: name, in: bundle)
+        self.init(filePath: path, accessibility: .decorative)
     }
 
     public init(uiImage: UIImage) {

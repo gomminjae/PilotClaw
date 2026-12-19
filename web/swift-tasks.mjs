@@ -34,6 +34,16 @@ export function createTaskScheduler(runBatch) {
         };
         wait();
       },
+      cancel(token) {
+        clearTimeout(delayed.get(token));
+        delayed.delete(token);
+        const index = ready.indexOf(token);
+        if (index !== -1) ready.splice(index, 1);
+        if (!ready.length) {
+          clearTimeout(turn);
+          turn = undefined;
+        }
+      },
     },
     dispose() {
       disposed = true;

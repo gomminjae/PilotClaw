@@ -1,0 +1,230 @@
+diff --git a/Sources/SwiftOpenUI/Views/LazyStacks.swift b/Sources/SwiftOpenUI/Views/LazyStacks.swift
+index a6e082f..64135be 100644
+--- a/Sources/SwiftOpenUI/Views/LazyStacks.swift
++++ b/Sources/SwiftOpenUI/Views/LazyStacks.swift
+@@ -1,4 +1,6 @@
++import struct Foundation.CGFloat
++
+ /// A lazy vertical list that only renders visible items.
+ /// Unlike VStack (which renders all children upfront), LazyVStack
+ /// creates widgets on demand as items scroll into view.
+ ///
+@@ -15,9 +17,12 @@ public struct LazyVStack<Data, Content: View>: View {
+     /// How rows narrower than the stack are placed across it.
+     public private(set) var alignment: HorizontalAlignment = .center
+     /// The space between rows: `stackDefaultSpacing` for the platform's
+     /// default, as in a VStack. 0 with the data initializer.
+-    public private(set) var spacing: Int = 0
++    private var stackSpacing: StackSpacing = .legacy(0)
++    public var spacing: Int { stackSpacing.legacyValue }
++    /// An explicit gap in points, or nil for the renderer's default.
++    public var spacingInPoints: CGFloat? { stackSpacing.points }
+     /// Accepted for SwiftUI source compatibility; headers and footers
+     /// don't stay pinned yet.
+     public private(set) var pinnedViews: PinnedScrollableViews = []
+
+@@ -42,16 +47,33 @@ extension LazyVStack where Data == LazyStackRow, Content == AnyView {
+     /// SwiftUI's initializer. Each `ForEach` element in `content` is a
+     /// row, and each other view a row of its own.
+     public init<Rows: View>(
+         alignment: HorizontalAlignment = .center,
+-        spacing: Int = stackDefaultSpacing,
++        spacing: CGFloat? = nil,
++        pinnedViews: PinnedScrollableViews = [],
++        @ViewBuilder content: () -> Rows
++    ) {
++        self.init(alignment: alignment, stackSpacing: .points(spacing),
++                  pinnedViews: pinnedViews, content: content)
++    }
++
++    @_disfavoredOverload
++    public init<Rows: View>(
++        alignment: HorizontalAlignment = .center,
++        spacing: Int,
+         pinnedViews: PinnedScrollableViews = [],
+         @ViewBuilder content: () -> Rows
+     ) {
++        self.init(alignment: alignment, stackSpacing: .legacy(spacing),
++                  pinnedViews: pinnedViews, content: content)
++    }
++
++    private init<Rows: View>(alignment: HorizontalAlignment, stackSpacing: StackSpacing,
++                             pinnedViews: PinnedScrollableViews, content: () -> Rows) {
+         self.items = lazyStackRows(of: content())
+         self.contentBuilder = { $0.view() }
+         self.alignment = alignment
+-        self.spacing = spacing
++        self.stackSpacing = stackSpacing
+         self.pinnedViews = pinnedViews
+     }
+ }
+
+@@ -65,9 +87,12 @@ public struct LazyHStack<Data, Content: View>: View {
+     /// How items shorter than the stack are placed across it.
+     public private(set) var alignment: VerticalAlignment = .center
+     /// The space between items: `stackDefaultSpacing` for the platform's
+     /// default, as in an HStack. 0 with the data initializer.
+-    public private(set) var spacing: Int = 0
++    private var stackSpacing: StackSpacing = .legacy(0)
++    public var spacing: Int { stackSpacing.legacyValue }
++    /// An explicit gap in points, or nil for the renderer's default.
++    public var spacingInPoints: CGFloat? { stackSpacing.points }
+     /// Accepted for SwiftUI source compatibility; headers and footers
+     /// don't stay pinned yet.
+     public private(set) var pinnedViews: PinnedScrollableViews = []
+
+@@ -92,16 +117,33 @@ extension LazyHStack where Data == LazyStackRow, Content == AnyView {
+     /// SwiftUI's initializer. Each `ForEach` element in `content` is an
+     /// item, and each other view an item of its own.
+     public init<Rows: View>(
+         alignment: VerticalAlignment = .center,
+-        spacing: Int = stackDefaultSpacing,
++        spacing: CGFloat? = nil,
+         pinnedViews: PinnedScrollableViews = [],
+         @ViewBuilder content: () -> Rows
+     ) {
++        self.init(alignment: alignment, stackSpacing: .points(spacing),
++                  pinnedViews: pinnedViews, content: content)
++    }
++
++    @_disfavoredOverload
++    public init<Rows: View>(
++        alignment: VerticalAlignment = .center,
++        spacing: Int,
++        pinnedViews: PinnedScrollableViews = [],
++        @ViewBuilder content: () -> Rows
++    ) {
++        self.init(alignment: alignment, stackSpacing: .legacy(spacing),
++                  pinnedViews: pinnedViews, content: content)
++    }
++
++    private init<Rows: View>(alignment: VerticalAlignment, stackSpacing: StackSpacing,
++                             pinnedViews: PinnedScrollableViews, content: () -> Rows) {
+         self.items = lazyStackRows(of: content())
+         self.contentBuilder = { $0.view() }
+         self.alignment = alignment
+-        self.spacing = spacing
++        self.stackSpacing = stackSpacing
+         self.pinnedViews = pinnedViews
+     }
+ }
+
+diff --git a/Sources/SwiftOpenUI/Views/Stacks.swift b/Sources/SwiftOpenUI/Views/Stacks.swift
+index c8f3d43..fce80d1 100644
+--- a/Sources/SwiftOpenUI/Views/Stacks.swift
++++ b/Sources/SwiftOpenUI/Views/Stacks.swift
+@@ -1,4 +1,6 @@
++import struct Foundation.CGFloat
++
+ /// Sentinel value for HStack/VStack spacing meaning "use the system
+ /// default spacing" (~8pt). Backends translate this to their platform
+ /// convention. Callers passing an explicit non-negative value get that
+ /// exact spacing; callers omitting the argument get the default.
+@@ -10,8 +12,31 @@ public let stackDefaultSpacing: Int = -1
+ public func resolveStackSpacing(_ spacing: Int) -> Int {
+     spacing < 0 ? 8 : spacing
+ }
+
++// Retain the integer API for existing backends and callers. Renderers that
++// work in points use the optional value directly.
++enum StackSpacing {
++    case points(CGFloat?)
++    case legacy(Int)
++
++    var points: CGFloat? {
++        switch self {
++        case .points(let spacing): spacing
++        case .legacy(let spacing): spacing == stackDefaultSpacing ? nil : CGFloat(spacing)
++        }
++    }
++
++    var legacyValue: Int {
++        switch self {
++        case .points(let spacing):
++            spacing.flatMap { Int(exactly: $0.rounded(.towardZero)) } ?? stackDefaultSpacing
++        case .legacy(let spacing):
++            spacing
++        }
++    }
++}
++
+ /// What a view shows at the edge that faces a stack neighbor, for
+ /// SwiftUI's default spacing: text (a `Text`, an `Image(systemName:)`, or
+ /// a stack whose child at that edge is text) or anything else. Modifiers
+ /// that don't change the edge (`.frame`, `.background`, `.border`,
+@@ -38,18 +63,34 @@ public func defaultStackSpacing(between first: StackSpacingEdge, and second: Sta
+ public struct VStack<Content: View>: View, MultiChildView, PrimitiveView {
+     public typealias Body = Never
+
+     public let alignment: HorizontalAlignment
+-    public let spacing: Int
++    private let stackSpacing: StackSpacing
++    public var spacing: Int { stackSpacing.legacyValue }
++    /// An explicit gap in points, or nil for the renderer's default.
++    public var spacingInPoints: CGFloat? { stackSpacing.points }
+     public let content: Content
+
+     public init(
+         alignment: HorizontalAlignment = .center,
+-        spacing: Int = stackDefaultSpacing,
++        spacing: CGFloat? = nil,
++        @ViewBuilder content: () -> Content
++    ) {
++        self.init(alignment: alignment, stackSpacing: .points(spacing), content: content)
++    }
++
++    @_disfavoredOverload
++    public init(
++        alignment: HorizontalAlignment = .center,
++        spacing: Int,
+         @ViewBuilder content: () -> Content
+     ) {
++        self.init(alignment: alignment, stackSpacing: .legacy(spacing), content: content)
++    }
++
++    private init(alignment: HorizontalAlignment, stackSpacing: StackSpacing, content: () -> Content) {
+         self.alignment = alignment
+-        self.spacing = spacing
++        self.stackSpacing = stackSpacing
+         self.content = content()
+     }
+
+     public var body: Never { fatalError("VStack is a primitive view") }
+@@ -64,18 +105,34 @@ public struct VStack<Content: View>: View, MultiChildView, PrimitiveView {
+ public struct HStack<Content: View>: View, MultiChildView, PrimitiveView {
+     public typealias Body = Never
+
+     public let alignment: VerticalAlignment
+-    public let spacing: Int
++    private let stackSpacing: StackSpacing
++    public var spacing: Int { stackSpacing.legacyValue }
++    /// An explicit gap in points, or nil for the renderer's default.
++    public var spacingInPoints: CGFloat? { stackSpacing.points }
+     public let content: Content
+
+     public init(
+         alignment: VerticalAlignment = .center,
+-        spacing: Int = stackDefaultSpacing,
++        spacing: CGFloat? = nil,
+         @ViewBuilder content: () -> Content
+     ) {
++        self.init(alignment: alignment, stackSpacing: .points(spacing), content: content)
++    }
++
++    @_disfavoredOverload
++    public init(
++        alignment: VerticalAlignment = .center,
++        spacing: Int,
++        @ViewBuilder content: () -> Content
++    ) {
++        self.init(alignment: alignment, stackSpacing: .legacy(spacing), content: content)
++    }
++
++    private init(alignment: VerticalAlignment, stackSpacing: StackSpacing, content: () -> Content) {
+         self.alignment = alignment
+-        self.spacing = spacing
++        self.stackSpacing = stackSpacing
+         self.content = content()
+     }
+
+     public var body: Never { fatalError("HStack is a primitive view") }

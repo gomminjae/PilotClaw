@@ -26,7 +26,7 @@ mod cli {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::error::Error;
     use std::fs;
@@ -97,7 +97,7 @@ finally:
         #[cfg(target_os = "macos")]
         host_tools: Vec<xcode::HostTool>,
         #[cfg(target_os = "macos")]
-        catalogs: Option<Vec<PathBuf>>,
+        catalogs: Option<BTreeMap<PathBuf, Vec<PathBuf>>>,
         #[cfg(target_os = "macos")]
         font_paths: Option<Vec<PathBuf>>,
         #[cfg(target_os = "macos")]
@@ -152,7 +152,47 @@ finally:
     struct StagedAssets {
         resources: raster::ImageResources,
         manifest: Vec<PublishedImage>,
-        colors: BTreeMap<String, NamedColor>,
+        template_images: BTreeSet<String>,
+        colors: BTreeMap<PathBuf, BTreeMap<String, NamedColor>>,
+    }
+
+    fn image_prefix(bundle: &Path) -> String {
+        if bundle.as_os_str().is_empty() {
+            "Resources/".into()
+        } else {
+            format!("pilotclaw:bundle/{}/", bundle.display())
+        }
+    }
+
+    impl StagedAssets {
+        fn index(&self, bundle: &Path) -> BundleAssetIndex<'_> {
+            let prefix = image_prefix(bundle);
+            let names = raster::named_images_with_prefix(&self.resources, &prefix);
+            #[cfg(target_os = "macos")]
+            let names = {
+                let mut names = names;
+                for image in &self.manifest {
+                    if let PublishedImage::Catalog {
+                        name,
+                        resource,
+                        scale,
+                        point_size,
+                        ..
+                    } = image
+                        && let Some(asset) = name
+                            .strip_prefix(&prefix)
+                            .and_then(|name| names.get_mut(name))
+                    {
+                        asset.add_variant(resource, *point_size, *scale);
+                    }
+                }
+                names
+            };
+            BundleAssetIndex {
+                names,
+                colors: self.colors.get(bundle).filter(|colors| !colors.is_empty()),
+            }
+        }
     }
 
     #[derive(Serialize)]
@@ -168,17 +208,27 @@ finally:
     }
 
     #[derive(Serialize)]
+    struct BundleAssetIndex<'a> {
+        names: BTreeMap<String, raster::NamedImage<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        colors: Option<&'a BTreeMap<String, NamedColor>>,
+    }
+
+    #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ImageIndex<'a> {
         preview_storage_id: String,
         files: &'a [PublishedImage],
-        names: std::collections::BTreeMap<String, raster::NamedImage<'a>>,
+        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+        template_images: &'a BTreeSet<String>,
+        #[serde(flatten)]
+        app: BundleAssetIndex<'a>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        bundles: BTreeMap<&'a Path, BundleAssetIndex<'a>>,
         fonts: &'a [PathBuf],
         font_names: Vec<&'a str>,
         #[serde(skip_serializing_if = "<[PathBuf]>::is_empty")]
         bundle_files: &'a [PathBuf],
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-        colors: &'a BTreeMap<String, NamedColor>,
     }
 
     #[derive(Serialize)]
@@ -336,37 +386,22 @@ finally:
             let probe_bundle = Scratch::in_directory(&scratch.0)?;
             copy_tree(&bundle, &probe_bundle.0)?;
             let index = scratch.0.join("images.json");
-            let names = raster::named_images(&images.resources);
-            #[cfg(target_os = "macos")]
-            let names = {
-                let mut names = names;
-                for image in &images.manifest {
-                    if let PublishedImage::Catalog {
-                        name,
-                        resource,
-                        scale,
-                        point_size,
-                        ..
-                    } = image
-                        && let Some(asset) = name
-                            .strip_prefix("Resources/")
-                            .and_then(|name| names.get_mut(name))
-                    {
-                        asset.add_variant(resource, *point_size, *scale);
-                    }
-                }
-                names
-            };
             fs::write(
                 &index,
                 serde_json::to_vec(&ImageIndex {
                     preview_storage_id: preview_storage_id(&input, sources.target_name.as_deref()),
                     files: &images.manifest,
-                    names,
+                    template_images: &images.template_images,
+                    app: images.index(Path::new("")),
+                    bundles: images
+                        .colors
+                        .keys()
+                        .filter(|bundle| !bundle.as_os_str().is_empty())
+                        .map(|bundle| (bundle.as_path(), images.index(bundle)))
+                        .collect(),
                     fonts: &fonts.paths,
                     font_names: fonts.resources.names().collect(),
                     bundle_files: &bundle_files,
-                    colors: &images.colors,
                 })?,
             )?;
             let nodes = probe_guest(
@@ -380,11 +415,6 @@ finally:
             drop(probe_bundle);
             let mut resources = fonts.paths;
             resources.extend(privacy_manifests);
-            resources.extend(
-                bundle_files
-                    .iter()
-                    .map(|file| Path::new(APP_BUNDLE).join(file)),
-            );
             Ok((
                 workspace,
                 scratch,
@@ -1009,8 +1039,6 @@ let package = Package(
                 "-Xlinker",
                 "--export=__main_argc_argv",
                 "-Xlinker",
-                "--export=pilotclaw_app_receive_http",
-                "-Xlinker",
                 "--export=pilotclaw_app_mount",
                 "-Xlinker",
                 "--export=pilotclaw_app_layout_views",
@@ -1029,6 +1057,8 @@ let package = Package(
                 "-Xlinker",
                 "--export=pilotclaw_app_resolve_http",
                 "-Xlinker",
+                "--export=pilotclaw_app_receive_http",
+                "-Xlinker",
                 "--export=pilotclaw_app_set_preferences",
                 "-Xlinker",
                 "--export=pilotclaw_app_tap",
@@ -1036,6 +1066,8 @@ let package = Package(
                 "--export=pilotclaw_app_record_scroll",
                 "-Xlinker",
                 "--export=pilotclaw_app_edit",
+                "-Xlinker",
+                "--export=pilotclaw_app_slider",
                 "-Xlinker",
                 "--export=pilotclaw_app_gesture",
                 "-Xlinker",
@@ -1258,6 +1290,7 @@ let package = Package(
             &wasi_package.join("node_modules/@bjorn3/browser_wasi_shim/dist"),
             &ios.join("wasi"),
         )?;
+        copy_tree(&scratch.join(APP_BUNDLE), &ios.join(APP_BUNDLE))?;
         for path in images
             .iter()
             .filter_map(PublishedImage::path)
@@ -1360,6 +1393,12 @@ let package = Package(
 
     fn stage_bundle_files(sources: &Sources, bundle: &Path) -> Result<Vec<PathBuf>> {
         fs::create_dir_all(bundle)?;
+        #[cfg(target_os = "macos")]
+        if let Some(catalogs) = &sources.catalogs {
+            for directory in catalogs.keys() {
+                fs::create_dir_all(bundle.join(directory))?;
+            }
+        }
         stage_resource_files(&sources.root, &sources.bundle_files, bundle)
     }
 
