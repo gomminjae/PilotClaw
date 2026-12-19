@@ -92,6 +92,8 @@ export default defineConfig({
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
     ] : []),
     previewProject("ios-list", 8118),
+    previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
+    previewProject("ios-affine-transform", 8122, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
