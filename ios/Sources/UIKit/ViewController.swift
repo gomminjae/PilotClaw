@@ -112,7 +112,7 @@ open class UIViewController: UIResponder, Hashable {
             viewWillDisappear(animated)
         }
         guard shouldAutomaticallyForwardAppearanceMethods, let view = viewIfLoaded else { return }
-        for child in children where child.viewIfLoaded?.isInside(view) == true {
+        for child in children where child.viewIfLoaded?.isDescendant(of: view) == true {
             if child.beginHostedAppearance(isAppearing, animated: animated) {
                 forwardedAppearance.append(child)
             }

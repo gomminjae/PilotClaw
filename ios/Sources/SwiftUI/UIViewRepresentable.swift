@@ -56,6 +56,8 @@ public struct UIViewRepresentableContext<Representable: UIViewRepresentable> {
 
 @MainActor
 protocol PreviewUIViewHost: AnyObject {
+    func mount(in parent: UIView, layout: HostedViewLayout, moves: inout [UIViewController]) -> UIView
+    func unmount() throws
     func dismantle() throws
 }
 
@@ -82,7 +84,6 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         self.window = window
         self.controller = controller
         onDismantle = dismantle
-        if controller == nil { view.previewHostWindow = window }
     }
 
     convenience init<R: UIViewRepresentable>(_ representable: R, window: UIWindow)
@@ -147,21 +148,14 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         let child: Element
         let controls: [UInt32: Control]
         if !measuring, proposed != nil, let view {
-            view.frame = CGRect(origin: .zero, size: size)
-            if let controller, let parent = window.rootViewController {
-                let attaching = controller.parent !== parent
-                if attaching { parent.addChild(controller) }
-                if view.superview !== parent.view {
-                    mountedView?.removeFromSuperview()
-                    parent.view.addSubview(view)
-                    mountedView = view
-                }
-                if attaching { controller.didMove(toParent: parent) }
+            if view !== mountedView, let previous = mountedView, let parent = previous.superview {
+                let index = parent.subviews.firstIndex(where: { $0 === previous })
+                let following = index.map { Array(parent.subviews.dropFirst($0 + 1)) } ?? []
+                view.frame = previous.frame
+                attach(view, to: parent)
+                for sibling in following { parent.addSubview(sibling) }
             }
-            if controller != nil {
-                try view.layoutHierarchy()
-                window.finishSubviewAppearance()
-            }
+            view.frame.size = size
             (child, controls) = try view.previewTree(size: size, enabled: enabled)
         } else {
             child = .positioned(width: size.width, height: size.height, children: [])
@@ -170,13 +164,28 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         return (.uiView(id: id, width: size.width, height: size.height, flexible: fitted == nil, child: child), controls)
     }
 
-    func dismantle() throws {
-        guard !dismantled else { return }
-        dismantled = true
-        defer { onDismantle(instance, coordinator) }
+    func mount(in parent: UIView, layout: HostedViewLayout, moves: inout [UIViewController]) -> UIView {
+        let view = (controller?.view ?? representedView)!
+        view.frame = layout.frame
+        if let controller, let owner = window.rootViewController, controller.parent !== owner {
+            owner.addChild(controller)
+            moves.append(controller)
+        }
+        attach(view, to: parent)
+        return view
+    }
+
+    private func attach(_ view: UIView, to parent: UIView) {
+        if view !== mountedView { mountedView?.removeFromSuperview() }
+        if view.superview !== parent { parent.addSubview(view) }
+        mountedView = view
+    }
+
+    func unmount() throws {
         guard let controller else {
-            representedView?.stopPreviewAnimations()
-            representedView?.previewHostWindow = nil
+            (mountedView ?? representedView)?.stopPreviewAnimations()
+            mountedView?.removeFromSuperview()
+            mountedView = nil
             return
         }
         (mountedView ?? controller.viewIfLoaded)?.stopPreviewAnimations()
@@ -184,10 +193,18 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         defer {
             controller.willMove(toParent: nil)
             mountedView?.removeFromSuperview()
+            mountedView = nil
             controller.removeFromParent()
             window.finishSubviewAppearance()
         }
         try window.dismissPresentations(of: controller, restorePresenter: true)
+    }
+
+    func dismantle() throws {
+        guard !dismantled else { return }
+        dismantled = true
+        defer { onDismantle(instance, coordinator) }
+        try unmount()
     }
 }
 #endif

@@ -124,6 +124,7 @@ struct GestureRegion {
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum ScrollAxis {
+    None,
     Horizontal,
     #[default]
     Vertical,
@@ -168,6 +169,9 @@ struct ScrollViewport {
     content_height: f64,
     #[serde(skip_serializing_if = "is_false")]
     hit_testing_disabled: bool,
+    scroll_enabled: bool,
+    #[serde(skip)]
+    hosted_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<ScrollPosition>,
     #[serde(skip)]
@@ -211,6 +215,8 @@ pub struct Scene {
     transitions: Vec<motion::TransitionGroup>,
     #[serde(skip)]
     ui_view_proposals: Vec<UIViewProposal>,
+    #[serde(skip)]
+    hosted_views: Vec<HostedViewLayout>,
     #[serde(skip)]
     geometry_readers: Vec<PlacedGeometry>,
 }
@@ -438,6 +444,20 @@ struct PlacedGeometry {
 struct LayoutFeedback<'a> {
     ui_views: &'a [UIViewProposal],
     geometry: Vec<PlacedGeometry>,
+    hosted_views: &'a [HostedViewLayout],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostedViewLayout {
+    id: u32,
+    parent: Option<u32>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_size: Option<[f64; 2]>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -579,6 +599,7 @@ impl Scene {
         serde_json::to_string(&LayoutFeedback {
             ui_views: &self.ui_view_proposals,
             geometry,
+            hosted_views: &self.hosted_views,
         })
     }
 
@@ -802,6 +823,44 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn hosted_views_are_ordered_with_frames_in_their_scroll_parents() {
+        let marker = |id| {
+            json!({"uiView": {
+                "id": id, "width": 0, "height": 0, "flexible": false,
+                "child": {"positioned": {"width": 0, "height": 0, "children": []}}
+            }})
+        };
+        let scroll = json!({"scroll": {
+            "id": 2, "axis": "vertical", "hosted": {
+                "enabled": false, "position": {"revision": 0, "x": 0, "y": 30}
+            }, "child": {"positioned": {"width": 100, "height": 180, "children": [{
+                "x": 10, "y": 80, "width": 0, "height": 0, "element": marker(3)
+            }]}}
+        }});
+        let tree = json!({"layer": {
+            "front": true, "horizontal": "start", "vertical": "start", "decoration": marker(4),
+            "child": {"layer": {
+                "front": false, "horizontal": "start", "vertical": "start",
+                "decoration": marker(1), "child": scroll
+            }}
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 100, 100).unwrap();
+        let feedback: serde_json::Value =
+            serde_json::from_str(&scene.layout_feedback_json().unwrap()).unwrap();
+        assert_eq!(
+            feedback["hostedViews"],
+            json!([
+                {"id": 1, "parent": null, "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0},
+                {"id": 2, "parent": null, "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0, "contentSize": [100.0, 180.0]},
+                {"id": 3, "parent": 2, "x": 10.0, "y": 80.0, "width": 0.0, "height": 0.0},
+                {"id": 4, "parent": null, "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}
+            ])
+        );
+        assert!(!scene.scroll_viewports[0].scroll_enabled);
+        assert_eq!(scene.scroll_viewports[0].offset.y, 30.0);
+    }
+
+    #[test]
     fn geometry_feedback_uses_placement_and_composes_scroll_offsets() {
         let reader = json!({"geometryReader": {
             "id": 7,
@@ -827,7 +886,8 @@ mod tests {
             json!({
                 "uiViews": [],
                 "geometry": [{"id": 7, "x": -5.0, "y": 30.0, "width": 10.0, "height": 35.0,
-                    "safeAreaInsets": {"top": 0.0, "leading": 0.0, "bottom": 0.0, "trailing": 0.0}}]
+                    "safeAreaInsets": {"top": 0.0, "leading": 0.0, "bottom": 0.0, "trailing": 0.0}}],
+                "hostedViews": []
             })
         );
     }

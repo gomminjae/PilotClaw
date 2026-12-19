@@ -69,6 +69,8 @@ export default defineConfig({
     previewProject("ios-accessibility", 8043),
     previewProject("ios-accessibility", 8044, { exported: true }),
     previewProject("ios-grid", 8032),
+    previewProject("ios-scroll-backing", 8174),
+    previewProject("ios-scroll-backing", 8175, { exported: true }),
     previewProject("ios-scroll", 8114),
     previewProject("ios-scroll", 8115, { exported: true }),
     previewProject("uikit-scroll", 8116),
