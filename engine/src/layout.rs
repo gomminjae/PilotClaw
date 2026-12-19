@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
-    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, SliderRange,
-    StrokeSpec, UIViewProposal,
+    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, ProgressIndicator, Role, Scene, ShapeSpec,
+    SliderRange, StrokeSpec, UIViewProposal,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
@@ -162,6 +162,16 @@ enum Element {
         layout: Option<TextLayoutSpec>,
         #[serde(default)]
         spans: Vec<TextSpan>,
+    },
+    Progress {
+        id: u32,
+        fraction: Option<f64>,
+        child: Box<Element>,
+    },
+    ProgressIndicator {
+        id: u32,
+        #[serde(flatten)]
+        indicator: ProgressIndicator,
     },
     Button {
         id: u32,
@@ -383,6 +393,10 @@ enum Content<'a> {
         spec: ShapeSpec,
         child: Box<Layout<'a>>,
     },
+    Progress {
+        node: Node,
+        child: Box<Layout<'a>>,
+    },
     UiView {
         proposal: UIViewProposal,
         child: Box<Layout<'a>>,
@@ -488,6 +502,36 @@ impl Element {
     fn measure<'a>(self, proposal: Proposal<'a>) -> Result<Layout<'a>, String> {
         Ok(match self {
             Self::SafeAreaRoot { child } => child.measure(proposal)?,
+            Self::Progress {
+                id,
+                fraction,
+                child,
+            } => {
+                let child = child.measure(proposal)?;
+                let mut node = Node::new(id, String::new(), Role::Progress, true);
+                node.progress_fraction = fraction.map(|fraction| fraction.clamp(0.0, 1.0));
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Progress {
+                        node,
+                        child: Box::new(child),
+                    },
+                }
+            }
+            Self::ProgressIndicator { id, indicator } => {
+                let mut node = Node::new(id, String::new(), Role::Decoration, false);
+                let width = indicator
+                    .diameter
+                    .unwrap_or_else(|| proposal.width.unwrap_or(0.0));
+                let height = indicator.diameter.unwrap_or(4.0);
+                node.progress_indicator = Some(indicator);
+                Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(node),
+                }
+            }
             Self::Image {
                 id,
                 path,
@@ -1187,6 +1231,7 @@ fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
             node.shaped_label.height.max(44.0),
         ),
         Role::Decoration | Role::Image | Role::Slider => (44.0, 44.0),
+        Role::Progress => (0.0, 0.0),
     };
     Layout {
         width: width.min(available.unwrap_or(width)),
@@ -1485,11 +1530,22 @@ impl Element {
             | Self::AccessibilityLabel { child, .. }
             | Self::Accessibility { child, .. }
             | Self::AccessibilityHidden { child }
+            | Self::Progress { child, .. }
             | Self::Offset { child, .. }
             | Self::Transition { child, .. }
             | Self::Opacity { child, .. }
             | Self::AnimationScope { child, .. }
             | Self::Layer { child, .. } => child.limits(axis, proposal),
+            Self::ProgressIndicator { indicator, .. } => {
+                if axis == Axis::Horizontal && indicator.diameter.is_none() {
+                    Limits {
+                        min: 0.0,
+                        max: f64::INFINITY,
+                    }
+                } else {
+                    Limits::fixed(indicator.diameter.unwrap_or(4.0))
+                }
+            }
             Self::Text {
                 label,
                 font,
@@ -2302,6 +2358,32 @@ impl Layout<'_> {
                     node.accessibility_hidden = true;
                 }
             }
+            Content::Progress { mut node, child } if has_area => {
+                node.bounds = bounds;
+                node.scroll_index = scroll_index;
+                node.scope = placement.scope;
+                node.opacity_group = placement.opacity;
+                node.hit_testing_disabled = true;
+                let index = scene.nodes.len();
+                scene.nodes.push(node);
+                child.place(left, top, scene, placement)?;
+                let (progress, children) = scene.nodes[index..].split_at_mut(1);
+                let labels: Vec<_> = children
+                    .iter_mut()
+                    .filter(|child| child.role == Role::Text)
+                    .filter_map(Node::merge_accessible_label)
+                    .collect();
+                progress[0].label = Some(if labels.is_empty() {
+                    if progress[0].progress_fraction.is_some() {
+                        "Progress"
+                    } else {
+                        "Loading"
+                    }
+                    .into()
+                } else {
+                    labels.join(" ")
+                });
+            }
             Content::HitTestingDisabled(child) => {
                 let start = scene.nodes.len();
                 let first_viewport = scene.scroll_viewports.len();
@@ -2421,16 +2503,9 @@ impl Layout<'_> {
                 let mut text = Vec::new();
                 for node in label {
                     match (node.role, node.accessibility_only) {
-                        (Role::Text | Role::Image, _) | (Role::Decoration, true) => {
-                            if !node.accessibility_hidden && !node.accessibility_suppressed {
-                                text.extend(
-                                    node.accessibility_label
-                                        .as_deref()
-                                        .or(node.label.as_deref())
-                                        .filter(|label| !label.is_empty()),
-                                );
-                            }
-                            node.merged_button_label = true;
+                        (Role::Text | Role::Image | Role::Progress, _)
+                        | (Role::Decoration, true) => {
+                            text.extend(node.merge_accessible_label());
                         }
                         (Role::Decoration, false) => {}
                         _ => {

@@ -138,14 +138,17 @@ async function start(loadApp, embedded) {
   const animate = () => {
     frameRequest = undefined;
     try {
+      const layoutChanged = engine.hasLayoutAnimation();
       const follows = engine.advanceAnimation(performance.now());
-      inspected = JSON.parse(engine.inspect());
-      syncWebViews(inspected, layerFor);
-      for (const node of inspected) {
-        const entry = activeControls.get(node.id);
-        if (entry && node.role !== "text") {
-          setBounds(entry.input, node.bounds, layerFor(node));
-          if (node.role === "textField") entry.input.style.opacity = node.overlayOpacity ?? "";
+      if (layoutChanged) {
+        inspected = JSON.parse(engine.inspect());
+        syncWebViews(inspected, layerFor);
+        for (const node of inspected) {
+          const entry = activeControls.get(node.id);
+          if (entry && node.role !== "text") {
+            setBounds(entry.input, node.bounds, layerFor(node));
+            if (node.role === "textField") entry.input.style.opacity = node.overlayOpacity ?? "";
+          }
         }
       }
       if (follows) frameRequest = requestAnimationFrame(animate);
@@ -439,7 +442,8 @@ function syncControls(nodes, active, app, act, layerFor) {
   for (const node of nodes) {
     const field = node.role === "textField";
     const slider = node.role === "slider";
-    const passive = node.role === "text" || node.role === "image" || node.accessibilityOnly === true;
+    const progress = node.role === "progress";
+    const passive = progress || node.role === "text" || node.role === "image" || node.accessibilityOnly === true;
     const surface = node.role === "decoration" && node.blocksTouchScroll === true;
     let entry = active.get(node.id);
     if (!entry) {
@@ -463,6 +467,8 @@ function syncControls(nodes, active, app, act, layerFor) {
         input.type = "range";
         input.step = "any";
         installSliderInput(input, (event) => act(() => app.slider(node.id, event), node.id));
+      } else if (progress) {
+        input.className = "progress";
       } else if (passive) {
         input.className = node.role === "text" ? "label" : "accessibility-element";
         if (node.accessibilityGroup) {
@@ -529,7 +535,7 @@ function syncControls(nodes, active, app, act, layerFor) {
       input.min = minimum;
       input.max = maximum;
       input.value = value;
-    } else if (!node.accessibilityGroup) {
+    } else if (!progress && !node.accessibilityGroup) {
       const text = (passive ? node.accessibilityLabel ?? node.label : node.label) ?? "";
       if (input.textContent !== text) input.textContent = text;
     }
@@ -556,13 +562,15 @@ function syncAccessibilityVisibility({ input, accessibilityHidden, accessibility
 function syncAccessibility(input, node, owns) {
   const role = node.accessibilityRole;
   const name = node.accessibilityLabel ?? node.label;
-  const nameFromAttribute = node.accessibilityGroup || node.role === "textField" || role === "img" || role === "group";
+  const nameFromAttribute = node.accessibilityGroup || node.role === "textField" ||
+    role === "img" || role === "group" || role === "progressbar";
   const pressed = node.accessibilitySelected && role === "button";
   const attributes = {
     role,
     "aria-label": node.role === "slider" ? name ?? "Slider" :
       nameFromAttribute ? name : role ? node.accessibilityLabel : null,
     "aria-level": role === "heading" ? "2" : null,
+    "aria-valuenow": role === "progressbar" && node.progressFraction != null ? String(node.progressFraction * 100) : null,
     "aria-checked": role === "switch" ? String(node.checked) : null,
     "aria-pressed": pressed ? "true" : null,
     "aria-current": node.accessibilitySelected && !pressed ? "true" : null,

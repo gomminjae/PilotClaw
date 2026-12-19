@@ -11,7 +11,7 @@ use pilotclaw_layout::text::{FontResources, LabelFont, ShapedLabel};
 use vello_gpu::{
     Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources,
     Scene as DrawScene, TextureBindings, TextureId, TextureRegion,
-    kurbo::{Affine, Cap, Join, Rect, Shape, Stroke},
+    kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke},
     peniko::{BlendMode, Blob, Color, Compose, FontData, ImageSampler, Mix},
 };
 use wasm_bindgen::prelude::*;
@@ -20,8 +20,8 @@ use web_sys::HtmlCanvasElement;
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::shape::shape_path;
 use crate::{
-    AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions,
-    Scene, ScrollOffset, ShapeSpec, StrokeCap, StrokeJoin, raster, viewport_offset,
+    AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, ProgressIndicator, Role,
+    SafeAreaRegions, Scene, ScrollOffset, StrokeCap, StrokeJoin, raster, viewport_offset,
 };
 
 #[derive(serde::Serialize)]
@@ -56,6 +56,7 @@ impl<'a> From<Cow<'a, Node>> for BrowserAccessibilityNode<'a> {
         let accessibility_role = match node.role {
             Role::TextField if traits.contains(Traits::SEARCH_FIELD) => Some("searchbox"),
             Role::TextField => None,
+            Role::Progress => Some("progressbar"),
             _ if traits.contains(Traits::LINK) => Some("link"),
             Role::Toggle if traits.contains(Traits::TOGGLE) => Some("switch"),
             _ if traits.contains(Traits::BUTTON) => Some("button"),
@@ -99,6 +100,8 @@ pub struct BrowserEngine {
     motion: SceneMotion,
     has_tree: bool,
     released_images: BTreeSet<String>,
+    has_animated_progress: bool,
+    paint_timestamp: f64,
     width: u16,
     height: u16,
     safe_area: SafeAreaRegions,
@@ -171,6 +174,8 @@ impl BrowserEngine {
             motion: SceneMotion::default(),
             has_tree: false,
             released_images: BTreeSet::new(),
+            has_animated_progress: false,
+            paint_timestamp: 0.0,
             width,
             height,
             safe_area: SafeAreaRegions::default(),
@@ -242,9 +247,10 @@ impl BrowserEngine {
             self.motion
                 .update(&mut self.scene, &mut scene, animation, timestamp)
         };
+        self.paint_timestamp = timestamp;
         self.commit(scene, !page_changed, motion)?;
         self.has_tree = true;
-        Ok(self.motion.is_active())
+        Ok(self.motion.is_active() || self.has_animated_progress)
     }
 
     #[wasm_bindgen(js_name = measureLayout)]
@@ -271,15 +277,26 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = advanceAnimation)]
     pub fn advance_animation(&mut self, timestamp: f64) -> Result<bool, JsValue> {
-        if self.motion.is_active() {
+        let layout_changed = self.motion.is_active();
+        let spinner_changed = self.has_animated_progress
+            && progress_step(timestamp) != progress_step(self.paint_timestamp);
+        if layout_changed || spinner_changed {
+            self.paint_timestamp = timestamp;
             let mut scene = std::mem::take(&mut self.scene);
-            self.motion.advance(&mut scene, timestamp);
+            if layout_changed {
+                self.motion.advance(&mut scene, timestamp);
+            }
             let result = self.draw(&scene, &self.motion.departures().to_vec());
             self.scene = scene;
             self.collect_released_images();
             result?;
         }
-        Ok(self.motion.is_active())
+        Ok(self.motion.is_active() || self.has_animated_progress)
+    }
+
+    #[wasm_bindgen(js_name = hasLayoutAnimation)]
+    pub fn has_layout_animation(&self) -> bool {
+        self.motion.is_active()
     }
 
     #[wasm_bindgen(js_name = registerFont)]
@@ -479,7 +496,7 @@ impl BrowserEngine {
                 (node.is_accessibility_element()
                     || node.web_view.is_some()
                     || (node.blocks_touch_scroll && !node.hit_testing_disabled))
-                    && !node.merged_button_label
+                    && !node.merged_label
             })
             .map(|node| {
                 let opacity = if node.web_view.is_some() || node.role == Role::TextField {
@@ -612,6 +629,11 @@ impl BrowserEngine {
             self.retain_scroll(&mut scene);
         }
         self.draw(&scene, motion.departures())?;
+        self.has_animated_progress = scene.nodes().iter().any(|node| {
+            node.progress_indicator
+                .as_ref()
+                .is_some_and(|indicator| indicator.diameter.is_some())
+        });
         self.scene = scene;
         self.motion = motion;
         self.collect_released_images();
@@ -874,6 +896,13 @@ impl BrowserEngine {
         if clip.is_zero_area() {
             return Ok(());
         }
+        if let Some(indicator) = &node.progress_indicator {
+            draw_progress(drawing, rect, indicator, self.paint_timestamp);
+            return Ok(());
+        }
+        if node.role == Role::Progress {
+            return Ok(());
+        }
         if let Some(name) = &node.image {
             if node.image_tint.is_some_and(|rgba| rgba[3] == 0) {
                 return Ok(());
@@ -1039,6 +1068,51 @@ fn scrolled_rect(bounds: &Bounds, offset: ScrollOffset) -> Rect {
         bounds.right - offset.x,
         bounds.bottom - offset.y,
     )
+}
+
+const PROGRESS_SPOKES: usize = 8;
+
+fn progress_step(timestamp: f64) -> usize {
+    (timestamp / 100.0) as usize % PROGRESS_SPOKES
+}
+
+fn draw_progress(
+    drawing: &mut DrawScene,
+    bounds: Rect,
+    indicator: &ProgressIndicator,
+    timestamp: f64,
+) {
+    let [r, g, b, alpha] = indicator.rgba;
+    let ink = Color::from_rgba8(r, g, b, alpha);
+    if indicator.diameter.is_some() {
+        // iOS keeps the spinner moving with Reduce Motion and with a supplied value.
+        let step = progress_step(timestamp);
+        let center = bounds.center();
+        let radius = bounds.width().min(bounds.height()) / 2.0;
+        let width = radius * 0.24;
+        drawing.set_stroke(Stroke::new(width).with_caps(Cap::Round));
+        for spoke in 0..PROGRESS_SPOKES {
+            let angle = std::f64::consts::TAU * spoke as f64 / PROGRESS_SPOKES as f64;
+            let (sin, cos) = angle.sin_cos();
+            let direction = vello_gpu::kurbo::Vec2::new(sin, -cos);
+            let age = (step + PROGRESS_SPOKES - spoke) % PROGRESS_SPOKES;
+            drawing.set_paint(ink.multiply_alpha(1.0 - 0.11 * age as f32));
+            let mut line = BezPath::new();
+            line.move_to(center + direction * (radius * 0.46));
+            line.line_to(center + direction * (radius - width / 2.0));
+            drawing.stroke_path(&line);
+        }
+    } else {
+        let radius = bounds.height() / 2.0;
+        drawing.set_paint(Color::from_rgba8(120, 120, 128, 51));
+        drawing.fill_path(&bounds.to_rounded_rect(radius).to_path(0.1));
+        if let Some(fraction) = indicator.fraction.filter(|fraction| *fraction > 0.0) {
+            let right = bounds.x0 + bounds.width() * fraction.min(1.0);
+            let fill = Rect::new(bounds.x0, bounds.y0, right, bounds.y1);
+            drawing.set_paint(ink);
+            drawing.fill_path(&fill.to_rounded_rect(radius).to_path(0.1));
+        }
+    }
 }
 
 fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {

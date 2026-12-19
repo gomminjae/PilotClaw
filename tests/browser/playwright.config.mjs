@@ -174,6 +174,7 @@ export default defineConfig({
     previewProject("ios-webkit-scroll", 8911, { exported: true }),
     previewProject("ios-network-monitor", 8912, { exported: true }),
     previewProject("ios-aspect-ratio", 8913, { exported: true }),
+    previewProject("ios-progress-view", 8914, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 

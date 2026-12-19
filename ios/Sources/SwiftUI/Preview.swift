@@ -794,6 +794,8 @@ private struct Render {
             return try render(content, at: childPath, enabled: enabled, typography: typography)
         case let image as Image:
             return try renderImage(image, id: id(for: identity))
+        case let progress as PreviewProgress:
+            return try renderProgress(progress, identity: identity, path: path, enabled: enabled, typography: typography)
         case let text as Text:
             return .text(id: id(for: identity), label: text.content, font: typography.spec,
                          layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit))
@@ -1046,6 +1048,39 @@ private struct Render {
             restoreState(of: view, identity: identity)
             return try render(view.body, at: childPath, enabled: enabled, typography: typography)
         }
+    }
+
+    private mutating func renderProgress(
+        _ progress: PreviewProgress, identity: ViewIdentity, path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let environment = getCurrentEnvironment()
+        let fraction = progress.configuration.fractionCompleted
+        let diameter = progress.diameter(in: environment)
+        let dark = environment.colorScheme == .dark
+        let tint = (environment.previewTint ?? progress.tint)?.previewRGBA
+            ?? (progress.circular ? (dark ? [174, 174, 178, 255] : [142, 142, 147, 255])
+                                    : (dark ? [10, 132, 255, 255] : [0, 122, 255, 255]))
+        let indicator = Element.progressIndicator(
+            id: id(for: ViewIdentity(path: path.appending(.child(0)), type: PreviewProgress.self)),
+            diameter: diameter, fraction: fraction, rgba: tint
+        )
+        let labelInk: [UInt8] = dark ? [174, 174, 178, 255] : [142, 142, 147, 255]
+        var children = progress.circular ? [indicator] : []
+        if let label = progress.configuration.label, !(label.wrapped is EmptyView) {
+            let content = try render(label, at: path.appending(.child(1)), enabled: enabled, typography: typography)
+            children.append(progress.circular ? .foreground(rgba: labelInk, child: content) : content)
+        }
+        if !progress.circular { children.append(indicator) }
+        let alignment = progress.circular ? "center" : "start"
+        var content = Element.stack(axis: "vertical", alignment: alignment,
+                                    spacing: progress.circular ? 6.4 : 4, children: children)
+        if let current = progress.configuration.currentValueLabel, !(current.wrapped is EmptyView) {
+            let valueLabel = try render(current, at: path.appending(.child(2)), enabled: enabled,
+                                        typography: FontContext(font: .caption, weight: typography.weight))
+            content = .stack(axis: "vertical", alignment: alignment, spacing: progress.circular ? 2 : 4,
+                             children: [content, .accessibilityHidden(child: .foreground(rgba: labelInk, child: valueLabel))])
+        }
+        return .progress(id: id(for: identity), fraction: fraction, child: content)
     }
 
     mutating func presentModals(over root: Element, enabled: Bool = true) throws -> Element {
