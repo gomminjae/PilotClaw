@@ -73,6 +73,7 @@ function stdioImports(native, getMemory) {
 }
 
 const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
+const { ephemeralStoreImports } = await import(pathToFileURL(process.argv[4]));
 const scheduler = createTaskScheduler(() => {});
 try {
     const wasi = new WASI({
@@ -83,6 +84,7 @@ try {
     const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
         wasi_snapshot_preview1: stdioImports(wasi.wasiImport, () => app.exports.memory),
         pilotclaw_tasks: scheduler.imports,
+        pilotclaw_store: ephemeralStoreImports(() => app.exports.memory),
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();

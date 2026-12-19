@@ -90,6 +90,12 @@ export default defineConfig({
         input: "examples/xcode-dependencies/DependencyPreview.xcworkspace",
       }),
       previewProject("xcode-preview", 8021, { target: "TargetPreview", exported: true }),
+      previewProject("ios-foundation-macros", 8119, { exported: true }),
+      previewProject("ios-swiftdata", 8122, { exported: true }),
+      previewProject("ios-swiftdata-persistence", 8123, {
+        exported: true,
+        alternateInput: "examples/ios-swiftdata-persistence/PersistenceApp.swift",
+      }),
     ] : []),
     previewProject("ios-list", 8118),
     previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
@@ -97,12 +103,14 @@ export default defineConfig({
   ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
 });
 
-function previewProject(example, port, { exported = false, target, input, staticKingfisher = false } = {}) {
+function previewProject(example, port, { exported = false, target, input, staticKingfisher = false, alternateInput } = {}) {
   const baseURL = `http://127.0.0.1:${port}`;
   const source = input ?? (target ? `examples/${example}/${target}.xcodeproj` : `examples/${example}`);
   const selectTarget = target ? ` --target ${target}` : "";
   const compatibility = staticKingfisher ? " --static-kingfisher" : "";
   const output = `"$PILOTCLAW_SMOKE_TMPDIR/export-${example}"`;
+  const cli = 'TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw --';
+  const alternate = alternateInput ? ` && ${cli} export ${alternateInput} ${output}/other` : "";
   return {
     name: exported ? `${example}-export` : example,
     testMatch: `**/${example}.spec.mjs`,
@@ -110,8 +118,8 @@ function previewProject(example, port, { exported = false, target, input, static
     webServer: {
       name: `${example} startup`,
       command: exported
-        ? `TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- export ${source} ${output}${selectTarget}${compatibility} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
-        : `TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run ${source} ${port}${selectTarget}${compatibility}`,
+        ? `${cli} export ${source} ${output}${selectTarget}${compatibility}${alternate} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
+        : `${cli} run ${source} ${port}${selectTarget}${compatibility}`,
       cwd: workspace,
       url: exported ? `${baseURL}/` : `${baseURL}/?app=ios`,
       reuseExistingServer: false,
