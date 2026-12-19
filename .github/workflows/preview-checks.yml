@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3]
+        group: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -65,6 +65,7 @@ jobs:
         env:
           DEBUG: pw:webserver
           PILOTCLAW_BROWSER_GROUP: ${{ matrix.group }}
+          PILOTCLAW_BROWSER_GROUP_COUNT: ${{ strategy.job-total }}
         shell: bash
         run: npm test 2>&1 | tee browser-run.log
       - name: Upload browser failure artifacts

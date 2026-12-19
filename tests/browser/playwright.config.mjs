@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 const linuxCI = Boolean(process.env.CI) && process.platform === "linux";
 const browserGroup = process.env.PILOTCLAW_BROWSER_GROUP;
+const browserGroupCount = Number(process.env.PILOTCLAW_BROWSER_GROUP_COUNT ?? 3);
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 
 export default defineConfig({
@@ -107,7 +108,7 @@ export default defineConfig({
       previewProject("ios-preview-macro", 8714),
       previewProject("ios-preview-macro", 8715, { exported: true }),
       previewProject("ios-foundation-macros", 8119, { exported: true }),
-      previewProject("ios-swiftdata", 8122, { exported: true }),
+      previewProject("ios-swiftdata", 8915, { exported: true }),
       previewProject("ios-swiftdata-persistence", 8123, {
         exported: true,
         alternateInput: "examples/ios-swiftdata-persistence/PersistenceApp.swift",
@@ -128,7 +129,7 @@ export default defineConfig({
     previewProject("ios-geometry-reader", 8125),
     previewProject("ios-geometry-reader", 8126, { exported: true }),
     previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
-    previewProject("ios-affine-transform", 8122, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
+    previewProject("ios-affine-transform", 8916, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
     previewProject("ios-url-session", 8720),
     previewProject("ios-url-session", 8721, { exported: true }),
     previewProject("ios-url-session-delegates", 8722),
@@ -175,7 +176,7 @@ export default defineConfig({
     previewProject("ios-network-monitor", 8912, { exported: true }),
     previewProject("ios-aspect-ratio", 8913, { exported: true, staticKingfisher: true }),
     previewProject("ios-progress-view", 8914, { exported: true }),
-  ].filter((_, index) => browserGroup === undefined || index % 3 + 1 === Number(browserGroup)),
+  ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 
 function previewProject(example, port, { exported = false, target, input, staticKingfisher = false, alternateInput } = {}) {
