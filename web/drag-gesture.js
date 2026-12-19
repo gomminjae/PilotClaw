@@ -215,12 +215,21 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       Number(b.priority === "high") - Number(a.priority === "high"));
     if (!candidates.length) return;
     const control = controlAt(start.x, start.y);
-    const sequence = { pointer: event.pointerId, pointerType: event.pointerType, control, start, current: start, candidates };
+    const startedOnHandle = event.target.closest(".gesture-surface") !== null;
+    const sequence = { pointer: event.pointerId, pointerType: event.pointerType, control, start, current: start,
+      candidates, startedOnHandle };
     active = sequence;
     for (const candidate of candidates) {
       if (candidate.spec.longPress) armPress(sequence, candidate);
     }
   }, true);
+
+  function preventNativeDrag(event) {
+    if (active?.startedOnHandle) event.preventDefault();
+  }
+
+  addEventListener("selectstart", preventNativeDrag, true);
+  addEventListener("dragstart", preventNativeDrag, true);
 
   addEventListener("pointermove", (event) => {
     const sequence = active;
