@@ -9,8 +9,8 @@ use pilotclaw_layout::text::{
 use serde::Deserialize;
 
 use crate::{
-    Bounds, Node, PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec, StrokeSpec,
-    UIViewProposal,
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, PlacedGeometry, Role, Scene, ShapeSpec,
+    StrokeSpec, UIViewProposal,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };

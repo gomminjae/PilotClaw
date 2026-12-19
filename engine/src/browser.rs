@@ -19,8 +19,8 @@ use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::{
-    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions, Scene, ScrollOffset, ShapeSpec,
-    StrokeCap, StrokeJoin, raster, viewport_offset,
+    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions, Scene, ScrollOffset,
+    ShapeSpec, StrokeCap, StrokeJoin, raster, viewport_offset,
 };
 
 #[wasm_bindgen]

@@ -15,6 +15,8 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
     #[cfg(target_os = "macos")]
+    mod apple_host_macros;
+    #[cfg(target_os = "macos")]
     mod asset_catalog;
     #[cfg(target_os = "macos")]
     mod xcode;
@@ -23,6 +25,7 @@ mod cli {
     use pilotclaw_layout::text::FontResources;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::env;
     use std::error::Error;
@@ -64,49 +67,7 @@ try:
 finally:
     shutil.rmtree(directory, ignore_errors=True)
 "#;
-    const PROBE: &str = r#"
-import { readFileSync, readSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { WASI } from 'node:wasi';
-
-const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
-const scheduler = createTaskScheduler(() => {});
-// The host sends a length, followed by exactly that many bytes for the guest
-// to consume from WASI stdin. EOF (or zero length) ends the layout exchange.
-function readLength() {
-    const header = Buffer.alloc(4);
-    let offset = 0;
-    while (offset < header.length) {
-        const count = readSync(0, header, offset, header.length - offset);
-        if (count === 0) return 0;
-        offset += count;
-    }
-    return header.readUInt32LE();
-}
-try {
-    const wasi = new WASI({
-        version: 'preview1',
-        args: ['/App.app/App.wasm'],
-        preopens: { '/App.app': process.argv[3] },
-    });
-    const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
-        ...wasi.getImportObject(), pilotclaw_tasks: scheduler.imports
-    });
-    wasi.initialize(app);
-    app.exports.pilotclaw_app_install_executors();
-    if (app.exports.pilotclaw_app_set_images(readLength()) !== 0) {
-        process.exitCode = 1;
-    } else {
-        app.exports.__main_argc_argv(0, 0);
-        if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
-        for (let length; !process.exitCode && (length = readLength()) !== 0;) {
-            if (app.exports.pilotclaw_app_layout_views(length) !== 0) process.exitCode = 1;
-        }
-    }
-} finally {
-    scheduler.dispose();
-}
-"#;
+    const PROBE: &str = include_str!("cli/first-screen.mjs");
 
     #[derive(Deserialize)]
     struct Manifest {
@@ -131,6 +92,7 @@ try {
     struct Sources {
         root: PathBuf,
         app: SwiftModule,
+        target_name: Option<String>,
         libraries: Vec<SwiftModule>,
         #[cfg(target_os = "macos")]
         catalogs: Option<Vec<PathBuf>>,
@@ -200,6 +162,7 @@ try {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ImageIndex<'a> {
+        preview_storage_id: String,
         files: &'a [PublishedImage],
         names: std::collections::BTreeMap<String, raster::NamedImage<'a>>,
         fonts: &'a [PathBuf],
@@ -340,7 +303,8 @@ try {
         let mut phase = "source";
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
-            let mut sources = sources(&source.canonicalize()?, target.as_deref(), &scratch.0)?;
+            let input = source.canonicalize()?;
+            let mut sources = sources(&input, target.as_deref(), &scratch.0)?;
             if static_kingfisher {
                 sources
                     .libraries
@@ -384,6 +348,7 @@ try {
             fs::write(
                 &index,
                 serde_json::to_vec(&ImageIndex {
+                    preview_storage_id: preview_storage_id(&input, sources.target_name.as_deref()),
                     files: &images.manifest,
                     names,
                     fonts: &fonts.paths,
@@ -542,6 +507,7 @@ try {
             "downloads.js",
             "guest.js",
             "swift-tasks.mjs",
+            "swiftdata-store.mjs",
         ] {
             fs::copy(web.join(file), preview.join(file))?;
         }
@@ -549,6 +515,16 @@ try {
         fs::rename(&preview, output)
             .map_err(|error| format!("Could not export to {}. {error}", output.display()))?;
         Ok(size)
+    }
+
+    fn preview_storage_id(input: &Path, target_name: Option<&str>) -> String {
+        // Source content and the output path can change between builds of the same app.
+        // Publish the digest so exported previews do not expose the local source path.
+        let mut hash = Sha256::new();
+        hash.update(input.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(target_name.unwrap_or_default().as_bytes());
+        format!("{:x}", hash.finalize())
     }
 
     fn sources(input: &Path, target: Option<&str>, scratch: &Path) -> Result<Sources> {
@@ -581,6 +557,7 @@ try {
             return Ok(Sources {
                 root,
                 app: SwiftModule::standalone(vec![path]),
+                target_name: None,
                 libraries: Vec::new(),
                 #[cfg(target_os = "macos")]
                 catalogs: None,
@@ -591,7 +568,7 @@ try {
             });
         }
 
-        let (root, entries, exclude) = if input.join("Package.swift").is_file() {
+        let (root, entries, exclude, target_name) = if input.join("Package.swift").is_file() {
             let output = Command::new("swift")
                 .args(["package", "--package-path"])
                 .arg(input)
@@ -617,7 +594,7 @@ try {
                 .join(
                     target
                         .path
-                        .unwrap_or_else(|| Path::new("Sources").join(target.name)),
+                        .unwrap_or_else(|| Path::new("Sources").join(&target.name)),
                 )
                 .canonicalize()?;
             if !root.starts_with(input) {
@@ -629,9 +606,10 @@ try {
                 root,
                 target.sources.unwrap_or_else(|| vec![PathBuf::from(".")]),
                 target.exclude,
+                Some(target.name),
             )
         } else {
-            (input.to_owned(), vec![PathBuf::from(".")], Vec::new())
+            (input.to_owned(), vec![PathBuf::from(".")], Vec::new(), None)
         };
 
         let mut paths = Vec::new();
@@ -650,6 +628,7 @@ try {
         Ok(Sources {
             root,
             app: SwiftModule::standalone(paths),
+            target_name,
             libraries: Vec::new(),
             #[cfg(target_os = "macos")]
             catalogs: None,
@@ -874,6 +853,7 @@ try {
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
             if static_kingfisher
                 && (*executable || module.dependencies.iter().any(|name| name == "Kingfisher"))
@@ -956,7 +936,14 @@ let package = Package(
                 ]);
             command
         };
-        let output = swift_build()
+        let mut command = swift_build();
+        #[cfg(target_os = "macos")]
+        if let Some(plugin_path) = apple_host_macros::external_plugin_path(package)? {
+            command
+                .args(["-Xswiftc", "-external-plugin-path", "-Xswiftc"])
+                .arg(plugin_path);
+        }
+        let output = command
             .args([
                 "-Xswiftc",
                 "-Osize",
@@ -1058,6 +1045,7 @@ let package = Package(
             .arg(app)
             .arg(workspace.join("web/swift-tasks.mjs"))
             .arg(bundle)
+            .arg(workspace.join("web/swiftdata-store.mjs"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(fs::File::create(&probe_errors)?)
@@ -1132,6 +1120,13 @@ let package = Package(
         // Drain stdout before waiting so a guest's trailing diagnostics can finish.
         let _ = std::io::copy(&mut output, &mut std::io::sink());
         let status = child.wait()?;
+        if status.code().is_none() {
+            let stderr = fs::read_to_string(&probe_errors).unwrap_or_default();
+            return Err(format!(
+                "iOS app could not render its first screen. Node terminated with {status}.\n{stderr}"
+            )
+            .into());
+        }
         match result {
             Ok(nodes) if status.success() => Ok(nodes),
             result => {
