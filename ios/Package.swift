@@ -27,7 +27,7 @@ let package = Package(
             name: "PilotClawRuntime",
             swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
         ),
-        .target(name: "SwiftUI", dependencies: ["Combine", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
+        .target(name: "SwiftUI", dependencies: ["Combine", "CoreGraphics", "PilotClawRuntime", "UIKit", .product(name: "SwiftOpenUI", package: "SwiftOpenUI")]),
         .target(name: "UIKit", dependencies: ["PilotClawRuntime", "PilotClawLayoutABI", "CoreGraphics", "QuartzCore"]),
         .target(name: "QuartzCore", dependencies: ["CoreGraphics"]),
         .target(name: "Combine", dependencies: [.product(name: "OpenCombine", package: "OpenCombine")]),
