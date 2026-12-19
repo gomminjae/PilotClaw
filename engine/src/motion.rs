@@ -140,6 +140,7 @@ impl ScopeAnimations {
 enum Part {
     Node(u32, Option<u64>),
     Label(u32, Option<u64>),
+    HitRegion(u32, Option<u64>, usize),
     Clip(u32, Option<u64>),
 }
 
@@ -264,16 +265,28 @@ impl SceneMotion {
 fn parts(scene: &mut Scene) -> impl Iterator<Item = (Part, &mut Bounds, Option<usize>)> {
     let viewports = &scene.scroll_viewports;
     let scroll_id = move |index: Option<usize>| index.map(|index| viewports[index].id);
-    let nodes = scene.nodes.iter_mut().flat_map(move |node| {
-        let id = node.id;
-        let scroll = scroll_id(node.scroll_index);
-        let bounds = std::iter::once((Part::Node(id, scroll), &mut node.bounds, node.scope));
-        bounds.chain(
-            node.label_bounds
-                .as_mut()
-                .map(|label| (Part::Label(id, scroll), label, node.scope)),
-        )
-    });
+    let nodes =
+        scene.nodes.iter_mut().flat_map(move |node| {
+            let id = node.id;
+            let scroll = scroll_id(node.scroll_index);
+            let bounds = std::iter::once((Part::Node(id, scroll), &mut node.bounds, node.scope));
+            let scope = node.scope;
+            bounds
+                .chain(
+                    node.label_bounds
+                        .as_mut()
+                        .map(|label| (Part::Label(id, scroll), label, node.scope)),
+                )
+                .chain(node.hit_regions.iter_mut().flatten().enumerate().map(
+                    move |(index, region)| {
+                        (
+                            Part::HitRegion(id, scroll, index),
+                            &mut region.bounds,
+                            scope,
+                        )
+                    },
+                ))
+        });
     let clips = scene.paint_events.iter_mut().filter_map(move |(_, event)| {
         if let PaintEvent::BeginClip {
             id: Some(id),

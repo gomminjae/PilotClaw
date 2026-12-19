@@ -12,6 +12,10 @@ struct ControllerApp: App {
 private final class Lifecycle {
     var mounted = 0
     var dismantled = 0
+    var appearances = 0
+    var disappearances = 0
+    var removals = 0
+    weak var controller: EmbeddedController.CounterController?
     nonisolated init() {}
 }
 
@@ -21,6 +25,7 @@ private struct ControllerScreen {
     @State private var wide = false
     @State private var present = true
     @State private var lifecycleText = ""
+    @State private var appearanceText = ""
     private let lifecycle = Lifecycle()
 
     nonisolated init() {}
@@ -39,6 +44,11 @@ private struct ControllerScreen {
                 lifecycleText = "Controller mounts \(lifecycle.mounted), teardowns \(lifecycle.dismantled)"
             }
             Text(lifecycleText)
+            Button("Read controller appearance") {
+                appearanceText = "Appearances \(lifecycle.appearances), disappearances \(lifecycle.disappearances), removals \(lifecycle.removals)"
+            }
+            Text(appearanceText)
+            Button("Present from controller") { lifecycle.controller?.showModal() }
         }
     }
 }
@@ -65,6 +75,45 @@ private struct EmbeddedController: UIViewControllerRepresentable {
 
     final class CounterController: UIViewController {
         let button = UIButton(type: .system)
+        weak var lifecycle: Lifecycle?
+        weak var hostParent: UIViewController?
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if let parent {
+                precondition(self.parent === parent && parent.children.contains(self))
+                hostParent = parent
+            } else {
+                precondition(self.parent == nil)
+                lifecycle?.removals += 1
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            precondition(parent != nil && parent === hostParent && view.window != nil)
+            lifecycle?.appearances += 1
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            lifecycle?.disappearances += 1
+        }
+
+        func showModal() {
+            let modal = UIViewController()
+            modal.modalPresentationStyle = .fullScreen
+            modal.view.backgroundColor = .systemBackground
+            let dismiss = UIButton(type: .system)
+            dismiss.setTitle("Dismiss embedded modal", for: .normal)
+            dismiss.frame = CGRect(x: 24, y: 90, width: 230, height: 44)
+            dismiss.addAction(UIAction { [weak modal] _ in modal?.dismiss(animated: false) }, for: .touchUpInside)
+            modal.view.addSubview(dismiss)
+            present(modal, animated: false) { [weak self, weak modal] in
+                guard let self, let modal else { return }
+                precondition(self.presentedViewController === modal && modal.presentingViewController != nil)
+            }
+        }
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -85,6 +134,8 @@ private struct EmbeddedController: UIViewControllerRepresentable {
         lifecycle.mounted += 1
         let controller = CounterController()
         let coordinator = context.coordinator
+        controller.lifecycle = lifecycle
+        lifecycle.controller = controller
         controller.button.addAction(UIAction { _ in
             coordinator.count.wrappedValue += 1
         }, for: .touchUpInside)

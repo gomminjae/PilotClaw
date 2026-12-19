@@ -20,7 +20,7 @@ private struct AccessibilityScreen {
     var body: some View {
         VStack(spacing: 12) {
             Button("Hidden action") { hits += 1 }
-                .accessibilityHidden(hidden)
+                .accessibility(hidden: hidden)
             Button(hidden ? "Show action" : "Hide action") { hidden.toggle() }
             Button {} label: {
                 HStack {

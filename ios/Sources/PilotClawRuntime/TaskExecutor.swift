@@ -5,15 +5,19 @@ import Synchronization
 @_extern(wasm, module: "pilotclaw_tasks", name: "schedule")
 private func scheduleOnHost(_ token: UInt32, _ milliseconds: Double)
 
+@_extern(wasm, module: "pilotclaw_tasks", name: "cancel")
+private func cancelOnHost(_ token: UInt32)
+
 private enum PendingTasks {
     private struct Queue: Sendable {
         var nextToken: UInt32 = 0
-        var jobs: [UInt32: @Sendable () -> Void] = [:]
+        var jobs: [UInt32: @Sendable () -> Bool] = [:]
     }
 
     private static let queue = Mutex(Queue())
 
-    static func schedule(after delay: Double, _ job: @escaping @Sendable () -> Void) {
+    @discardableResult
+    static func schedule(after delay: Double, _ job: @escaping @Sendable () -> Bool) -> UInt32 {
         let token = queue.withLock { queue in
             let token = queue.nextToken
             queue.nextToken &+= 1
@@ -21,13 +25,31 @@ private enum PendingTasks {
             return token
         }
         scheduleOnHost(token, delay)
+        return token
+    }
+
+    static func cancel(_ token: UInt32) {
+        if queue.withLock({ $0.jobs.removeValue(forKey: token) }) != nil {
+            cancelOnHost(token)
+        }
     }
 
     static func run(_ token: UInt32) -> Bool {
-        guard let job = queue.withLock({ $0.jobs.removeValue(forKey: token) }) else { return false }
-        job()
+        let job = queue.withLock { $0.jobs.removeValue(forKey: token) }
+        return job?() ?? false
+    }
+}
+
+@MainActor
+package func schedulePreviewAction(after seconds: Double, _ action: @escaping @MainActor @Sendable () -> Void) -> UInt32 {
+    PendingTasks.schedule(after: seconds * 1000) {
+        MainActor.assumeIsolated { action() }
         return true
     }
+}
+
+package func cancelPreviewAction(_ token: UInt32) {
+    PendingTasks.cancel(token)
 }
 
 private final class PreviewExecutor: MainExecutor, TaskExecutor, SchedulingExecutor {
@@ -73,6 +95,7 @@ private final class PreviewExecutor: MainExecutor, TaskExecutor, SchedulingExecu
             Self.runningOffMain.withLock { $0 = !self.main }
             defer { Self.runningOffMain.withLock { $0 = false } }
             work()
+            return true
         }
     }
 
@@ -110,6 +133,10 @@ package func isOnPreviewMainExecutor() -> Bool {
     PreviewExecutorFactory.mainExecutor.isIsolatingCurrentContext() == true
 }
 
+package func schedulePreviewRefresh(_ isNeeded: @escaping @Sendable () -> Bool) {
+    PendingTasks.schedule(after: 0, isNeeded)
+}
+
 @c(pilotclaw_app_install_executors)
 public func installPreviewExecutors() {
     PreviewExecutorFactory.installed.withLock { installed in
@@ -121,6 +148,7 @@ public func installPreviewExecutors() {
 
 @c(pilotclaw_app_run_task)
 public func runPreviewTask(_ token: UInt32) -> Int32 {
-    PendingTasks.run(token) ? 0 : -1
+    // A job can cancel another token from the same batch. Superseded refreshes also need no render.
+    PendingTasks.run(token) ? 0 : 1
 }
 #endif

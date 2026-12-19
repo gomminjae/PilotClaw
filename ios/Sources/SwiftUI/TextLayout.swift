@@ -20,6 +20,7 @@ extension LineLimitView: PreviewEnvironmentModifier {
     }
 }
 
+@MainActor
 protocol PreviewFixedSize {
     var fixedContent: any View { get }
     var horizontal: Bool { get }
@@ -62,6 +63,7 @@ extension PreviewFontView: PreviewTextContent where Content: PreviewTextContent 
     }
 }
 
+@MainActor @preconcurrency
 public func + <Left: PreviewTextContent, Right: PreviewTextContent>(lhs: Left, rhs: Right) -> ConcatenatedText {
     ConcatenatedText(fragments: lhs.concatenatedText.fragments + rhs.concatenatedText.fragments)
 }

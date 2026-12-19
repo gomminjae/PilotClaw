@@ -297,6 +297,7 @@ mod tests {
                     size: 32.0,
                     name: None,
                     weight: Some(600),
+                    cascade: Vec::new(),
                 }),
             },
         ];

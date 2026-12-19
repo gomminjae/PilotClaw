@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import Synchronization
 import WASILibc
 
 private struct CounterScene: Encodable {
@@ -14,38 +13,37 @@ private struct CounterScene: Encodable {
     let nodes: [Node]
 }
 
+@MainActor
 private enum Counter {
-    static let root = Mutex(CounterView())
+    static let root = CounterView()
     static let buttonID: UInt32 = 1
 
     static func publish(tap id: UInt32? = nil) -> Int32 {
-        let snapshot = root.withLock { view -> (value: Int32, label: String)? in
-            if id == buttonID {
-                (view.body as? Button<Text>)?.action()
-            }
-            guard let button = view.body as? Button<Text> else { return nil }
-            return (view.value, button.label.content)
+        if id == buttonID {
+            (root.body as? Button<Text>)?.action()
         }
-        guard let snapshot else { return -1 }
+        guard let button = root.body as? Button<Text> else { return -1 }
+        let value = root.value
 
-        let rgb: [UInt8] = snapshot.value.isMultiple(of: 2) ? [114, 232, 180] : [89, 111, 255]
+        let rgb: [UInt8] = value.isMultiple(of: 2) ? [114, 232, 180] : [89, 111, 255]
         let scene = CounterScene(nodes: [
-            CounterScene.Node(id: buttonID, label: snapshot.label, rgb: rgb)
+            CounterScene.Node(id: buttonID, label: button.label.content, rgb: rgb)
         ])
         guard let data = try? JSONEncoder().encode(scene) else { return -1 }
 
         // Each WASI stdout line is one complete scene for the browser host.
         print(String(decoding: data, as: UTF8.self))
-        return fflush(nil) == 0 ? snapshot.value : -1
+        return fflush(nil) == 0 ? value : -1
     }
 }
 
 @c(pilotclaw_mount)
 public func mount() -> Int32 {
-    Counter.publish()
+    // The single-threaded WASI host calls these exports on the main executor.
+    MainActor.assumeIsolated { Counter.publish() }
 }
 
 @c(pilotclaw_tap)
 public func tap(_ id: UInt32) -> Int32 {
-    Counter.publish(tap: id)
+    MainActor.assumeIsolated { Counter.publish(tap: id) }
 }

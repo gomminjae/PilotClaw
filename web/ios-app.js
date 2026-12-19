@@ -59,7 +59,7 @@ async function readImageIndex() {
   return Array.isArray(indexData) ? { files: indexData } : indexData;
 }
 
-async function prepareImages(engine, { files, names, fonts = [], fontNames, colors }) {
+async function prepareImages(engine, { files, fonts = [] }) {
   for (const file of fonts) {
     const response = await fetch(`${directory}/${file}`);
     if (!response.ok) throw new Error(`Could not load font "${file}" (${response.status}).`);
@@ -75,10 +75,10 @@ async function prepareImages(engine, { files, names, fonts = [], fontNames, colo
       catalog.set(entry.resource ?? entry.name, entry);
     }
   }
-  if (!catalog.size) return { names, fontNames, colors, load: () => {} };
+  if (!catalog.size) return () => {};
 
   // Read named image references from the tree Swift emitted for this render.
-  const load = (tree) => {
+  return (tree) => {
     const pending = new Set();
     const nodes = [tree];
     while (nodes.length) {
@@ -102,7 +102,6 @@ async function prepareImages(engine, { files, names, fonts = [], fontNames, colo
     }
     return Promise.all(pending);
   };
-  return { names, fontNames, colors, load };
 }
 
 export async function loadIOSApp(width, height, engine) {
@@ -171,26 +170,32 @@ export async function loadIOSApp(width, height, engine) {
   const remoteImages = createDownloads(requestRefresh);
   const httpRequests = createDownloads(requestRefresh);
   const tasks = createTaskScheduler((tokens) => {
+    let refresh = false;
     try {
       for (const token of tokens) {
-        if (guest.run("pilotclaw_app_run_task", token).status !== 0) {
+        const { status } = guest.run("pilotclaw_app_run_task", token);
+        if (status === 0) {
+          refresh = true;
+        } else if (status !== 1) {
           throw new Error("The iOS app could not resume a Swift task.");
         }
       }
     } catch (error) {
       tasks.dispose();
       taskError = error;
+      refresh = true;
     }
-    requestRefresh();
+    if (refresh) requestRefresh();
   });
 
   const index = readImageIndex();
-  const [instance, images] = await Promise.all([
+  const [instance, loadImages, { names, fontNames, colors, bundles, templateImages }] = await Promise.all([
     loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", {
       pilotclaw_tasks: tasks.imports,
       pilotclaw_http: { acknowledge: httpRequests.acknowledge },
     }, index),
     index.then((manifest) => prepareImages(engine, manifest)),
+    index,
   ]);
   guest = instance;
   let activeBitmaps = new Set();
@@ -216,7 +221,7 @@ export async function loadIOSApp(width, height, engine) {
     const openURLs = [...frame.openURLs ?? []];
     const previousBitmaps = new Set(activeBitmaps);
     for (let pass = 0; ; pass++) {
-      await images.load(frame.root);
+      await loadImages(frame.root);
       for (const { id, png, scale } of frame.bitmapUploads ?? []) {
         const bytes = Uint8Array.from(atob(png), (character) => character.charCodeAt(0));
         engine.registerBitmap(id, bytes, scale);
@@ -258,10 +263,8 @@ export async function loadIOSApp(width, height, engine) {
 
   guest.run("pilotclaw_app_install_executors");
   syncPreferences();
-  if (images.names) {
-    const length = guest.sendInput(JSON.stringify({
-      names: images.names, fontNames: images.fontNames, colors: images.colors,
-    }));
+  if (names) {
+    const length = guest.sendInput(JSON.stringify({ names, fontNames, colors, bundles, templateImages }));
     const configured = guest.run("pilotclaw_app_set_images", length);
     if (configured.status !== 0) {
       throw new Error(JSON.parse(configured.frame ?? "{}").error ?? "Could not configure bundled images.");
@@ -282,6 +285,8 @@ export async function loadIOSApp(width, height, engine) {
       requestRefresh();
     },
     edit: (id, value) => appFrame(guest.run("pilotclaw_app_edit", id, guest.sendInput(value))),
+    slider: (id, event) => appFrame(guest.run("pilotclaw_app_slider", id,
+      guest.sendInput(JSON.stringify(event))), true),
     gesture: (id, value) => appFrame(guest.run("pilotclaw_app_gesture", id,
       guest.sendInput(JSON.stringify(value))), true),
     webEvent: (id, event) => appFrame(guest.run("pilotclaw_app_web_event", id,

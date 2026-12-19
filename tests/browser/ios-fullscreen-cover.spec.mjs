@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { canvasPixels, openPreview } from "./preview.mjs";
 
-test("full-screen covers isolate input and restore the presenting view", async ({ page }) => {
+test("full-screen covers isolate input and restore the presenting view", async ({ page }, info) => {
   await page.emulateMedia({ colorScheme: "light" });
   const name = page.getByRole("textbox", { name: "Collection name", exact: true });
   const open = page.getByRole("button", { name: "Open cover", exact: true });
   const viewport = page.locator("#scroll-viewport");
-  await openPreview(page, name);
+  await openPreview(page, name, info.project.name.endsWith("-export") ? "/" : "/?app=ios");
   await name.fill("Personal collection");
   await open.scrollIntoViewIfNeeded();
   const scrollBefore = await viewport.evaluate((node) => node.scrollTop);
@@ -40,7 +40,7 @@ test("full-screen covers isolate input and restore the presenting view", async (
   await expect(open).toBeFocused();
   await expect(name).toHaveValue("Personal collection");
   await expect(page.getByText("Main dismissals: 1", { exact: true })).toBeVisible();
-  await expect.poll(() => viewport.evaluate((node) => node.scrollTop)).toBe(scrollBefore);
+  await expect(viewport).toHaveJSProperty("scrollTop", scrollBefore);
   await open.click();
   await expect(parentMarks).toBeVisible();
 });

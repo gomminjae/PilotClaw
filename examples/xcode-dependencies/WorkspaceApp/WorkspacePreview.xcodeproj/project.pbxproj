@@ -5,6 +5,40 @@
 	};
 	objectVersion = 56;
 	objects = {
+		E00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = ../App/AppAssets.xcassets; sourceTree = "<group>"; };
+		E00000000000000000000013 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = PreviewPalette.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+		E00000000000000000000014 = {isa = PBXBuildFile; fileRef = E00000000000000000000012; };
+		E00000000000000000000015 = {isa = PBXBuildFile; fileRef = E00000000000000000000013; };
+		E00000000000000000000016 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (E00000000000000000000014, E00000000000000000000015);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E00000000000000000000017 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "wrapper.pb-project";
+			path = ../DependencyPreview.xcodeproj;
+			sourceTree = "<group>";
+		};
+		E00000000000000000000018 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E00000000000000000000017;
+			proxyType = 1;
+			remoteGlobalIDString = D00000000000000000000032;
+			remoteInfo = PreviewPalette;
+		};
+		E00000000000000000000019 = {
+			isa = PBXTargetDependency;
+			name = PreviewPalette;
+			targetProxy = E00000000000000000000018;
+		};
+		E0000000000000000000001A = {
+			isa = PBXGroup;
+			children = ();
+			name = Products;
+			sourceTree = "<group>";
+		};
 		E00000000000000000000003 = {
 			isa = "PBXFileReference";
 			path = "../App/DependencyApp.swift";
@@ -68,7 +102,7 @@
 		E0000000000000000000000D = {
 			isa = "PBXGroup";
 			sourceTree = "<group>";
-			children = ("E00000000000000000000003", "E00000000000000000000004", "E0000000000000000000000C");
+			children = ("E00000000000000000000003", "E00000000000000000000004", E00000000000000000000012, E00000000000000000000013, E00000000000000000000017, "E0000000000000000000000C");
 		};
 		E0000000000000000000000E = {
 			isa = "XCBuildConfiguration";
@@ -90,6 +124,7 @@
 			isa = "XCBuildConfiguration";
 			name = "Debug";
 			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = "org.pilotclaw.WorkspacePreview";
 			};
@@ -106,14 +141,15 @@
 			productType = "com.apple.product-type.application";
 			productReference = "E00000000000000000000005";
 			buildConfigurationList = "E00000000000000000000011";
-			buildPhases = ("E00000000000000000000006", "E00000000000000000000008", "E0000000000000000000000A");
+			buildPhases = ("E00000000000000000000006", "E00000000000000000000008", "E0000000000000000000000A", E00000000000000000000016);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (E00000000000000000000019);
 		};
 		E00000000000000000000001 = {
 			isa = "PBXProject";
 			mainGroup = "E0000000000000000000000D";
 			productRefGroup = "E0000000000000000000000C";
+			projectReferences = ({ ProductGroup = E0000000000000000000001A; ProjectRef = E00000000000000000000017; });
 			projectDirPath = "";
 			projectRoot = "";
 			targets = ("E00000000000000000000002");

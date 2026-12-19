@@ -1,4 +1,6 @@
-use super::{NamedColor, PublishedImage, Result, StagedAssets, checked, raster, stage_raster};
+use super::{
+    NamedColor, PublishedImage, Result, StagedAssets, checked, image_prefix, raster, stage_raster,
+};
 mod colors;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -25,6 +27,20 @@ struct GroupProperties {
 #[derive(Deserialize)]
 struct ImageSet {
     images: Vec<Variant>,
+    #[serde(default)]
+    properties: ImageProperties,
+}
+
+#[derive(Default, Deserialize)]
+struct ImageProperties {
+    #[serde(rename = "template-rendering-intent")]
+    rendering_intent: Option<String>,
+}
+
+#[derive(Debug)]
+struct SelectedImageSet {
+    variants: Vec<(PathBuf, u8)>,
+    template: bool,
 }
 
 #[derive(Deserialize)]
@@ -77,51 +93,64 @@ struct CatalogSets {
     colors: BTreeMap<String, PathBuf>,
 }
 
-pub(super) fn stage(root: &Path, catalogs: &[PathBuf], scratch: &Path) -> Result<StagedAssets> {
-    let mut sets = CatalogSets::default();
-    for catalog in catalogs {
-        collect_sets(&root.join(catalog), "", &mut sets)?;
-    }
+pub(super) fn stage(
+    root: &Path,
+    bundles: &BTreeMap<PathBuf, Vec<PathBuf>>,
+    scratch: &Path,
+) -> Result<StagedAssets> {
     let mut staged = StagedAssets::default();
-    for (name, set) in sets.colors {
-        if let Some(color) = colors::load(&set)? {
-            staged.colors.insert(name, color);
-        }
-    }
     let mut renderer = None;
-    for (index, (name, set)) in sets.images.into_iter().enumerate() {
-        let name = format!("Resources/{name}");
-        let entry = set.strip_prefix(root)?.display();
-        let missing = |reason| format!("Xcode image {name:?} ({entry}): {reason}");
-        let mut failure = None;
-        match select_variants(&set)? {
-            Ok(variants) => {
-                for (source, scale) in variants {
-                    match stage_variant(&source, &name, scale, index, scratch, &mut renderer) {
-                        Ok((image, resource, published)) => {
-                            staged
-                                .resources
-                                .entry(name.clone())
-                                .or_insert(raster::ImageResource::Raster(image));
-                            staged
-                                .resources
-                                .insert(resource, raster::ImageResource::Raster(image));
-                            staged.manifest.push(published);
-                        }
-                        Err(error) => {
-                            failure.get_or_insert_with(|| error.to_string());
+    let mut index = 0;
+    for (bundle, catalogs) in bundles {
+        let mut sets = CatalogSets::default();
+        for catalog in catalogs {
+            collect_sets(&root.join(catalog), "", &mut sets)?;
+        }
+        let colors = staged.colors.entry(bundle.clone()).or_default();
+        for (name, set) in sets.colors {
+            if let Some(color) = colors::load(&set)? {
+                colors.insert(name, color);
+            }
+        }
+        let prefix = image_prefix(bundle);
+        for (asset, set) in sets.images {
+            let name = format!("{prefix}{asset}");
+            let mut failure = None;
+            match select_variants(&set)? {
+                Ok(selection) => {
+                    for (source, scale) in selection.variants {
+                        match stage_variant(&source, &name, scale, index, scratch, &mut renderer) {
+                            Ok((image, resource, published)) => {
+                                if selection.template {
+                                    staged.template_images.insert(resource.clone());
+                                }
+                                staged
+                                    .resources
+                                    .entry(name.clone())
+                                    .or_insert(raster::ImageResource::Raster(image));
+                                staged
+                                    .resources
+                                    .insert(resource, raster::ImageResource::Raster(image));
+                                staged.manifest.push(published);
+                            }
+                            Err(error) => {
+                                failure.get_or_insert_with(|| error.to_string());
+                            }
                         }
                     }
                 }
+                Err(reason) => failure = Some(reason),
             }
-            Err(reason) => failure = Some(reason),
-        }
-        if let Some(reason) = failure
-            && !staged.resources.contains_key(&name)
-        {
-            let (image, published) = unavailable(name.clone(), missing(reason));
-            staged.resources.insert(name, image);
-            staged.manifest.push(published);
+            if let Some(reason) = failure
+                && !staged.resources.contains_key(&name)
+            {
+                let entry = set.strip_prefix(root)?.display();
+                let error = format!("Xcode image {asset:?} ({entry}): {reason}");
+                let (image, published) = unavailable(name.clone(), error);
+                staged.resources.insert(name, image);
+                staged.manifest.push(published);
+            }
+            index += 1;
         }
     }
     Ok(staged)
@@ -303,7 +332,7 @@ fn metadata<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>> {
         })
 }
 
-fn select_variants(set: &Path) -> Result<std::result::Result<Vec<(PathBuf, u8)>, String>> {
+fn select_variants(set: &Path) -> Result<std::result::Result<SelectedImageSet, String>> {
     let Some(manifest) = metadata::<ImageSet>(set)? else {
         return Ok(Err("Contents.json is missing.".into()));
     };
@@ -364,7 +393,10 @@ fn select_variants(set: &Path) -> Result<std::result::Result<Vec<(PathBuf, u8)>,
             "Image file {first_filename:?} is missing or unsupported."
         )))
     } else {
-        Ok(Ok(variants))
+        Ok(Ok(SelectedImageSet {
+            variants,
+            template: manifest.properties.rendering_intent.as_deref() == Some("template"),
+        }))
     }
 }
 
@@ -382,7 +414,9 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/xcode-preview");
         let root = root.canonicalize().unwrap();
         let scratch = Scratch::new().unwrap();
-        let images = stage(&root, &["App/PreviewAssets.xcassets".into()], &scratch.0).unwrap();
+        let catalogs =
+            BTreeMap::from([(PathBuf::new(), vec!["App/PreviewAssets.xcassets".into()])]);
+        let images = stage(&root, &catalogs, &scratch.0).unwrap();
         assert!(matches!(
             images.resources.get(BADGE),
             Some(raster::ImageResource::Raster(raster::Raster {
@@ -440,7 +474,8 @@ mod tests {
             r#"{"images":[{"filename":"missing.png"}]}"#,
         )
         .unwrap();
-        let staged = stage(&scratch.0, &["Assets.xcassets".into()], &scratch.0).unwrap();
+        let catalogs = BTreeMap::from([(PathBuf::new(), vec!["Assets.xcassets".into()])]);
+        let staged = stage(&scratch.0, &catalogs, &scratch.0).unwrap();
         let tree = r#"{"image":{"id":1,"path":"Resources/Logo"}}"#;
         let error = Scene::from_tree_with_images(tree, 320, 420, &staged.resources)
             .err()

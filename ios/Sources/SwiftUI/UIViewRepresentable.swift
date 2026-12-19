@@ -56,46 +56,54 @@ public struct UIViewRepresentableContext<Representable: UIViewRepresentable> {
 
 @MainActor
 protocol PreviewUIViewHost: AnyObject {
-    func dismantle()
+    func dismantle() throws
 }
 
 @MainActor
 final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
     private let instance: Instance
     private let coordinator: Coordinator
-    private let view: UIView
+    private let representedView: UIView?
+    private weak var mountedView: UIView?
+    private var dismantled = false
     private let initialSize: CGSize
-    private let window = UIWindow()
-    private let onDismantle: (Instance, Coordinator) -> Void
+    private let window: UIWindow
+    private let controller: UIViewController?
+    private let onDismantle: @MainActor (Instance, Coordinator) -> Void
 
     private init(
-        _ instance: Instance, coordinator: Coordinator, view: UIView,
-        dismantle: @escaping (Instance, Coordinator) -> Void
+        _ instance: Instance, coordinator: Coordinator, view: UIView, window: UIWindow,
+        controller: UIViewController? = nil, dismantle: @escaping @MainActor (Instance, Coordinator) -> Void
     ) {
         self.instance = instance
         self.coordinator = coordinator
-        self.view = view
+        representedView = controller == nil ? view : nil
         initialSize = view.bounds.size
+        self.window = window
+        self.controller = controller
         onDismantle = dismantle
-        window.frame = CGRect(origin: .zero, size: Preview.viewportSize)
-        view.previewHostWindow = window
+        if controller == nil { view.previewHostWindow = window }
     }
 
-    convenience init<R: UIViewRepresentable>(_ representable: R)
+    convenience init<R: UIViewRepresentable>(_ representable: R, window: UIWindow)
         where Instance == R.UIViewType, Coordinator == R.Coordinator
     {
         let coordinator = representable.makeCoordinator()
         let view = representable.makeUIView(context: .init(coordinator: coordinator, environment: getCurrentEnvironment()))
-        self.init(view, coordinator: coordinator, view: view, dismantle: R.dismantleUIView)
+        self.init(view, coordinator: coordinator, view: view, window: window) {
+            R.dismantleUIView($0, coordinator: $1)
+        }
     }
 
-    convenience init<R: UIViewControllerRepresentable>(_ representable: R)
+    convenience init<R: UIViewControllerRepresentable>(_ representable: R, window: UIWindow)
         where Instance == R.UIViewControllerType, Coordinator == R.Coordinator
     {
         let coordinator = representable.makeCoordinator()
         let context = R.Context(coordinator: coordinator, environment: getCurrentEnvironment())
         let controller = representable.makeUIViewController(context: context)
-        self.init(controller, coordinator: coordinator, view: controller.view, dismantle: R.dismantleUIViewController)
+        self.init(controller, coordinator: coordinator, view: controller.view, window: window, controller: controller) {
+            R.dismantleUIViewController($0, coordinator: $1)
+        }
     }
 
     func render<R: UIViewRepresentable>(_ representable: R, id: UInt32, enabled: Bool) throws -> (Element, [UInt32: Control])
@@ -113,30 +121,46 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
     ) throws -> (Element, [UInt32: Control]) where Instance == R.UIViewControllerType, Coordinator == R.Coordinator {
         let context = R.Context(coordinator: coordinator, environment: getCurrentEnvironment())
         representable.updateUIViewController(instance, context: context)
-        return try render(id: id, enabled: enabled, name: "UIViewControllerRepresentable", controller: instance) {
+        return try render(id: id, enabled: enabled, name: "UIViewControllerRepresentable") {
             representable.sizeThatFits($0, uiViewController: instance, context: context)
         }
     }
 
     private func render(
-        id: UInt32, enabled: Bool, name: String, controller: UIViewController? = nil,
+        id: UInt32, enabled: Bool, name: String,
         sizeThatFits: (ProposedViewSize) -> CGSize?
     ) throws -> (Element, [UInt32: Control]) {
         let proposed = Preview.uiViewProposal(id)
         let proposal = ProposedViewSize(width: proposed?.width.map { CGFloat($0) },
                                         height: proposed?.height.map { CGFloat($0) })
         let fitted = sizeThatFits(proposal)
-        let fallback = CGSize(width: initialSize.width > 0 ? initialSize.width : 10,
-                              height: initialSize.height > 0 ? initialSize.height : 10)
+        let view: UIView? = controller?.view ?? representedView
+        let intrinsic = (view as? UIImageView)?.previewIntrinsicSize
+        let fallback = CGSize(width: initialSize.width > 0 ? initialSize.width : (intrinsic?.width ?? 10),
+                              height: initialSize.height > 0 ? initialSize.height : (intrinsic?.height ?? 10))
         let size = fitted ?? proposal.replacingUnspecifiedDimensions(by: fallback)
         guard size.width.isFinite, size.height.isFinite, size.width >= 0, size.height >= 0 else {
             throw PreviewFailure("\(name) returned an invalid size.")
         }
         let child: Element
         let controls: [UInt32: Control]
-        if proposed != nil {
+        if proposed != nil, let view {
             view.frame = CGRect(origin: .zero, size: size)
-            (child, controls) = try view.previewTree(size: size, enabled: enabled, controller: controller)
+            if let controller, let parent = window.rootViewController {
+                let attaching = controller.parent !== parent
+                if attaching { parent.addChild(controller) }
+                if view.superview !== parent.view {
+                    mountedView?.removeFromSuperview()
+                    parent.view.addSubview(view)
+                    mountedView = view
+                }
+                if attaching { controller.didMove(toParent: parent) }
+            }
+            if controller != nil {
+                try view.layoutHierarchy()
+                window.finishSubviewAppearance()
+            }
+            (child, controls) = try view.previewTree(size: size, enabled: enabled)
         } else {
             child = .positioned(width: size.width, height: size.height, children: [])
             controls = [:]
@@ -144,8 +168,24 @@ final class PreviewUIView<Instance, Coordinator>: PreviewUIViewHost {
         return (.uiView(id: id, width: size.width, height: size.height, flexible: fitted == nil, child: child), controls)
     }
 
-    func dismantle() {
-        onDismantle(instance, coordinator)
+    func dismantle() throws {
+        guard !dismantled else { return }
+        dismantled = true
+        defer { onDismantle(instance, coordinator) }
+        guard let controller else {
+            representedView?.stopPreviewAnimations()
+            representedView?.previewHostWindow = nil
+            return
+        }
+        (mountedView ?? controller.viewIfLoaded)?.stopPreviewAnimations()
+        guard controller.parent != nil else { return }
+        defer {
+            controller.willMove(toParent: nil)
+            mountedView?.removeFromSuperview()
+            controller.removeFromParent()
+            window.finishSubviewAppearance()
+        }
+        try window.dismissPresentations(of: controller, restorePresenter: true)
     }
 }
 #endif

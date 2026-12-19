@@ -11,17 +11,75 @@ use pilotclaw_layout::text::{FontResources, LabelFont, ShapedLabel};
 use vello_gpu::{
     Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources,
     Scene as DrawScene, TextureBindings, TextureId, TextureRegion,
-    kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Shape, Stroke},
-    peniko::{Blob, Color, FontData, ImageSampler},
+    kurbo::{Affine, Cap, Join, Rect, Shape, Stroke},
+    peniko::{BlendMode, Blob, Color, Compose, FontData, ImageSampler, Mix},
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
+use crate::shape::shape_path;
 use crate::{
-    Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions, Scene, ScrollOffset,
-    ShapeSpec, StrokeCap, StrokeJoin, raster, viewport_offset,
+    AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, Role, SafeAreaRegions,
+    Scene, ScrollOffset, ShapeSpec, StrokeCap, StrokeJoin, raster, viewport_offset,
 };
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserAccessibilityNode<'a> {
+    #[serde(flatten)]
+    node: Cow<'a, Node>,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    accessibility_only: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    accessibility_group: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility_parent: Option<u32>,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    accessibility_suppressed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility_action: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility_role: Option<&'static str>,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    accessibility_selected: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    updates_frequently: bool,
+}
+
+impl<'a> From<Cow<'a, Node>> for BrowserAccessibilityNode<'a> {
+    fn from(node: Cow<'a, Node>) -> Self {
+        use AccessibilityTraits as Traits;
+        let traits = node
+            .accessibility_traits
+            .unwrap_or_else(|| Traits::for_role(node.role));
+        let accessibility_role = match node.role {
+            Role::TextField if traits.contains(Traits::SEARCH_FIELD) => Some("searchbox"),
+            Role::TextField => None,
+            _ if traits.contains(Traits::LINK) => Some("link"),
+            Role::Toggle if traits.contains(Traits::TOGGLE) => Some("switch"),
+            _ if traits.contains(Traits::BUTTON) => Some("button"),
+            _ if traits.contains(Traits::HEADER) => Some("heading"),
+            _ if traits.contains(Traits::IMAGE) => Some("img"),
+            _ if node.accessibility_group.is_some() => Some("group"),
+            Role::Button => Some("group"),
+            Role::Text if !traits.contains(Traits::STATIC_TEXT) => Some("group"),
+            Role::Toggle => Some("button"),
+            _ => None,
+        };
+        Self {
+            accessibility_only: node.accessibility_only,
+            accessibility_group: node.accessibility_group.is_some(),
+            accessibility_parent: node.accessibility_parent,
+            accessibility_suppressed: node.accessibility_suppressed,
+            accessibility_action: node.accessibility_action,
+            accessibility_role,
+            accessibility_selected: traits.contains(Traits::SELECTED),
+            updates_frequently: traits.contains(Traits::UPDATES_FREQUENTLY),
+            node,
+        }
+    }
+}
 
 #[wasm_bindgen]
 pub struct BrowserEngine {
@@ -415,7 +473,9 @@ impl BrowserEngine {
             .nodes()
             .iter()
             .filter(|node| {
-                (node.role != Role::Decoration || node.web_view.is_some())
+                (node.is_accessibility_element()
+                    || node.web_view.is_some()
+                    || (node.blocks_touch_scroll && !node.hit_testing_disabled))
                     && !node.merged_button_label
             })
             .map(|node| {
@@ -432,6 +492,7 @@ impl BrowserEngine {
                 inspected.overlay_opacity = opacity;
                 Cow::Owned(inspected)
             })
+            .map(BrowserAccessibilityNode::from)
             .collect();
         serde_json::to_string(&nodes).map_err(js_error)
     }
@@ -459,60 +520,24 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = gestureRegions)]
     pub fn gesture_regions(&self, x: f64, y: f64) -> Result<String, JsValue> {
-        let point = Point::new(x, y);
-        let mut clips = Vec::new();
-        let mut events = self.scene.paint_events.iter().peekable();
-        let mut hits = Vec::new();
+        if !self.contains_point(x, y) {
+            return Ok("[]".into());
+        }
         let offsets = self.scene.scroll_offsets();
-        if x >= 0.0 && x < f64::from(self.width) && y >= 0.0 && y < f64::from(self.height) {
-            for (index, node) in self.scene.nodes().iter().enumerate() {
-                while let Some((_, event)) = events.next_if(|(position, _)| *position == index) {
-                    match event {
-                        PaintEvent::BeginClip {
-                            bounds,
-                            shape,
-                            scroll_index,
-                            translation,
-                            ..
-                        } => {
-                            let offset = viewport_offset(&offsets, *scroll_index);
-                            let path = shape_path(
-                                scrolled_rect(&bounds.translated(*translation), offset),
-                                *shape,
-                                0.0,
-                            );
-                            clips.push(path.contains(point));
-                        }
-                        PaintEvent::EndClip => {
-                            clips.pop();
-                        }
-                        PaintEvent::BeginGroup(_) | PaintEvent::EndGroup => {}
-                    }
-                }
-                if let Some(gesture) = &node.gesture
-                    && !node.hit_testing_disabled
-                    && clips.iter().all(|visible| *visible)
-                {
-                    let offset = viewport_offset(&offsets, node.scroll_index);
-                    let rect = scrolled_rect(&node.visual_bounds(), offset);
-                    if rect.contains(point) {
-                        hits.push((node.id, gesture, rect));
-                    }
-                }
-            }
-        }
-        let mut regions = Vec::new();
-        let mut next = hits.last().map(|(id, _, _)| *id);
-        for (id, gesture, rect) in hits.into_iter().rev() {
-            if next != Some(id) {
-                continue;
-            }
-            regions.push(serde_json::json!({
-                "id": id, "spec": gesture.spec, "priority": gesture.priority,
-                "left": rect.x0, "top": rect.y0, "width": rect.width(), "height": rect.height(),
-            }));
-            next = gesture.parent;
-        }
+        let regions: Vec<_> = self
+            .scene
+            .gesture_hits(x, y)
+            .into_iter()
+            .map(|node| {
+                let gesture = node.gesture.as_ref().unwrap();
+                let offset = viewport_offset(&offsets, node.scroll_index);
+                let rect = scrolled_rect(&node.visual_bounds(), offset);
+                serde_json::json!({
+                    "id": node.id, "spec": gesture.spec, "priority": gesture.priority,
+                    "left": rect.x0, "top": rect.y0, "width": rect.width(), "height": rect.height(),
+                })
+            })
+            .collect();
         serde_json::to_string(&regions).map_err(js_error)
     }
 
@@ -592,7 +617,7 @@ impl BrowserEngine {
 
     #[wasm_bindgen(js_name = hitTest)]
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
-        if (0.0..f64::from(self.width)).contains(&x) && (0.0..f64::from(self.height)).contains(&y) {
+        if self.contains_point(x, y) {
             self.scene.hit_test(x, y)
         } else {
             None
@@ -601,6 +626,10 @@ impl BrowserEngine {
 }
 
 impl BrowserEngine {
+    fn contains_point(&self, x: f64, y: f64) -> bool {
+        (0.0..f64::from(self.width)).contains(&x) && (0.0..f64::from(self.height)).contains(&y)
+    }
+
     fn draw(&mut self, scene: &Scene, departures: &[Departure]) -> Result<(), JsValue> {
         let pixel_width = self.surface_config.width as u16;
         let pixel_height = self.surface_config.height as u16;
@@ -722,10 +751,11 @@ impl BrowserEngine {
         let mut layers = 0;
         for event in &snapshot.ancestors[skip_ancestors..] {
             match event {
-                PaintEvent::BeginClip { .. } => {
+                PaintEvent::BeginClip { paint: true, .. } => {
                     push_clip(drawing, event, &offsets, ScrollOffset::default());
                     layers += 1;
                 }
+                PaintEvent::BeginClip { paint: false, .. } => {}
                 PaintEvent::BeginGroup(group) => {
                     layers += usize::from(push_opacity(drawing, opacity(*group)));
                 }
@@ -763,10 +793,12 @@ impl BrowserEngine {
         for index in 0..=list.nodes.len() {
             while let Some((_, event)) = events.next_if(|(at, _)| *at == index) {
                 match event {
-                    PaintEvent::BeginClip { .. } => {
+                    PaintEvent::BeginClip { paint: true, .. } => {
                         push_clip(drawing, event, list.offsets, list.translation)
                     }
-                    PaintEvent::EndClip => drawing.pop_layer(),
+                    PaintEvent::EndClip { paint: true } => drawing.pop_layer(),
+                    PaintEvent::BeginClip { paint: false, .. }
+                    | PaintEvent::EndClip { paint: false } => {}
                     PaintEvent::BeginGroup(group) => {
                         layers.push((*group, push_opacity(drawing, opacity(*group))));
                     }
@@ -802,7 +834,27 @@ impl BrowserEngine {
         offset: ScrollOffset,
         viewport: Rect,
     ) -> Result<(), JsValue> {
-        let rect = scrolled_rect(&node.bounds, offset);
+        if node.accessibility_only {
+            return Ok(());
+        }
+        let mut rect = scrolled_rect(&node.bounds, offset);
+        // Align the divider's thin axis after scrolling, in backing pixels.
+        // Its logical bounds still participate in layout at the display scale.
+        match node.divider_axis {
+            Some(crate::layout::Axis::Vertical) => {
+                let scale = f64::from(self.surface_config.height) / f64::from(self.height);
+                let y = (rect.y0 * scale).round();
+                rect.y0 = y / scale;
+                rect.y1 = (y + 1.0) / scale;
+            }
+            Some(crate::layout::Axis::Horizontal) => {
+                let scale = f64::from(self.surface_config.width) / f64::from(self.width);
+                let x = (rect.x0 * scale).round();
+                rect.x0 = x / scale;
+                rect.x1 = (x + 1.0) / scale;
+            }
+            None => {}
+        }
         let [red, green, blue, alpha] = node.rgba();
         let color = Color::from_rgba8(red, green, blue, alpha);
         if let Some(shape) = &node.shape {
@@ -820,12 +872,19 @@ impl BrowserEngine {
             return Ok(());
         }
         if let Some(name) = &node.image {
+            if node.image_tint.is_some_and(|rgba| rgba[3] == 0) {
+                return Ok(());
+            }
             let Some((raster::ImageResource::Raster(image), id)) =
                 self.images.get(name).zip(self.image_ids.get(name))
             else {
                 return Err(js_error(format!("Image {name:?} was not loaded.")));
             };
             let (width, height) = image.pixels;
+            if node.image_tint.is_some() {
+                // Isolate the image alpha from the scene underneath it.
+                drawing.push_layer(None, None, None, None, None);
+            }
             drawing.set_paint(Image {
                 image: ImageSource::external_texture(*id, TextureRegion::Full, true),
                 sampler: ImageSampler::default(),
@@ -839,6 +898,16 @@ impl BrowserEngine {
             );
             drawing.fill_rect(&clip);
             drawing.reset_paint_transform();
+            if let Some([red, green, blue, alpha]) = node.image_tint {
+                drawing.push_blend_layer(BlendMode::new(Mix::Normal, Compose::SrcIn));
+                drawing.set_paint(Color::from_rgba8(red, green, blue, alpha));
+                // The mask supplies the edge coverage, including at fractional bounds.
+                let pixel_width = f64::from(self.width) / f64::from(self.surface_config.width);
+                let pixel_height = f64::from(self.height) / f64::from(self.surface_config.height);
+                drawing.fill_rect(&clip.inflate(pixel_width, pixel_height));
+                drawing.pop_layer();
+                drawing.pop_layer();
+            }
             return Ok(());
         }
         if node.role != Role::Text {
@@ -1002,67 +1071,6 @@ fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {
             .with_dashes(stroke.phase, stroke.dash.iter().copied()),
     );
     drawing.stroke_path(&shape_path(bounds, shape.spec, inset));
-}
-
-fn shape_path(bounds: Rect, shape: ShapeSpec, inset: f64) -> BezPath {
-    let rect = bounds.inset(-inset);
-    if shape.is_circle {
-        return Circle::new(rect.center(), rect.width().min(rect.height()) / 2.0).to_path(0.05);
-    }
-    let radius = (shape.radius - inset).clamp(0.0, rect.width().min(rect.height()) / 2.0);
-    if radius == 0.0 {
-        return rect.to_path(0.1);
-    }
-    // SwiftUI's continuous corners use three cubic segments. For short edges,
-    // shorten the outer tangents so adjacent corners meet without overlapping.
-    let tangent = |length: f64| {
-        let reach = (length / 2.0 / radius).min(1.52866495);
-        [
-            reach * radius,
-            (0.96 + (reach - 1.0) * 0.24304621) * radius,
-            (0.82 + (reach - 1.0) * 0.09156463) * radius,
-        ]
-    };
-    let x = tangent(rect.width());
-    let y = tangent(rect.height());
-    let near = 0.07491140 * radius;
-    let far = 0.63149399 * radius;
-    let inner = 0.16906001 * radius;
-    let outer = 0.37282401 * radius;
-
-    let corners = [
-        (Affine::new([0.0, -1.0, -1.0, 0.0, rect.x1, rect.y1]), y, x),
-        (Affine::new([1.0, 0.0, 0.0, -1.0, rect.x0, rect.y1]), x, y),
-        (Affine::new([0.0, 1.0, 1.0, 0.0, rect.x0, rect.y0]), y, x),
-        (Affine::new([-1.0, 0.0, 0.0, 1.0, rect.x1, rect.y0]), x, y),
-    ];
-    let mut path = BezPath::new();
-    // The right edge midpoint anchors the dashes in SwiftUI.
-    path.move_to((rect.x1, rect.center().y));
-    for (transform, [start, start_handle, start_tangent], [end, end_handle, end_tangent]) in corners
-    {
-        let point = |x, y| transform * Point::new(x, y);
-        if !shape.continuous {
-            let handle = radius * 0.4477152502;
-            path.line_to(point(radius, 0.0));
-            path.curve_to(point(handle, 0.0), point(0.0, handle), point(0.0, radius));
-            continue;
-        }
-        path.line_to(point(start, 0.0));
-        path.curve_to(
-            point(start_handle, 0.0),
-            point(start_tangent, 0.0),
-            point(far, near),
-        );
-        path.curve_to(point(outer, inner), point(inner, outer), point(near, far));
-        path.curve_to(
-            point(0.0, end_tangent),
-            point(0.0, end_handle),
-            point(0.0, end),
-        );
-    }
-    path.close_path();
-    path
 }
 
 fn js_error(error: impl Display) -> JsValue {

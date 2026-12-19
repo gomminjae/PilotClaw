@@ -6,18 +6,36 @@ test("SwiftUI uses font metrics, weight, and bundled glyphs on the canvas", asyn
   const fontResponse = page.waitForResponse((response) =>
     response.url().endsWith("/pkg/ios/fonts/0.font") && response.ok());
   await openPreview(page, button);
-  await fontResponse;
+  const fontBytes = await (await fontResponse).body();
+  const referenceWidths = await page.evaluate(async (base64) => {
+    const data = Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0));
+    const face = await new FontFace("PreviewReference", data).load();
+    document.fonts.add(face);
+    const context = new OffscreenCanvas(1, 1).getContext("2d");
+    return [17, 35].map((size) => {
+      context.font = `${size}px PreviewReference`;
+      return context.measureText("Resize").width;
+    });
+  }, fontBytes.toString("base64"));
 
-  const { red, green, gold, purple, blue } = await inkBounds(page);
+  const { red, green, gold, purple, blue, bundled, cascade, missing } = await inkBounds(page);
   expect(green.height).toBeGreaterThan(red.height * 1.8);
   expect(green.width).toBeGreaterThan(red.width * 1.8);
   expect(purple.count).toBeGreaterThan(gold.count * 1.4);
   expect(blue.width).toBeGreaterThan(100);
   expect(blue.longestGap).toBeLessThan(20);
 
+  expect(bundled.count).toBeGreaterThan(20);
+  expect(Math.abs(cascade.width - bundled.width)).toBeLessThanOrEqual(2);
+  expect(Math.abs(cascade.height - bundled.height)).toBeLessThanOrEqual(2);
+  expect(Math.abs(cascade.count - bundled.count)).toBeLessThan(bundled.count * 0.2);
+  expect(missing.height).toBeGreaterThan(cascade.height + 4);
+
   const before = await button.boundingBox();
+  expect(Math.abs(before.width - (referenceWidths[0] + 24))).toBeLessThan(1);
   await button.click();
   await expect.poll(async () => (await button.boundingBox()).width).toBeGreaterThan(before.width * 1.5);
+  expect(Math.abs((await button.boundingBox()).width - (referenceWidths[1] + 24))).toBeLessThan(1);
 });
 
 async function inkBounds(page) {
@@ -35,7 +53,10 @@ async function inkBounds(page) {
       green: (r, g, b) => r < 85 && g > 215 && b < 95,
       gold: (r, g, b) => r > 195 && g > 140 && b < 80,
       purple: (r, g, b) => r > 135 && g < 90 && b > 205,
-      blue: (r, g, b) => r < 74 && g > 120 && b > 205,
+      blue: (r, g, b) => r < 74 && g > 120 && b > 235,
+      bundled: (r, g, b) => r < 74 && g > 180 && b > 170 && b < 235,
+      cascade: (r, g, b) => r > 200 && g < 75 && b > 140 && b < 205,
+      missing: (r, g, b) => r > 200 && g > 70 && g < 130 && b < 65,
     };
     const result = {};
     for (const [name, matches] of Object.entries(colors)) {

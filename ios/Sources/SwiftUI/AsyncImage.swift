@@ -28,6 +28,7 @@ public enum AsyncImagePhase {
     }
 }
 
+@MainActor
 protocol PreviewAsyncImage {
     @MainActor func previewContent() -> (view: any View, animation: Animation?)
 }

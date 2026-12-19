@@ -338,9 +338,7 @@ impl<'a> Importer<'a> {
         let project = &self.projects[owner.project].model;
         let name = target.name.as_deref().unwrap_or("<unnamed>");
         let is_bundle = target.is_resource_bundle();
-        let can_bundle_files = is_app
-            || is_bundle
-            || target.product_type.as_deref() == Some("com.apple.product-type.framework");
+        let can_bundle_files = target.can_bundle_files(is_app);
         let mut inputs = BuildInputs::default();
         for id in &target.dependencies {
             let dependency = project.object(id)?;
@@ -425,26 +423,26 @@ impl<'a> Importer<'a> {
                             inputs.privacy_manifests.push(id);
                         } else if can_bundle_files
                             && file.isa == "PBXFileReference"
-                            && resource_path
-                                .and_then(Path::extension)
-                                .and_then(|ext| ext.to_str())
-                                .is_some_and(|ext| {
-                                    matches!(ext, "css" | "js" | "json" | "plist" | "txt" | "xml")
-                                })
+                            && resource_path.is_some_and(|path| {
+                                super::super::is_font(path)
+                                    || path.extension().and_then(|ext| ext.to_str()).is_some_and(
+                                        |ext| {
+                                            matches!(
+                                                ext,
+                                                "css" | "js" | "json" | "plist" | "txt" | "xml"
+                                            ) || ext.eq_ignore_ascii_case("gif")
+                                        },
+                                    )
+                            })
                         {
                             inputs.bundle_files.push(id);
-                        } else if is_app
+                        } else if can_bundle_files
                             && file.isa == "PBXFileReference"
                             && resource_path
                                 .and_then(Path::extension)
                                 .is_some_and(|ext| ext == "xcassets")
                         {
                             inputs.catalogs.push(id);
-                        } else if is_app
-                            && file.isa == "PBXFileReference"
-                            && resource_path.is_some_and(super::super::is_font)
-                        {
-                            inputs.fonts.push(id);
                         } else {
                             if resource_path
                                 .and_then(Path::extension)

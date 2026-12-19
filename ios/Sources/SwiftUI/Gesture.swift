@@ -37,6 +37,7 @@ struct GestureHandler<Value> {
     var handle: (GestureEvent) -> Void = { _ in }
 }
 
+@MainActor
 protocol PreviewRecognizer<Value>: Gesture {
     func previewHandler() throws -> GestureHandler<Value>
 }
@@ -336,6 +337,7 @@ private extension GestureEvent {
     var startAnchor: UnitPoint { UnitPoint(x: startLocation.x / width, y: startLocation.y / height) }
 }
 
+@MainActor
 protocol PreviewGestureModifier {
     var gestureContent: any View { get }
     var mask: GestureMask { get }
@@ -379,6 +381,7 @@ extension LongPressGestureView: PreviewGestureModifier {
     }
 }
 
+@MainActor
 protocol PreviewHitTesting {
     var hitTestingContent: any View { get }
     var hitTestingAllowed: Bool { get }

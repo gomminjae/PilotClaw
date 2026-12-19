@@ -13,7 +13,7 @@ function angle(a, b) {
   return Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
 }
 
-export function installGestures(device, canvas, width, height, findRegions, dispatch) {
+export function installGestures(device, canvas, width, height, findRegions, dispatch, controlAt) {
   let active;
   let suppressClick = false;
   let tapSeries;
@@ -143,9 +143,9 @@ export function installGestures(device, canvas, width, height, findRegions, disp
 
   function beginPair(sequence, current, pointer) {
     const first = sequence.current;
+    const hits = new Set(findRegions(current.x, current.y).map(({ id }) => id));
     const candidates = sequence.candidates.filter((candidate) => (candidate.spec.magnify || candidate.spec.rotate) &&
-      current.x >= candidate.left && current.x < candidate.left + candidate.width &&
-      current.y >= candidate.top && current.y < candidate.top + candidate.height);
+      hits.has(candidate.id));
     if (sequence.winner || !candidates.length || distance(first, current) < 1) return false;
     for (const candidate of sequence.candidates) {
       if (!candidates.includes(candidate)) stopCandidate(sequence, candidate, current);
@@ -201,7 +201,9 @@ export function installGestures(device, canvas, width, height, findRegions, disp
   }
 
   device.addEventListener("pointerdown", (event) => {
+    if (!active && event.isPrimary && event.button === 0) suppressClick = false;
     if (event.button !== 0 || !device.hasAttribute("data-drag-gestures")) return;
+    if (event.target.closest('input[type="range"]:enabled')) return;
     const start = point(event);
     if (active) {
       if (event.pointerType === "touch" && active.pointerType === "touch" && !active.pair &&
@@ -209,11 +211,10 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       return;
     }
     if (!event.isPrimary) return;
-    suppressClick = false;
     const candidates = findRegions(start.x, start.y).sort((a, b) =>
       Number(b.priority === "high") - Number(a.priority === "high"));
     if (!candidates.length) return;
-    const control = event.target.closest("button, input, select, textarea, a");
+    const control = controlAt(start.x, start.y);
     const sequence = { pointer: event.pointerId, pointerType: event.pointerType, control, start, current: start, candidates };
     active = sequence;
     for (const candidate of candidates) {

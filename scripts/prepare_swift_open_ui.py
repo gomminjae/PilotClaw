@@ -11,14 +11,19 @@ import tempfile
 UPSTREAM = "https://github.com/codelynx/SwiftOpenUI.git"
 REVISION = "be517e1c1b5a4e296ac1446ccfe319fe983b5ffe"
 IOS = Path(__file__).resolve().parents[1] / "ios"
+PATCHES = tuple(IOS / "patches" / name for name in (
+    "swiftopenui-main-actor.patch",
+    "swiftopenui-stack-spacing.patch",
+    "swiftopenui-geometry.patch",
+    "swiftopenui-safe-area.patch",
+    "swiftopenui-image-accessibility.patch",
+    "swiftopenui-image-rendering-mode.patch",
+))
 
 
 def prepare_package():
-    patches = sorted((IOS / "patches").glob("swiftopenui-*.patch"))
-    if not patches:
-        raise FileNotFoundError("No SwiftOpenUI patches found.")
-    contents = [patch.read_bytes() for patch in patches]
-    digest = hashlib.sha256(b"".join(hashlib.sha256(patch).digest() for patch in contents)).hexdigest()
+    patches = tuple(path.read_bytes() for path in PATCHES)
+    digest = hashlib.sha256(b"".join(patches)).hexdigest()
     directory = IOS / ".build" / "pilotclaw-swiftopenui" / f"{REVISION}-{digest}"
     package = directory / "SwiftOpenUI"
     if package.is_dir():
@@ -31,7 +36,7 @@ def prepare_package():
         git = ["git", "-C", source]
         subprocess.run([*git, "fetch", "--quiet", "--depth=1", UPSTREAM, REVISION], check=True)
         subprocess.run([*git, "checkout", "--quiet", "--detach", REVISION], check=True)
-        for patch in contents:
+        for patch in patches:
             subprocess.run([*git, "apply", "-"], input=patch, check=True)
         shutil.rmtree(source / ".git")
         try:

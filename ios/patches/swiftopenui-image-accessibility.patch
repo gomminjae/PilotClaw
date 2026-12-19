@@ -1,0 +1,25 @@
+diff --git a/Sources/SwiftOpenUI/Views/Image.swift b/Sources/SwiftOpenUI/Views/Image.swift
+--- a/Sources/SwiftOpenUI/Views/Image.swift
++++ b/Sources/SwiftOpenUI/Views/Image.swift
+@@ -58,4 +58,11 @@ public struct Image: View {
++    public enum Accessibility {
++        case labeled(Text)
++        case decorative
++    }
++
+     public let source: Source
++    /// Accessibility semantics supplied by the caller when creating the image.
++    public private(set) var accessibility: Accessibility? = nil
+     /// The scale set on this image itself with `.imageScale(_:)`, or `nil`
+     /// to take the environment's (`\.imageScale`, set on a container).
+     public var explicitScale: ImageScale?
+@@ -81,4 +88,9 @@ public struct Image: View {
+     /// Create an image from a file path.
+     public init(filePath: String) {
++        self.init(filePath: filePath, accessibility: nil)
++    }
++
++    public init(filePath: String, accessibility: Accessibility?) {
+         self.source = .filePath(filePath)
++        self.accessibility = accessibility
+     }

@@ -350,6 +350,18 @@ UIKit previews can attach tap, long-press, pan, swipe, pinch, and rotation recog
 
 UIKit views support the QuartzCore layer properties `cornerRadius`, `cornerCurve`, `borderWidth`, `borderColor`, and `masksToBounds`. Borders draw inside the view and above its subviews. Set `masksToBounds` or `clipsToBounds` to clip UIKit content drawn on the canvas at the rounded corners. [Apple CALayer corner radius](https://developer.apple.com/documentation/quartzcore/calayer/cornerradius) · [Apple CALayer border width](https://developer.apple.com/documentation/quartzcore/calayer/borderwidth)
 
+### SwiftUI rendering and appearance
+
+The WASI SwiftUI renderer supports custom MainActor view modifiers, observable models and typed environment values. Asynchronous actions retain the environment and dismissal lifetime of the presenting view.
+
+Stacks preserve point spacing through transparent tuple and ForEach content. Dividers follow their stack axis and paint a single device pixel. Shape hit testing, accessibility grouping and template image tint use the same laid-out view tree as the browser renderer.
+
+Xcode app, framework and resource bundle catalogs retain their image variants, colors and fonts. UIKit UIImage and SwiftUI Image select the matching variant for the browser display scale.
+
+### UIKit controls and presented content
+
+The preview supports UISlider interaction, UIImageView bundled GIF playback, and UIKit controller containment. SwiftUI and UIKit sheets keep their presenter visible and preserve presentation identity across supported detent changes.
+
 ### Static UIKit storyboard
 
 Generate a Swift app from the standalone storyboard, then pass that file to the preview CLI. Rerun both commands after editing the storyboard.

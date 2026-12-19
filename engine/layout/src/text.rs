@@ -126,6 +126,9 @@ pub struct LabelStyle {
     pub size: f32,
     pub name: Option<String>,
     pub weight: Option<u16>,
+    // A null entry places the preview system face at that point in the cascade.
+    #[serde(default)]
+    pub cascade: Vec<Option<String>>,
 }
 
 #[derive(Default)]
@@ -176,12 +179,21 @@ pub fn shape_with_style(
             face.set_variations(&[weight]);
         }
     }
-    let hangul = LabelFont::Hangul.built_in_face();
-    let mut faces = Vec::with_capacity(3);
-    if let Some((key, face)) = &custom {
-        faces.push((*key, face));
+    let baseline_offset = f64::from(system.ascender() + system.descender())
+        / (2.0 * f64::from(system.units_per_em()));
+    let mut faces = Vec::with_capacity(3 + style.map_or(0, |style| style.cascade.len()));
+    let mut system_fallback = Some((primary, system));
+    faces.extend(custom.or_else(|| system_fallback.take()));
+    if let Some(style) = style {
+        for name in &style.cascade {
+            match name {
+                Some(name) => faces.extend(fonts.and_then(|fonts| fonts.face(name))),
+                None => faces.extend(system_fallback.take()),
+            }
+        }
     }
-    faces.extend([(primary, &system), (LabelFont::Hangul, &hangul)]);
+    faces.extend(system_fallback);
+    faces.push((LabelFont::Hangul, LabelFont::Hangul.built_in_face()));
 
     let size = style
         .map(|style| style.size)
@@ -195,12 +207,12 @@ pub fn shape_with_style(
     let mut descent = 0.0f64;
     let mut line_gap = 0.0f64;
     let mut emit = |index: usize, sample: &str| {
-        let (font, face) = faces[index];
+        let (font, face) = &faces[index];
         let scale = f64::from(size) / f64::from(face.units_per_em());
         ascent = ascent.max(f64::from(face.ascender()) * scale);
         descent = descent.max(-f64::from(face.descender()) * scale);
         line_gap = line_gap.max(f64::from(face.line_gap()) * scale);
-        shaped.push_run(font, face, scale, sample);
+        shaped.push_run(*font, face, scale, sample);
     };
 
     // Check the cmap after canonical composition so decomposed text can use the same face.
@@ -237,15 +249,14 @@ pub fn shape_with_style(
         (ascent + descent + line_gap).ceil().max(1.0)
     };
     shaped.baseline_offset = if style.is_none() {
-        f64::from(system.ascender() + system.descender()) * f64::from(size)
-            / (2.0 * f64::from(system.units_per_em()))
+        baseline_offset * f64::from(size)
     } else {
         (ascent - descent) / 2.0
     };
     shaped
 }
 
-fn font_for_cluster(cluster: &str, faces: &[(LabelFont, &Face<'_>)]) -> usize {
+fn font_for_cluster(cluster: &str, faces: &[(LabelFont, Face<'_>)]) -> usize {
     // Keep bases and their marks together, even when a mark has no fallback glyph.
     let base = cluster.chars().next();
     let mut base_face = None;
@@ -299,5 +310,63 @@ impl ShapedLabel {
             glyphs,
         });
         self.advance += pen * scale;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_cascade_selects_the_first_available_face_for_each_cluster() {
+        let mut fonts = FontResources::default();
+        let latin = fonts
+            .register(LabelFont::Atkinson.built_in_data().unwrap().to_vec())
+            .unwrap();
+        let hangul = fonts
+            .register(LabelFont::Hangul.built_in_data().unwrap().to_vec())
+            .unwrap();
+        let mut style = LabelStyle {
+            size: 28.0,
+            name: Some("AtkinsonHyperlegible-Regular".into()),
+            weight: None,
+            cascade: vec![
+                Some("UnregisteredFont".into()),
+                Some("PilotClawHangul-Regular".into()),
+                None,
+            ],
+        };
+        let shape = |style: &LabelStyle| shape_with_style("AỲ한", Some(style), Some(&fonts));
+        let shaped = shape(&style);
+        assert_eq!(shaped.runs.len(), 3);
+        assert!(shaped.runs[0].font == latin);
+        assert!(shaped.runs[1..].iter().all(|run| run.font == hangul));
+        assert!(
+            shaped
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .all(|glyph| glyph.id != 0)
+        );
+
+        style.cascade.swap(1, 2);
+        let shaped_with_system_first = shape(&style);
+        assert!(shaped_with_system_first.runs[0].font == latin);
+        assert!(shaped_with_system_first.runs[1].font == LabelFont::System);
+        assert!(shaped_with_system_first.runs[2].font == hangul);
+        assert_ne!(shaped.advance, shaped_with_system_first.advance);
+
+        style.name = None;
+        let cascaded = shape_with_style(
+            "A⁴",
+            Some(&LabelStyle {
+                cascade: vec![Some("AtkinsonHyperlegible-Regular".into())],
+                ..style
+            }),
+            Some(&fonts),
+        );
+        assert!(cascaded.runs[0].font == LabelFont::System);
+        assert!(cascaded.runs[1].font == latin);
+        assert_ne!(cascaded.runs[1].glyphs[0].id, 0);
     }
 }

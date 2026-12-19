@@ -82,9 +82,30 @@ public final class UISceneConfiguration {
 }
 
 open class UIWindow: UIView {
-    open var rootViewController: UIViewController?
+    open var rootViewController: UIViewController? {
+        didSet {
+            if oldValue?.previewRootWindow === self { oldValue?.previewRootWindow = nil }
+            rootViewController?.previewRootWindow = self
+        }
+    }
+
     open var windowScene: UIWindowScene?
+    private(set) var hostedController: UIViewController?
     private weak var hostedView: UIView?
+    private var pendingAppearance: [UIViewController] = []
+    private lazy var previewPageID = Preview.allocateViewID()
+    var presentations: [UIPresentationController] = []
+    var presentationRequests: [() throws -> Void] = []
+
+    public required init() {
+        super.init()
+        isHidden = true
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+    }
 
     public convenience init(windowScene: UIWindowScene) {
         self.init(frame: CGRect(origin: .zero, size: windowScene.viewport))
@@ -96,11 +117,70 @@ open class UIWindow: UIView {
         UIApplication.shared.keyWindow = self
     }
 
-    fileprivate func host(_ view: UIView) {
-        guard hostedView !== view else { return }
+    package func prepareRootController() throws {
+        let next = isHidden ? nil : rootViewController
+        if hostedController !== next { try unhostRootController() }
+        hostedController = next
+        guard let next, !presentations.contains(where: { $0.presenter === next && $0.shouldRemovePresentersView }) else {
+            return
+        }
+        let view: UIView = next.view
+        view.frame = bounds
+        if hostedView !== view || view.superview !== self {
+            hostedView?.removeFromSuperview()
+            next.beginHostedAppearance(true)
+            addSubview(view)
+            hostedView = view
+            pendingAppearance.append(next)
+        }
+    }
+
+    fileprivate func unhostRootController() throws {
+        guard let previous = hostedController else { return }
+        try dismissPresentations(of: previous, restorePresenter: false)
+        if previous.beginHostedAppearance(false) { pendingAppearance.append(previous) }
         hostedView?.removeFromSuperview()
-        addSubview(view)
-        hostedView = view
+        hostedView = nil
+        hostedController = nil
+    }
+
+    package func controllerPages(over pages: [UInt32]?) -> [UInt32] {
+        (pages ?? [previewPageID]) + presentations.map(\.backgroundID)
+    }
+
+    func beginSubviewAppearance(
+        _ view: UIView, under container: UIView, appearing: Bool, excluding destination: UIView? = nil
+    ) {
+        for controller in view.containedControllers() {
+            guard let parent = controller.parent, parent.shouldAutomaticallyForwardAppearanceMethods,
+                  parent.wantsAppearance, let parentView = parent.viewIfLoaded, container.isInside(parentView),
+                  destination?.isInside(parentView) != true, controller.beginHostedAppearance(appearing) else { continue }
+            pendingAppearance.append(controller)
+        }
+    }
+
+    package func finishSubviewAppearance() {
+        let controllers = pendingAppearance
+        pendingAppearance.removeAll()
+        for controller in controllers { controller.endAppearanceTransition() }
+    }
+
+    package func flushControllerUpdates() throws {
+        // Clients can initiate another transition in an appearance callback or completion.
+        for _ in 0..<64 {
+            try prepareRootController()
+            for presentation in presentations {
+                presentation.presentedView?.frame = presentation.frameOfPresentedViewInContainerView
+            }
+            try layoutHierarchy()
+            finishSubviewAppearance()
+            if !presentationRequests.isEmpty {
+                try presentationRequests.removeFirst()()
+                continue
+            }
+            if pendingAppearance.isEmpty, hostedController === (isHidden ? nil : rootViewController) { return }
+        }
+        throw PreviewFailure("UIKit controller lifecycle did not settle after 64 updates.")
     }
 }
 
@@ -114,23 +194,35 @@ public final class UIApplication: UIResponder {
     public private(set) var delegate: (any UIApplicationDelegate)?
     private var sceneDelegate: (any UIWindowSceneDelegate)?
     fileprivate var keyWindow: UIWindow?
+    private weak var renderedWindow: UIWindow?
+    private var renderedViewport: CGSize?
 
     fileprivate func screen(launching type: any UIApplicationDelegate.Type, viewport: CGSize) throws -> Screen {
-        if delegate == nil { try launch(type, viewport: viewport) }
-        guard let window = keyWindow, !window.isHidden, let controller = window.rootViewController else {
+        if delegate == nil {
+            try launch(type, viewport: viewport)
+            guard keyWindow?.rootViewController != nil else {
+                throw PreviewFailure("The UIKit app did not show a window with a root view controller. Call makeKeyAndVisible().")
+            }
+        }
+        guard let window = keyWindow else {
             throw PreviewFailure("The UIKit app did not show a window with a root view controller. Call makeKeyAndVisible().")
         }
-
-        let root = controller.view
-        root.frame = window.bounds
-        window.host(root)
-        if window.needsLayout {
-            controller.viewWillLayoutSubviews()
-            try window.layoutHierarchy()
-            controller.viewDidLayoutSubviews()
+        if let previous = renderedWindow, previous !== window {
+            try previous.unhostRootController()
+            previous.finishSubviewAppearance()
         }
-        let (tree, controls) = try window.previewTree(size: viewport, enabled: true)
-        return Screen(title: controller.title ?? "UIKit app ready", root: tree, controls: controls)
+        if renderedWindow === window, let previousViewport = renderedViewport,
+           previousViewport != viewport, window.bounds.size == previousViewport {
+            window.frame.size = viewport
+        }
+        window.windowScene?.viewport = viewport
+        renderedWindow = window
+        renderedViewport = viewport
+        try window.flushControllerUpdates()
+        let base = try window.previewTree(size: viewport, enabled: true, excluding: window.presentationViews)
+        let (tree, controls) = try window.presentationSnapshot(over: base.0, controls: base.1)
+        return Screen(title: window.hostedController?.title ?? "UIKit app ready", root: tree, controls: controls,
+                      navigationPages: window.controllerPages(over: nil))
     }
 
     private func launch(_ type: any UIApplicationDelegate.Type, viewport: CGSize) throws {
@@ -184,22 +276,19 @@ package protocol PreviewWebView: AnyObject {
 
 extension UIView {
     package func previewTree(
-        size: CGSize, enabled: Bool, controller: UIViewController? = nil
+        size: CGSize, enabled: Bool, origin: CGPoint = .zero, excluding: Set<ObjectIdentifier> = []
     ) throws -> (Element, [UInt32: Control]) {
-        if needsLayout {
-            controller?.viewWillLayoutSubviews()
-            try layoutHierarchy()
-            controller?.viewDidLayoutSubviews()
-        }
-        var snapshot = WindowSnapshot()
+        try layoutHierarchy()
+        var snapshot = WindowSnapshot(excludedViews: excluding)
         var elements: [PositionedElement] = []
-        try snapshot.collect(self, at: .zero, enabled: enabled, into: &elements)
+        try snapshot.collect(self, at: origin, enabled: enabled, into: &elements)
         return (.positioned(width: size.width, height: size.height, children: elements), snapshot.controls)
     }
 }
 
 @MainActor
 private struct WindowSnapshot {
+    let excludedViews: Set<ObjectIdentifier>
     var controls: [UInt32: Control] = [:]
 
     mutating func collect(
@@ -207,7 +296,7 @@ private struct WindowSnapshot {
         into elements: inout [PositionedElement]
     ) throws {
         guard depth < 64 else { throw PreviewFailure("UIKit view hierarchy exceeds 64 levels.") }
-        guard !view.isHidden else { return }
+        guard !view.isHidden, !excludedViews.contains(ObjectIdentifier(view)) else { return }
         let frame = view.frame.offsetBy(dx: origin.x, dy: origin.y)
         let enabled = enabled && view.isUserInteractionEnabled
         guard view.layer.cornerRadius.isFinite, view.layer.borderWidth.isFinite else {
@@ -252,11 +341,25 @@ private struct WindowSnapshot {
                 let id = Self.id(for: &view.previewContentID)
                 controls[id] = .web { [weak webView] event in webView?.handlePreviewEvent(event) }
                 elements.append(PositionedElement(frame: frame, element: .webView(id: id, document: document)))
-            } else if let imageView = view as? UIImageView, let image = imageView.image {
+            } else if let imageView = view as? UIImageView, let image = imageView.previewImage {
                 let id = Self.id(for: &view.previewContentID)
                 let content = Element.image(id: id, path: try PreviewBitmaps.resource(image.previewPath), resizable: true,
                                             aspectRatio: nil, contentMode: nil)
                 elements.append(PositionedElement(frame: imageView.imageFrame(for: image, inside: frame), element: content))
+            } else if let slider = view as? UISlider {
+                let id = Self.id(for: &view.previewContentID)
+                let interactive = enabled && slider.isEnabled
+                if interactive {
+                    controls[id] = .slider { [weak slider] event in slider?.handlePreviewSlider(event) }
+                } else {
+                    slider.cancelPreviewTracking()
+                }
+                elements += try slider.previewElements(in: frame, enabled: interactive)
+                elements.append(PositionedElement(frame: frame, element: .slider(
+                    id: id, range: SliderRange(minimum: slider.minimumValue, maximum: slider.maximumValue,
+                                               value: slider.previewValue),
+                    enabled: interactive, accessibilityLabel: slider.accessibilityLabel
+                )))
             } else if let element = try content(of: view, enabled: enabled) {
                 elements.append(PositionedElement(frame: frame, element: element))
             }

@@ -158,7 +158,7 @@ pub(super) fn measure<'a>(
             let layout = child.measure(Proposal {
                 width: Some(track.width),
                 height: None,
-                spacer_axis: None,
+                stack_axis: None,
                 ..proposal
             })?;
             row_height = row_height.max(layout.height);

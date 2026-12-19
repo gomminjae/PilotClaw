@@ -55,8 +55,12 @@ public final class UIImage: Sendable {
         }
     }
 
-    public init?(named name: String) {
-        guard let asset = PreviewImages.image(named: name) else { return nil }
+    public convenience init?(named name: String) {
+        self.init(named: name, in: nil, compatibleWith: nil)
+    }
+
+    public init?(named name: String, in bundle: Bundle?, compatibleWith _: UITraitCollection?) {
+        guard let asset = PreviewAssets.image(named: name, in: bundle) else { return nil }
         path = Mutex(asset.path)
         cgImage = nil
         size = CGSize(width: asset.width, height: asset.height)
@@ -107,6 +111,33 @@ open class UIImageView: UIView {
         didSet { setNeedsLayout() }
     }
 
+    open var animationImages: [UIImage]? {
+        didSet {
+            if isAnimating { startAnimating() }
+            setNeedsLayout()
+        }
+    }
+
+    open var animationDuration: TimeInterval = 0
+    open var animationRepeatCount = 0
+    open var isAnimating: Bool { animation != nil }
+
+    private struct Animation {
+        let start: ContinuousClock.Instant
+        let interval: Double
+        var frame = 0
+    }
+
+    private var animation: Animation?
+    private var animationJob: UInt32?
+
+    var previewImage: UIImage? {
+        if let animation { return animationImages?[animation.frame] }
+        return image
+    }
+
+    package var previewIntrinsicSize: CGSize? { image?.size ?? animationImages?.first?.size }
+
     public required init() {
         super.init()
         isUserInteractionEnabled = false
@@ -120,6 +151,49 @@ open class UIImageView: UIView {
     public convenience init(image: UIImage?) {
         self.init(frame: CGRect(origin: .zero, size: image?.size ?? .zero))
         self.image = image
+    }
+
+    deinit {
+        if let animationJob { cancelPreviewAction(animationJob) }
+    }
+
+    open func startAnimating() {
+        stopAnimating()
+        guard let count = animationImages?.count, count > 0 else { return }
+        let duration = animationDuration
+        let interval = duration.isFinite && duration > 0 ? duration / Double(count) : 1.0 / 30
+        animation = Animation(start: .now, interval: max(0.001, interval))
+        scheduleAnimation(after: max(0.001, interval))
+    }
+
+    open func stopAnimating() {
+        if let animationJob { cancelPreviewAction(animationJob) }
+        animationJob = nil
+        animation = nil
+    }
+
+    private func scheduleAnimation(after delay: Double) {
+        animationJob = schedulePreviewAction(after: min(delay, Double(Int32.max) / 1000)) { [weak self] in
+            self?.advanceAnimation()
+        }
+    }
+
+    private func advanceAnimation() {
+        animationJob = nil
+        guard var animation, let count = animationImages?.count, count > 0 else { return }
+        let elapsed = animation.start.duration(to: .now).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        let position = seconds / animation.interval
+        let step = position.rounded(.down)
+        let framesPerCycle = Double(count)
+        let repeats = animationRepeatCount
+        if repeats > 0 && step >= Double(repeats) * framesPerCycle {
+            stopAnimating()
+            return
+        }
+        animation.frame = Int(step.truncatingRemainder(dividingBy: framesPerCycle))
+        self.animation = animation
+        scheduleAnimation(after: max(0.001, (step + 1 - position) * animation.interval))
     }
 
     func imageFrame(for image: UIImage, inside frame: CGRect) -> CGRect {

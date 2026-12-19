@@ -124,7 +124,7 @@ impl Snapshot {
                 PaintEvent::BeginClip { .. } | PaintEvent::BeginGroup(_) => {
                     ancestors.push(event.clone());
                 }
-                PaintEvent::EndClip | PaintEvent::EndGroup => {
+                PaintEvent::EndClip { .. } | PaintEvent::EndGroup => {
                     ancestors.pop();
                 }
             }
@@ -309,7 +309,7 @@ impl TransitionMotion {
                     }
                     PaintEvent::EndGroup => current = offsets.pop().unwrap_or_default(),
                     PaintEvent::BeginClip { translation, .. } => *translation = current,
-                    PaintEvent::EndClip => {}
+                    PaintEvent::EndClip { .. } => {}
                 }
             }
             node.translation = current;

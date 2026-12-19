@@ -1,0 +1,18 @@
+{
+  "images": [
+    {
+      "idiom": "universal",
+      "filename": "tile-1x.png",
+      "scale": "1x"
+    },
+    {
+      "idiom": "universal",
+      "filename": "tile-3x.png",
+      "scale": "3x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

@@ -1,0 +1,80 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A00000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = A00000000000000000000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			mainGroup = A00000000000000000000004;
+			productRefGroup = A00000000000000000000005;
+			targets = (A00000000000000000000006, A00000000000000000000007);
+		};
+		A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000003); defaultConfigurationName = Debug; };
+		A00000000000000000000003 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; };
+		};
+		A00000000000000000000004 = {isa = PBXGroup; children = (A0000000000000000000000A, A0000000000000000000000B, A0000000000000000000000C, A00000000000000000000005); sourceTree = "<group>"; };
+		A00000000000000000000005 = {isa = PBXGroup; children = (A00000000000000000000008, A00000000000000000000009); name = Products; sourceTree = "<group>"; };
+		A00000000000000000000006 = {
+			isa = PBXNativeTarget;
+			name = GIFPreview;
+			productType = "com.apple.product-type.application";
+			productReference = A00000000000000000000008;
+			buildConfigurationList = A00000000000000000000016;
+			buildPhases = (A00000000000000000000010, A00000000000000000000013, A00000000000000000000014);
+			dependencies = (A00000000000000000000015);
+		};
+		A00000000000000000000007 = {
+			isa = PBXNativeTarget;
+			name = PreviewFrames;
+			productType = "com.apple.product-type.framework";
+			productReference = A00000000000000000000009;
+			buildConfigurationList = A00000000000000000000018;
+			buildPhases = (A00000000000000000000011, A00000000000000000000012);
+		};
+		A00000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = GIFPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = PreviewFrames.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GIFPreviewApp.swift; sourceTree = "<group>"; };
+		A0000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewFrames.swift; sourceTree = "<group>"; };
+		A0000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = image.gif; path = Resources/Sequence.gif; sourceTree = "<group>"; };
+		A0000000000000000000000D = {isa = PBXBuildFile; fileRef = A0000000000000000000000A; };
+		A0000000000000000000000E = {isa = PBXBuildFile; fileRef = A0000000000000000000000B; };
+		A0000000000000000000000F = {isa = PBXBuildFile; fileRef = A0000000000000000000000C; };
+		A00000000000000000000010 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000D); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000E); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000012 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000000F); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000013 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A0000000000000000000001A); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000014 = {
+			isa = PBXCopyFilesBuildPhase;
+			name = "Embed Frameworks";
+			buildActionMask = 2147483647;
+			dstSubfolderSpec = 10;
+			dstPath = "";
+			files = (A0000000000000000000001B);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000015 = {isa = PBXTargetDependency; target = A00000000000000000000007; targetProxy = A0000000000000000000001C; };
+		A00000000000000000000016 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000017); defaultConfigurationName = Debug; };
+		A00000000000000000000017 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = org.pilotclaw.GIFPreview; LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks"; };
+		};
+		A00000000000000000000018 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000019); defaultConfigurationName = Debug; };
+		A00000000000000000000019 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = org.pilotclaw.PreviewFrames; DEFINES_MODULE = YES; };
+		};
+		A0000000000000000000001A = {isa = PBXBuildFile; fileRef = A00000000000000000000009; };
+		A0000000000000000000001B = {isa = PBXBuildFile; fileRef = A00000000000000000000009; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy); }; };
+		A0000000000000000000001C = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000007; remoteInfo = PreviewFrames; };
+	};
+	rootObject = A00000000000000000000001;
+}
