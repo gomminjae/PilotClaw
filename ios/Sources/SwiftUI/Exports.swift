@@ -8,6 +8,7 @@ import Combine
 @_exported import func CoreGraphics.CGRectMake
 @_exported import func CoreGraphics.CGSizeMake
 @_exported import UIKit
+@_exported import typealias Foundation.TimeInterval
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject

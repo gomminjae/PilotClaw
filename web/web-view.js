@@ -180,6 +180,7 @@ export function createWebViews({ onEvent, setBounds, scale, scroll }) {
       resize(entry);
       entry.element.toggleAttribute("inert", node.accessibilityHidden === true);
       entry.element.style.pointerEvents = node.hitTestingDisabled ? "none" : "";
+      entry.element.style.opacity = node.overlayOpacity ?? "";
       if (previous?.generation !== node.webView.generation) {
         entry.channel = crypto.randomUUID();
         entry.ready = false;

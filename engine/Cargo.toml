@@ -18,6 +18,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+color = "0.3"
 pilotclaw-layout = { path = "layout" }
 image.workspace = true
 serde = { version = "1", features = ["derive"] }
