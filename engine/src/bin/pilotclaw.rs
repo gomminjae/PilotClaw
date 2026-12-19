@@ -860,26 +860,27 @@ finally:
         #[cfg(target_os = "macos")]
         let host_executables =
             xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
-        let layout = package.join("libpilotclaw_layout.a");
+        let layout = package.join("libpilotclaw_engine.a");
         with_wasm_target(workspace, "wasm32-wasip1", |manifest, target| {
             checked(
                 cargo_command()
-                    .args(["build", "--locked", "--manifest-path"])
+                    .args(["rustc", "--locked", "--manifest-path"])
                     .arg(manifest)
                     .arg("--target-dir")
                     .arg(target)
                     .args([
-                        "-p",
-                        "pilotclaw-layout",
+                        "--lib",
                         "--target",
                         "wasm32-wasip1",
                         "--release",
+                        "--crate-type",
+                        "staticlib",
                     ])
                     .output()?,
-                "Building the UIKit layout solver",
+                "Building the guest layout engine",
             )?;
             fs::copy(
-                target.join("wasm32-wasip1/release/libpilotclaw_layout.a"),
+                target.join("wasm32-wasip1/release/libpilotclaw_engine.a"),
                 &layout,
             )?;
             Ok(())

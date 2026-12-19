@@ -1,3 +1,5 @@
+#[cfg(target_os = "wasi")]
+mod fitting;
 mod grid;
 pub(super) mod safe_area;
 

@@ -24,6 +24,7 @@ package enum PreviewRemoteImages {
     private static var ids: [Key: UInt32] = [:]
     private static var requests: [UInt32: RemoteImageRequest] = [:]
     private static var resolved: [UInt32: Phase] = [:]
+    private static var sizes: [UInt32: [Double]] = [:]
     private static var changed: Set<UInt32> = []
 
     package static func phase(url: URL?, scale: Double) -> (Phase, changed: Bool) {
@@ -49,14 +50,21 @@ package enum PreviewRemoteImages {
     static func finishFrame() -> [RemoteImageRequest]? {
         ids = ids.filter { requests[$0.value] != nil }
         resolved = resolved.filter { requests[$0.key] != nil }
+        sizes = sizes.filter { requests[$0.key] != nil }
         changed.removeAll(keepingCapacity: true)
         return requests.isEmpty ? nil : requests.values.sorted { $0.id < $1.id }
     }
 
-    fileprivate static func resolve(_ id: UInt32, status: UInt32) {
+    static var layoutSizes: [String: [Double]] {
+        Dictionary(uniqueKeysWithValues: sizes.map { ("pilotclaw:remote-image/\($0.key)", $0.value) })
+    }
+
+    fileprivate static func resolve(_ id: UInt32, status: UInt32, width: Double, height: Double) {
         guard requests[id] != nil, resolved[id] == nil else { return }
         switch status {
-        case 0: resolved[id] = .success("pilotclaw:remote-image/\(id)")
+        case 0:
+            resolved[id] = .success("pilotclaw:remote-image/\(id)")
+            sizes[id] = [width, height]
         case 2: resolved[id] = .failure(URLError(.cannotDecodeContentData))
         case 3: resolved[id] = .failure(URLError(.unsupportedURL))
         default: resolved[id] = .failure(URLError(.resourceUnavailable))
@@ -66,9 +74,9 @@ package enum PreviewRemoteImages {
 }
 
 @c(pilotclaw_app_resolve_image)
-public func resolvePreviewImage(_ id: UInt32, _ status: UInt32) {
+public func resolvePreviewImage(_ id: UInt32, _ status: UInt32, _ width: Double, _ height: Double) {
     MainActor.assumeIsolated {
-        PreviewRemoteImages.resolve(id, status: status)
+        PreviewRemoteImages.resolve(id, status: status, width: width, height: height)
     }
 }
 #endif

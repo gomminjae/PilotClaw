@@ -11,10 +11,17 @@ struct BitmapUpload: Encodable {
 
 @MainActor
 package enum PreviewBitmaps {
+    private struct Bitmap {
+        let id: UInt32
+        let size: [Double]
+
+        var path: String { "pilotclaw:bitmap/\(id)" }
+    }
+
     private nonisolated static let prefix = "pilotclaw:encoded-png/"
     private static var nextID: UInt32 = 1
-    private static var previous: [String: UInt32] = [:]
-    private static var visible: [String: UInt32] = [:]
+    private static var previous: [String: Bitmap] = [:]
+    private static var visible: [String: Bitmap] = [:]
     private static var uploads: [BitmapUpload] = []
 
     package nonisolated static func reference(_ png: Data, width: Int, height: Int, scale: Double) -> String {
@@ -30,14 +37,18 @@ package enum PreviewBitmaps {
 
     static func finishFrame() -> (ids: [UInt32]?, uploads: [BitmapUpload]?) {
         previous = visible
-        return (visible.isEmpty ? nil : visible.values.sorted(), uploads.isEmpty ? nil : uploads)
+        return (visible.isEmpty ? nil : visible.values.map(\.id).sorted(), uploads.isEmpty ? nil : uploads)
+    }
+
+    static var layoutSizes: [String: [Double]] {
+        Dictionary(uniqueKeysWithValues: visible.values.map { ($0.path, $0.size) })
     }
 
     package static func resource(_ path: String) throws -> String {
         guard path.hasPrefix(prefix) else { return PreviewAssets.resource(path) }
-        if let id = visible[path] ?? previous[path] {
-            visible[path] = id
-            return "pilotclaw:bitmap/\(id)"
+        if let bitmap = visible[path] ?? previous[path] {
+            visible[path] = bitmap
+            return bitmap.path
         }
         let parts = path.dropFirst(prefix.count).split(separator: "/", maxSplits: 3)
         guard parts.count == 4,
@@ -50,9 +61,10 @@ package enum PreviewBitmaps {
         }
         let id = nextID
         nextID += 1
-        visible[path] = id
+        let bitmap = Bitmap(id: id, size: [Double(width) / scale, Double(height) / scale])
+        visible[path] = bitmap
         uploads.append(BitmapUpload(id: id, width: width, height: height, scale: scale, png: String(parts[3])))
-        return "pilotclaw:bitmap/\(id)"
+        return bitmap.path
     }
 }
 #endif

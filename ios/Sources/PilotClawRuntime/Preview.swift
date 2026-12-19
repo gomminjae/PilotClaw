@@ -411,12 +411,12 @@ package struct WebEvent: Decodable {
 
 package struct Screen {
     let title: String
-    let root: Element
-    let controls: [UInt32: Control]
+    package let root: Element
+    package let controls: [UInt32: Control]
     let navigationPages: [UInt32]?
-    let animation: AnimationSpec?
-    let needsLayoutFeedback: Bool
-    let didPublish: (@MainActor (_ published: Bool) -> Void)?
+    package let animation: AnimationSpec?
+    package let needsLayoutFeedback: Bool
+    package let didPublish: (@MainActor (_ published: Bool) -> Void)?
 
     package init(
         title: String, root: Element, controls: [UInt32: Control],
@@ -525,6 +525,29 @@ package enum PreviewAssets {
         return image?.variant(for: scale)?.path ?? path
     }
 
+    static var layoutSizes: [String: [Double]] {
+        let scale = PreviewPreferences.displayScale
+        return decoded.withLock { index in
+            guard let index else { return [:] }
+            var sizes: [String: [Double]] = [:]
+            func add(_ catalog: Catalog, prefix: String) {
+                for (name, image) in catalog.names {
+                    let selected = image.variant(for: scale) ?? image
+                    sizes[prefix + name] = [selected.width, selected.height]
+                    sizes[image.path] = [image.width, image.height]
+                    for variant in image.variants ?? [] {
+                        sizes[variant.path] = [variant.width, variant.height]
+                    }
+                }
+            }
+            add(index.app, prefix: appPrefix)
+            for (directory, bundle) in index.bundles {
+                add(bundle, prefix: bundlePrefix + directory + "/")
+            }
+            return sizes
+        }
+    }
+
     fileprivate static func configure(_ input: Data) throws {
         let images = try JSONDecoder().decode(ImageIndex.self, from: input)
         decoded.withLock { $0 = images }
@@ -567,6 +590,15 @@ package enum PreviewFonts {
 
 @MainActor
 package enum Preview {
+    private struct EmbeddedContent {
+        let hasUIViews: Bool
+        let animation: AnimationSpec?
+        let didPublish: @MainActor (Bool) -> Void
+        let didUnmount: @MainActor () -> Void
+    }
+
+    private static var embedded: [UInt32: EmbeddedContent] = [:]
+    private static var nextEmbedded: [UInt32: EmbeddedContent] = [:]
     private static var nextViewID: UInt32 = 1
     private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
     private static var geometry: [UInt32: PreviewGeometry] = [:]
@@ -586,6 +618,14 @@ package enum Preview {
 
     package static func uiViewProposal(_ id: UInt32) -> UIViewProposal? {
         uiViewProposals[id]
+    }
+
+    package static func stageEmbedded(
+        _ id: UInt32, hasUIViews: Bool, animation: AnimationSpec?,
+        didPublish: @escaping @MainActor (Bool) -> Void, didUnmount: @escaping @MainActor () -> Void
+    ) {
+        nextEmbedded[id] = EmbeddedContent(hasUIViews: hasUIViews, animation: animation,
+                                           didPublish: didPublish, didUnmount: didUnmount)
     }
 
     package static func geometry(_ id: UInt32) -> PreviewGeometry? {
@@ -608,6 +648,8 @@ package enum Preview {
     }()
 
     package static func open(_ render: @escaping @MainActor (CGSize) throws -> Screen) {
+        for content in embedded.values { content.didUnmount() }
+        embedded = [:]
         self.render = render
         controls = [:]
         uiViewProposals = [:]
@@ -618,13 +660,17 @@ package enum Preview {
 
     fileprivate static func publish(onlyIfChanged: Bool = false) -> Int32 {
         do {
+            nextEmbedded.removeAll(keepingCapacity: true)
+            defer { nextEmbedded.removeAll(keepingCapacity: true) }
             guard let render else { throw PreviewFailure("The app did not open a window.") }
             PreviewRemoteImages.beginFrame()
             PreviewBitmaps.beginFrame()
             let screen = try render(viewport)
             let bitmaps = PreviewBitmaps.finishFrame()
             var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages)
-            if screen.needsLayoutFeedback { frame.needsLayoutFeedback = true }
+            if screen.needsLayoutFeedback || nextEmbedded.values.contains(where: \.hasUIViews) {
+                frame.needsLayoutFeedback = true
+            }
             frame.remoteImages = PreviewRemoteImages.finishFrame()
             frame.bitmapIDs = bitmaps.ids
             frame.httpRequests = PreviewHTTP.requests()
@@ -637,14 +683,17 @@ package enum Preview {
             let data = try encoder.encode(frame)
             let published = !onlyIfChanged || data != lastPublished
             if published {
-                frame.animation = screen.animation
+                frame.animation = screen.animation ?? nextEmbedded.keys.sorted().lazy.compactMap { nextEmbedded[$0]?.animation }.first
                 frame.bitmapUploads = bitmaps.uploads
                 let message = frame.animation == nil && frame.bitmapUploads == nil ? data : try encoder.encode(frame)
                 guard send(message) else { return -1 }
                 lastPublished = data
             }
             controls = screen.controls
+            for (id, content) in embedded where nextEmbedded[id] == nil { content.didUnmount() }
+            embedded = nextEmbedded
             screen.didPublish?(published)
+            for content in embedded.values { content.didPublish(published) }
             return 0
         } catch {
             return failure(String(describing: error))
