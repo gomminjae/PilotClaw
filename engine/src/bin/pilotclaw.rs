@@ -891,6 +891,9 @@ finally:
             .map(|module| (module, format!("Modules/{}", module.name), false))
             .collect::<Vec<_>>();
         modules.push((&sources.app, "App".into(), true));
+        let use_network_shim = modules
+            .iter()
+            .all(|(module, _, _)| module.name != "Network");
         let mut declarations = Vec::new();
         if static_kingfisher {
             // The facade preserves both imports and module-qualified lookups.
@@ -929,6 +932,9 @@ finally:
                 r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
                 r#".product(name: "SwiftData", package: "ios")"#.to_owned(),
             ];
+            if use_network_shim {
+                dependencies.push(r#".product(name: "Network", package: "network")"#.to_owned());
+            }
             if static_kingfisher
                 && *executable
                 && !module.dependencies.iter().any(|name| name == "Kingfisher")
@@ -968,14 +974,25 @@ finally:
                 serde_json::to_string(relative)?,
             ));
         }
-        let sdk_path = workspace.join("ios");
-        let sdk_path = sdk_path
-            .to_str()
-            .ok_or("The PilotClaw directory must be valid UTF-8")?;
-        if sdk_path.chars().any(char::is_control) {
-            return Err("The PilotClaw directory contains a control character.".into());
+        let ios = workspace.join("ios");
+        let mut packages = vec![ios.clone()];
+        // SwiftPM reserves target names even for products the app does not use.
+        if use_network_shim {
+            packages.push(ios.join("Network"));
         }
-        let sdk_path = serde_json::to_string(sdk_path)?;
+        let packages = packages
+            .iter()
+            .map(|path| -> Result<String> {
+                let path = path
+                    .to_str()
+                    .ok_or("The PilotClaw directory must be valid UTF-8")?;
+                if path.chars().any(char::is_control) {
+                    return Err("The PilotClaw directory contains a control character.".into());
+                }
+                Ok(format!(".package(path: {})", serde_json::to_string(path)?))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
         let app_module = serde_json::to_string(&sources.app.name)?;
         let declarations = declarations.join(",\n        ");
         fs::write(
@@ -986,7 +1003,7 @@ import PackageDescription
 let package = Package(
     name: "PilotClawApp",
     products: [.executable(name: "PilotClawApp", targets: [{app_module}])],
-    dependencies: [.package(path: {sdk_path})],
+    dependencies: [{packages}],
     targets: [
         {declarations}
     ]
@@ -1061,6 +1078,8 @@ let package = Package(
                 "--export=pilotclaw_app_receive_http",
                 "-Xlinker",
                 "--export=pilotclaw_app_set_preferences",
+                "-Xlinker",
+                "--export=pilotclaw_app_set_connectivity",
                 "-Xlinker",
                 "--export=pilotclaw_app_tap",
                 "-Xlinker",
