@@ -83,6 +83,7 @@ try {
     const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
         wasi_snapshot_preview1: stdioImports(wasi.wasiImport, () => app.exports.memory),
         pilotclaw_tasks: scheduler.imports,
+        pilotclaw_http: { acknowledge() { throw new Error('HTTP streams need the browser preview.'); } },
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();

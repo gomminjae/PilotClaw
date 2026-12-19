@@ -832,6 +832,12 @@ finally:
                 r#".product(name: "QuartzCore", package: "ios")"#.to_owned(),
                 r#".product(name: "ImageIO", package: "ios")"#.to_owned(),
                 r#".product(name: "Combine", package: "ios")"#.to_owned(),
+                r#".product(name: "PilotClawFoundation", package: "ios")"#.to_owned(),
+                r#".product(name: "FoundationNetworking", package: "ios")"#.to_owned(),
+                r#".product(name: "ObjectiveC", package: "ios")"#.to_owned(),
+                r#".product(name: "Security", package: "ios")"#.to_owned(),
+                r#".product(name: "os", package: "ios")"#.to_owned(),
+                r#".product(name: "OSLog", package: "ios")"#.to_owned(),
                 r#".product(name: "Dispatch", package: "ios", moduleAliases: ["PilotClawDispatch": "Dispatch"])"#.to_owned(),
             ];
             if static_kingfisher
@@ -853,13 +859,16 @@ finally:
             } else {
                 "target"
             };
-            // Apple's Foundation exposes Dispatch to each importing file. The
-            // WASI SDK's Foundation is already built, so supply Dispatch in
-            // the generated targets without replacing Foundation or editing sources.
+            // Supply the preview-only Foundation APIs through generated WASI
+            // targets so existing source can keep its Apple imports.
             declarations.push(format!(
                 r#".{kind}(name: {}, dependencies: [{}], path: {}, swiftSettings: [
                     .swiftLanguageMode({}),
-                    .unsafeFlags(["-Xfrontend", "-import-module", "-Xfrontend", "Dispatch"], .when(platforms: [.wasi]))
+                    .unsafeFlags([
+                        "-Xfrontend", "-import-module", "-Xfrontend", "Dispatch",
+                        "-Xfrontend", "-import-module", "-Xfrontend", "PilotClawFoundation",
+                        "-Xfrontend", "-import-module", "-Xfrontend", "FoundationNetworking"
+                    ], .when(platforms: [.wasi]))
                 ])"#,
                 serde_json::to_string(&module.name)?,
                 dependencies.join(", "),
@@ -921,6 +930,8 @@ let package = Package(
                 "-mexec-model=reactor",
                 "-Xlinker",
                 "--export=__main_argc_argv",
+                "-Xlinker",
+                "--export=pilotclaw_app_receive_http",
                 "-Xlinker",
                 "--export=pilotclaw_app_mount",
                 "-Xlinker",

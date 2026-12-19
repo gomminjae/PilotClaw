@@ -1,4 +1,29 @@
 const appBundle = "App.app";
+const logPrefix = "PILOTCLAW_LOG ";
+const consoleMethods = new Map([
+  ["trace", "debug"], ["debug", "debug"], ["info", "info"],
+  ["default", "log"], ["notice", "log"], ["warning", "warn"],
+  ["error", "error"], ["critical", "error"], ["fault", "error"],
+]);
+
+function guestStderr(line) {
+  if (line.startsWith(logPrefix)) {
+    let entry;
+    try {
+      entry = JSON.parse(line.slice(logPrefix.length));
+    } catch {
+      // Fall through to the ordinary stderr handler for malformed records.
+    }
+    const { level, subsystem, category, message } = entry ?? {};
+    const method = consoleMethods.get(level);
+    if (method && [subsystem, category, message].every((value) => typeof value === "string")) {
+      // Keep guest text out of the console format string.
+      console[method]("%s", message, { level, subsystem, category });
+      return;
+    }
+  }
+  console.error(line);
+}
 
 async function fetchBundleFiles(directory, filenames) {
   return Promise.all(filenames.map(async (path) => {
@@ -31,7 +56,7 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
       if (line.startsWith(framePrefix)) frame = line.slice(framePrefix.length);
       else if (line) console.debug(line);
     }),
-    ConsoleStdout.lineBuffered((line) => { console.error(line); }),
+    ConsoleStdout.lineBuffered(guestStderr),
   ];
   const args = [];
   if (resources) {

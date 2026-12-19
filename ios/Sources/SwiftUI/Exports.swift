@@ -4,6 +4,8 @@
 import Combine
 @_exported import typealias Combine.Published
 @_exported import UIKit
+@_exported import class Foundation.NotificationCenter
+@_exported import struct Foundation.Notification
 
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject

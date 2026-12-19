@@ -2,10 +2,13 @@
 @_exported import Foundation
 @_exported import QuartzCore
 import CoreGraphics
+import ObjectiveC
 import PilotClawRuntime
 
 @MainActor
-open class UIResponder {
+open class UIResponder: ObjectAssociationOwner {
+    package var objectAssociations = ObjectAssociations()
+
     public required init() {}
 }
 
