@@ -64,34 +64,7 @@ try:
 finally:
     shutil.rmtree(directory, ignore_errors=True)
 "#;
-    const PROBE: &str = r#"
-import { fstatSync, readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { WASI } from 'node:wasi';
-
-const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
-const scheduler = createTaskScheduler(() => {});
-try {
-    const wasi = new WASI({
-        version: 'preview1',
-        args: ['/App.app/App.wasm'],
-        preopens: { '/App.app': process.argv[3] },
-    });
-    const app = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[1])), {
-        ...wasi.getImportObject(), pilotclaw_tasks: scheduler.imports
-    });
-    wasi.initialize(app);
-    app.exports.pilotclaw_app_install_executors();
-    if (app.exports.pilotclaw_app_set_images(fstatSync(0).size) !== 0) {
-        process.exitCode = 1;
-    } else {
-        app.exports.__main_argc_argv(0, 0);
-        if (app.exports.pilotclaw_app_mount(320, 420) !== 0) process.exitCode = 1;
-    }
-} finally {
-    scheduler.dispose();
-}
-"#;
+    const PROBE: &str = include_str!("cli/first-screen.mjs");
 
     #[derive(Deserialize)]
     struct Manifest {
@@ -1033,6 +1006,14 @@ let package = Package(
             .arg(bundle)
             .stdin(fs::File::open(index)?)
             .output()?;
+        if output.status.code().is_none() {
+            return Err(format!(
+                "iOS app could not render its first screen. Node terminated with {}.\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let frames: Vec<Value> = stdout
             .lines()
