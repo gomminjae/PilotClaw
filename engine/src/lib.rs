@@ -5,7 +5,8 @@ use std::{borrow::Cow, collections::HashSet};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod layout;
-#[cfg(any(test, target_arch = "wasm32"))]
+pub use layout::safe_area::{SafeAreaInsets, SafeAreaRegions};
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 mod motion;
 pub mod raster;
 
@@ -20,7 +21,7 @@ pub enum Role {
     TextField,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum GestureSpec {
     Drag {
@@ -45,7 +46,7 @@ enum GestureSpec {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum GesturePriority {
     Normal,
@@ -54,6 +55,7 @@ enum GesturePriority {
     Passive,
 }
 
+#[derive(Clone)]
 struct GestureRegion {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     spec: GestureSpec,
@@ -107,6 +109,8 @@ struct ScrollViewport {
     content_height: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<ScrollPosition>,
+    #[serde(skip_serializing_if = "is_false")]
+    hit_testing_disabled: bool,
     #[serde(skip)]
     offset: ScrollOffset,
 }
@@ -139,20 +143,59 @@ pub struct Scene {
     #[serde(skip)]
     scroll_viewports: Vec<ScrollViewport>,
     #[serde(skip)]
-    clip_events: Vec<(usize, ClipEvent)>,
+    paint_events: Vec<(usize, PaintEvent)>,
+    #[serde(skip)]
+    opacities: Vec<motion::OpacityGroup>,
+    #[serde(skip)]
+    animation_scopes: Vec<motion::AnimationScope>,
+    #[serde(skip)]
+    transitions: Vec<motion::TransitionGroup>,
     #[serde(skip)]
     ui_view_proposals: Vec<UIViewProposal>,
+    #[serde(skip)]
+    geometry_readers: Vec<PlacedGeometry>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-enum ClipEvent {
-    Begin {
+#[derive(Clone)]
+enum PaintEvent {
+    BeginClip {
         id: Option<u32>,
         bounds: Bounds,
+        #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
         shape: ShapeSpec,
         scroll_index: Option<usize>,
+        scope: Option<usize>,
+        translation: ScrollOffset,
     },
-    End,
+    EndClip,
+    BeginGroup(PaintGroup),
+    EndGroup,
+}
+
+#[derive(Clone, Copy)]
+enum PaintGroup {
+    Opacity(usize),
+    Transition(usize),
+}
+
+impl Scene {
+    fn paint_opacity(&self, group: PaintGroup) -> f32 {
+        match group {
+            PaintGroup::Opacity(index) => self.opacities[index].value as f32,
+            PaintGroup::Transition(index) => self.transitions[index].effect.opacity,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn overlay_opacity(&self, mut group: Option<usize>) -> Option<f64> {
+        let mut opacity = 1.0;
+        while let Some(index) = group {
+            let layer = &self.opacities[index];
+            opacity *= layer.value;
+            group = layer.parent;
+        }
+        (opacity < 1.0).then_some(opacity)
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -166,12 +209,15 @@ struct ShapeSpec {
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Clone)]
 struct PaintShape {
     spec: ShapeSpec,
     stroke: Option<StrokeSpec>,
+    animatable_fill: bool,
+    animated_fill: Option<motion::FillColor>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct StrokeSpec {
     width: f64,
@@ -182,7 +228,7 @@ struct StrokeSpec {
     phase: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeCap {
     Butt,
@@ -190,7 +236,7 @@ enum StrokeCap {
     Square,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum StrokeJoin {
     Miter,
@@ -198,13 +244,25 @@ enum StrokeJoin {
     Bevel,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: u32,
     pub bounds: Bounds,
     #[serde(skip)]
     label_bounds: Option<Bounds>,
+    #[serde(skip)]
+    scope: Option<usize>,
+    #[serde(skip)]
+    opacity_group: Option<usize>,
+    #[serde(
+        rename = "overlayOpacity",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    overlay_opacity: Option<f64>,
+    #[serde(skip)]
+    translation: ScrollOffset,
     pub rgb: [u8; 3],
     pub alpha: Option<u8>,
     pub ink: Option<[u8; 3]>,
@@ -248,7 +306,7 @@ pub struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
     #[serde(skip)]
-    shaped_label: ShapedLabel,
+    shaped_label: std::sync::Arc<ShapedLabel>,
     #[serde(skip)]
     shape: Option<PaintShape>,
 }
@@ -258,6 +316,26 @@ struct UIViewProposal {
     id: u32,
     width: Option<f64>,
     height: Option<f64>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlacedGeometry {
+    id: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    safe_area_insets: SafeAreaInsets,
+    #[serde(skip)]
+    scroll_index: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LayoutFeedback<'a> {
+    ui_views: &'a [UIViewProposal],
+    geometry: Vec<PlacedGeometry>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -307,7 +385,25 @@ impl Scene {
         images: &raster::ImageResources,
         fonts: &FontResources,
     ) -> Result<Self, String> {
-        layout::layout(json, width, height, images, fonts)?.validate()
+        Self::from_tree_with_safe_area(
+            json,
+            width,
+            height,
+            images,
+            fonts,
+            SafeAreaRegions::default(),
+        )
+    }
+
+    pub fn from_tree_with_safe_area(
+        json: &str,
+        width: u16,
+        height: u16,
+        images: &raster::ImageResources,
+        fonts: &FontResources,
+        regions: SafeAreaRegions,
+    ) -> Result<Self, String> {
+        layout::layout(json, width, height, images, fonts, regions)?.validate()
     }
 
     fn validate(self) -> Result<Self, String> {
@@ -360,6 +456,30 @@ impl Scene {
         cumulative
     }
 
+    pub fn layout_feedback_json(&self) -> Result<String, serde_json::Error> {
+        let offsets = if self.geometry_readers.is_empty() {
+            Vec::new()
+        } else {
+            self.scroll_offsets()
+        };
+        let geometry = self
+            .geometry_readers
+            .iter()
+            .map(|reader| {
+                let offset = viewport_offset(&offsets, reader.scroll_index);
+                PlacedGeometry {
+                    x: reader.x - offset.x,
+                    y: reader.y - offset.y,
+                    ..*reader
+                }
+            })
+            .collect();
+        serde_json::to_string(&LayoutFeedback {
+            ui_views: &self.ui_view_proposals,
+            geometry,
+        })
+    }
+
     pub fn hit_test(&self, x: f64, y: f64) -> Option<u32> {
         let offsets = self.scroll_offsets();
         // The last painted node is on top.
@@ -383,13 +503,22 @@ impl Scene {
                 }
 
                 let offset = viewport_offset(&offsets, node.scroll_index);
-                node.bounds.contains(x + offset.x, y + offset.y)
+                node.visual_bounds().contains(x + offset.x, y + offset.y)
             })
             .and_then(|node| node.enabled.then_some(node.id))
     }
 }
 
 impl Node {
+    fn rgba(&self) -> [u8; 4] {
+        let [red, green, blue] = self.rgb;
+        [red, green, blue, self.alpha.unwrap_or(255)]
+    }
+
+    fn visual_bounds(&self) -> Bounds {
+        self.bounds.translated(self.translation)
+    }
+
     fn new(id: u32, label: String, role: Role, enabled: bool) -> Self {
         let rgb = match role {
             Role::Text => [0, 0, 0],
@@ -419,7 +548,11 @@ impl Node {
             image: None,
             bounds: Bounds::default(),
             label_bounds: None,
-            shaped_label: ShapedLabel::default(),
+            scope: None,
+            opacity_group: None,
+            overlay_opacity: None,
+            translation: ScrollOffset::default(),
+            shaped_label: Default::default(),
             shape: None,
         }
     }
@@ -449,11 +582,20 @@ impl Node {
             ),
             _ => Cow::Borrowed(label),
         };
-        self.shaped_label = shape_with_style(&display, style, fonts);
+        self.shaped_label = shape_with_style(&display, style, fonts).into();
     }
 }
 
 impl Bounds {
+    fn translated(self, offset: ScrollOffset) -> Self {
+        Self {
+            left: self.left + offset.x,
+            top: self.top + offset.y,
+            right: self.right + offset.x,
+            bottom: self.bottom + offset.y,
+        }
+    }
+
     fn is_valid(&self) -> bool {
         [self.left, self.top, self.right, self.bottom]
             .into_iter()
@@ -475,6 +617,37 @@ mod tests {
         text::{FontResources, LabelFont},
     };
     use serde_json::json;
+
+    #[test]
+    fn geometry_feedback_uses_placement_and_composes_scroll_offsets() {
+        let reader = json!({"geometryReader": {
+            "id": 7,
+            "children": [{"positioned": {"width": 500, "height": 500, "children": []}}]
+        }});
+        let tree = json!({"scroll": {
+            "id": 1, "axis": "vertical", "position": {"revision": 1, "x": 0, "y": 30},
+            "child": {"positioned": {"width": 100, "height": 200, "children": [{
+                "x": 10, "y": 60, "width": 80, "height": 35,
+                "element": {"scroll": {
+                    "id": 2, "axis": "horizontal", "position": {"revision": 1, "x": 15, "y": 0},
+                    "child": {"stack": {"axis": "horizontal", "alignment": "start", "spacing": 0,
+                        "children": [reader, {"positioned": {"width": 180, "height": 35, "children": []}}]
+                    }}
+                }}
+            }]}}
+        }});
+        let scene = Scene::from_tree(&tree.to_string(), 100, 100).unwrap();
+        let feedback: serde_json::Value =
+            serde_json::from_str(&scene.layout_feedback_json().unwrap()).unwrap();
+        assert_eq!(
+            feedback,
+            json!({
+                "uiViews": [],
+                "geometry": [{"id": 7, "x": -5.0, "y": 30.0, "width": 10.0, "height": 35.0,
+                    "safeAreaInsets": {"top": 0.0, "leading": 0.0, "bottom": 0.0, "trailing": 0.0}}]
+            })
+        );
+    }
 
     #[test]
     fn mixed_text_uses_the_canvas_advance_for_swiftui_and_uikit() {
@@ -696,7 +869,7 @@ mod tests {
         let [
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     bounds: outer,
                     scroll_index: None,
                     ..
@@ -704,22 +877,22 @@ mod tests {
             ),
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     scroll_index: None, ..
                 },
             ),
             (
                 0,
-                super::ClipEvent::Begin {
+                super::PaintEvent::BeginClip {
                     bounds: inner,
                     scroll_index: Some(0),
                     ..
                 },
             ),
-            (2, super::ClipEvent::End),
-            (2, super::ClipEvent::End),
-            (2, super::ClipEvent::End),
-        ] = scene.clip_events.as_slice()
+            (2, super::PaintEvent::EndClip),
+            (2, super::PaintEvent::EndClip),
+            (2, super::PaintEvent::EndClip),
+        ] = scene.paint_events.as_slice()
         else {
             panic!("expected a stationary clip around the two scrolling controls");
         };

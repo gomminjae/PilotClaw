@@ -109,6 +109,12 @@ SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-layout 8017
 ```
 
+In a `GeometryReader` builder, `proxy.size` is the reader's laid-out size in points. The reader takes the proposed length on each finite axis and uses a 10-point ideal length on an unspecified axis, such as the scrolling axis inside a `ScrollView`. Its content starts at the top-leading corner. `frame(in: .local)` uses a zero origin. `frame(in: .global)` uses the preview's origin and includes ancestor placement and scroll offsets.
+
+`proxy.safeAreaInsets` reports the reader's laid-out safe area. An explicit environment override takes precedence. Geometry builders receive layout frames, with animation interpolating the presentation separately. See the [geometry reader example and compatibility checks](examples/ios-geometry-reader/README.md).
+
+Use `.ignoresSafeArea` or `.edgesIgnoringSafeArea` to extend content into selected safe-area edges and `.safeAreaInset` to reserve edge space. The browser preview accepts container insets in logical points through `safeArea=top,leading,bottom,trailing`. The default browser host supplies zero system and keyboard insets. See the [asymmetric safe-area fixture and native measurements](examples/ios-safe-area/README.md).
+
 For a standalone preview, place PNG and JPEG files under `Resources/` in the app source directory. Use `Image("cover")` for an unambiguous asset name or `Image(resource: "cover.png")` to name a file explicitly. Images use their intrinsic dimensions and preserve transparency. Use `.resizable().frame(width:height:)` when the image should fill a fixed size. Use `.scaledToFit()` to preserve its proportions inside a different-sized frame. The image resources ship with both `run` and `export`.
 
 ```sh
@@ -187,6 +193,20 @@ Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to an
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
+```
+
+Use `.opacity(_:)` to fade a view. PilotClaw composites canvas content in the modified subtree as a layer, and nested layers multiply. Use `withAnimation` or an enclosing `.animation(_:value:)` to interpolate changes. A fully transparent view keeps its layout and accessibility elements and lets pointer events pass through. [Apple opacity documentation](https://developer.apple.com/documentation/swiftui/view/opacity%28_%3A%29)
+
+SwiftUI browser previews animate insertion and removal with `.transition(.opacity)` and `.transition(.move(edge:))`. Combine them with `.combined(with:)`. Use `withAnimation` or attach `.animation(_:value:)` to a container that remains present when its children change. Removed views leave hit testing and accessibility immediately, while the renderer finishes drawing their transition. [Apple SwiftUI transitions](https://developer.apple.com/documentation/swiftui/anytransition)
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-transitions 8134
+```
+
+An animated update can also change the solid `.fill(Color)` of a retained SwiftUI shape. The preview interpolates the fill and alpha together in Oklab. A new target starts from the onscreen color if the fill is already animating. The same animation scopes and timing curves apply to the fill and the shape's geometry.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-paint-animation 8160
 ```
 
 Read the browser's motion preference through `@Environment(\.accessibilityReduceMotion)`. SwiftUI updates when the preference changes, so views can adjust their own movement. Use `.accessibilityHidden(true)` to omit a view from accessibility and keyboard navigation while keeping its drawing and pointer interactions. [Apple accessibility modifiers](https://developer.apple.com/documentation/swiftui/view-accessibility)
@@ -306,6 +326,8 @@ Upload the entire export directory to your static host and point the blog's ifra
 
 Git worktrees of the same repository share the Rust Wasm build cache under `pilotclaw/wasm-target` in the Git common directory. When you switch worktrees, PilotClaw rebuilds its own crates and reuses compiled dependencies. With `CARGO_TARGET_DIR` set, PilotClaw uses its `pilotclaw-wasm` subdirectory instead.
 
+The preview CLI prepares the pinned SwiftOpenUI dependency and applies the patches in `ios/patches` in filename order. It caches the result under `ios/.build`. For a direct SwiftPM build, set `PILOTCLAW_SWIFTOPENUI_PATH` to the path printed by `python3 scripts/prepare_swift_open_ui.py`.
+
 Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `pilotclaw run` keeps only the files served by the preview until the server stops. `pilotclaw export` keeps the requested standalone output.
 
 ## Check app compatibility
@@ -314,7 +336,7 @@ Local Rust builds keep source line information for stack traces and disable incr
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/uikit-guests --json
 ```
 
-`compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
+`compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. The first-screen check and the browser each allow up to four feedback passes to resolve geometry readers and UIKit view proposals. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
 
 The [Apple framework compatibility baseline](examples/apple-framework-compat/README.md) compares Apple SDK type-checking with `compat --json` for Foundation, CoreGraphics, and Combine.
 

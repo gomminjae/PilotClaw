@@ -32,6 +32,7 @@ async function start(loadApp, embedded) {
     canvas[dimension] = size;
   }
   const { width, height } = canvas;
+  const containerSafeArea = query.get("safeArea");
   canvas.dataset.logicalWidth = width;
   canvas.dataset.logicalHeight = height;
   canvas.style.aspectRatio = `${width} / ${height}`;
@@ -44,6 +45,21 @@ async function start(loadApp, embedded) {
     engine = await BrowserEngine.create(canvas, window.devicePixelRatio);
   } catch (cause) {
     throw new Error("This preview needs a usable WebGPU device. Check that WebGPU is enabled in your browser.", { cause });
+  }
+  if (containerSafeArea !== null) {
+    const values = containerSafeArea.split(",");
+    if (values.length !== 4 || values.some((value) =>
+      value.trim() === "" || !Number.isFinite(Number(value)) || Number(value) < 0)) {
+      throw new Error("Preview safeArea must contain four nonnegative numbers in top,leading,bottom,trailing order.");
+    }
+    const [top, leading, bottom, trailing] = values.map(Number);
+    if (leading + trailing > width || top + bottom > height) {
+      throw new Error("Preview safeArea exceeds the viewport.");
+    }
+    engine.setSafeArea(JSON.stringify({
+      container: { top, leading, bottom, trailing },
+      keyboard: { top: 0, leading: 0, bottom: 0, trailing: 0 },
+    }));
   }
   const app = await loadApp(width, height, engine);
   const activeControls = new Map();
@@ -66,7 +82,7 @@ async function start(loadApp, embedded) {
       entry.reportedOffset = undefined;
     }
     const offsets = readScroll(scale);
-    engine.setScrollOffsets(JSON.stringify(offsets));
+    if (engine.setScrollOffsets(JSON.stringify(offsets))) app.onScrollGeometryChange?.();
     for (const [index, entry] of scrolling.entries()) {
       if (!entry.position) continue;
       const offset = offsets[index];
@@ -109,6 +125,7 @@ async function start(loadApp, embedded) {
         const entry = activeControls.get(node.id);
         if (entry && node.role !== "text") {
           setBounds(entry.input, node.bounds, layerFor(node));
+          if (node.role === "textField") entry.input.style.opacity = node.overlayOpacity ?? "";
         }
       }
       if (follows) frameRequest = requestAnimationFrame(animate);
@@ -306,6 +323,7 @@ function syncScrollViewports(specs, active, fixed, controls) {
     setBounds(viewport, bounds, upperLayer);
     viewport.toggleAttribute("data-scroll-x", contentWidth > width);
     viewport.toggleAttribute("data-scroll-y", contentHeight > height);
+    viewport.style.pointerEvents = spec.hitTestingDisabled ? "none" : "";
     content.style.width = `${100 * contentWidth / width}%`;
     content.style.height = `${100 * contentHeight / height}%`;
     Object.assign(layer, { left, top, width: contentWidth, height: contentHeight });
@@ -378,6 +396,7 @@ function syncControls(nodes, active, app, act, layerFor) {
     }
     if (node.role === "toggle") input.setAttribute("aria-checked", String(node.checked));
     if (node.role === "textField") {
+      input.style.opacity = node.overlayOpacity ?? "";
       input.setAttribute("aria-label", node.accessibilityLabel ?? node.label);
       input.placeholder = node.label;
       const ink = node.foreground;

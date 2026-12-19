@@ -851,6 +851,7 @@ dependencies = [
 name = "pilotclaw-engine"
 version = "0.1.0"
 dependencies = [
+ "color",
  "glifo",
  "image",
  "pilotclaw-layout",
