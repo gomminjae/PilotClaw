@@ -8,22 +8,31 @@ public struct Font: Equatable, Sendable {
     public typealias Weight = FontWeight
     public typealias Design = FontDesign
 
-    public enum TextStyle: Sendable {
+    public enum TextStyle: Equatable, Sendable {
         case largeTitle, title, title2, title3, headline, body, callout, subheadline, footnote, caption, caption2
 
-        fileprivate var size: CGFloat {
+        fileprivate var size: CGFloat { pointSize(for: .large) }
+
+        func scale(for size: DynamicTypeSize) -> CGFloat {
+            pointSize(for: size) / self.size
+        }
+
+        private func pointSize(for size: DynamicTypeSize) -> CGFloat {
+            // UIFont.preferredFont sizes measured on iOS 27.2 for the 12 content-size categories.
+            let points: [CGFloat]
             switch self {
-            case .largeTitle: 34
-            case .title: 28
-            case .title2: 22
-            case .title3: 20
-            case .headline, .body: 17
-            case .callout: 16
-            case .subheadline: 15
-            case .footnote: 13
-            case .caption: 12
-            case .caption2: 11
+            case .largeTitle: points = [31, 32, 33, 34, 36, 38, 40, 44, 48, 52, 56, 60]
+            case .title: points = [25, 26, 27, 28, 30, 32, 34, 38, 43, 48, 53, 58]
+            case .title2: points = [19, 20, 21, 22, 24, 26, 28, 34, 39, 44, 50, 56]
+            case .title3: points = [17, 18, 19, 20, 22, 24, 26, 31, 37, 43, 49, 55]
+            case .headline, .body: points = [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53]
+            case .callout: points = [13, 14, 15, 16, 18, 20, 22, 26, 32, 38, 44, 51]
+            case .subheadline: points = [12, 13, 14, 15, 17, 19, 21, 25, 30, 36, 42, 49]
+            case .footnote: points = [12, 12, 12, 13, 15, 17, 19, 23, 27, 33, 38, 44]
+            case .caption: points = [11, 11, 11, 12, 14, 16, 18, 22, 26, 32, 37, 43]
+            case .caption2: points = [11, 11, 11, 11, 13, 15, 17, 20, 24, 29, 34, 40]
             }
+            return points[size.metricIndex]
         }
     }
 
@@ -43,12 +52,17 @@ public struct Font: Equatable, Sendable {
     private let name: String?
     private let weightValue: UInt16?
     private let cascade: [String?]
+    private let relativeStyle: TextStyle?
 
-    private init(size: CGFloat, name: String? = nil, weight: UInt16? = nil, cascade: [String?] = []) {
+    private init(
+        size: CGFloat, name: String? = nil, weight: UInt16? = nil, cascade: [String?] = [],
+        relativeStyle: TextStyle? = nil
+    ) {
         self.size = size
         self.name = name
         self.weightValue = weight
         self.cascade = cascade
+        self.relativeStyle = relativeStyle
     }
 
     public init(_ font: UIFont) {
@@ -61,23 +75,25 @@ public struct Font: Equatable, Sendable {
     }
 
     public static func system(_ style: TextStyle, design: Design? = nil, weight: Weight? = nil) -> Self {
-        .system(size: style.size, weight: weight ?? (style == .headline ? .semibold : nil), design: design)
+        let weight = weight ?? (style == .headline ? .semibold : nil)
+        return Self(size: style.size, weight: weight?.previewNumber, relativeStyle: style)
     }
 
     public static func custom(_ name: String, size: CGFloat) -> Self {
-        Self(size: size, name: name)
+        .custom(name, size: size, relativeTo: .body)
     }
 
     public static func custom(_ name: String, fixedSize: CGFloat) -> Self {
-        .custom(name, size: fixedSize)
+        Self(size: fixedSize, name: name)
     }
 
     public static func custom(_ name: String, size: CGFloat, relativeTo textStyle: TextStyle) -> Self {
-        .custom(name, size: size)
+        Self(size: size, name: name, relativeStyle: textStyle)
     }
 
     public func weight(_ weight: Weight) -> Self {
-        Self(size: size, name: name, weight: weight.previewNumber, cascade: cascade)
+        Self(size: size, name: name, weight: weight.previewNumber, cascade: cascade,
+             relativeStyle: relativeStyle)
     }
 
     public func bold() -> Self { weight(.bold) }
@@ -100,9 +116,10 @@ public struct Font: Equatable, Sendable {
         }
     }
 
-    func renderSpec(weight: Weight?) -> FontSpec {
-        let size = size.isFinite && size > 0 ? size : TextStyle.body.size
-        return FontSpec(size: size, name: name, weight: weight?.previewNumber ?? weightValue,
+    func renderSpec(weight: Weight?, dynamicTypeSize: DynamicTypeSize) -> FontSpec {
+        let baseSize = size.isFinite && size > 0 ? size : TextStyle.body.size
+        let scale = relativeStyle?.scale(for: dynamicTypeSize) ?? 1
+        return FontSpec(size: baseSize * scale, name: name, weight: weight?.previewNumber ?? weightValue,
                         cascade: cascade)
     }
 }

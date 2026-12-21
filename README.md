@@ -231,7 +231,9 @@ PilotClaw uses the Swift language mode configured for each imported Xcode target
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-accessibility 8043
 ```
 
-SwiftUI text and text-labelled controls use font sizes and weights for both layout and drawing. Use `.font` on a view or a container, and `.fontWeight` or `.bold()` for weight. For a named font, add a licensed TTF or OTF file under `Resources/` or to the Xcode app target's Copy Bundle Resources phase. Use the font's PostScript name with `Font.custom` or `Font(UIFont(...))`. For native iOS, register the font in `UIAppFonts`. The preview uses the default Dynamic Type size, an open-source system face, and a Hangul fallback for faces without Korean glyphs. [Apple custom fonts](https://developer.apple.com/documentation/swiftui/applying-custom-fonts-to-text)
+SwiftUI text and text-labelled controls use font sizes and weights for both layout and drawing. Use `.font` on a view or a container, and `.fontWeight` or `.bold()` for weight. For a named font, add a licensed TTF or OTF file under `Resources/` or to the Xcode app target's Copy Bundle Resources phase. Use the font's PostScript name with `Font.custom` or `Font(UIFont(...))`. For native iOS, register the font in `UIAppFonts`. The preview uses an open-source system face and a Hangul fallback for faces without Korean glyphs. [Apple custom fonts](https://developer.apple.com/documentation/swiftui/applying-custom-fonts-to-text)
+
+SwiftUI text styles, relative custom fonts, and `@ScaledMetric` follow the Dynamic Type size. Use `@Environment(\.dynamicTypeSize)` to read it and `.dynamicTypeSize(_:)` to set or constrain it in a subtree. The preview starts at `.large`. Add `dynamicTypeSize=accessibility2` to a live or exported preview URL to try a larger size. Numeric system fonts and `Font.custom(_:fixedSize:)` keep their point sizes. [Dynamic Type preview](examples/ios-dynamic-type/DynamicTypeApp.swift)
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-fonts 8028
