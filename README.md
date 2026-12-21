@@ -105,6 +105,8 @@ Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `
 
 Use `SecureField(_:text:)` for masked text entry. The preview binds a browser password input and masks the canvas value when focus moves away. [Secure field preview](examples/ios-secure-field/SecureFieldApp.swift)
 
+Use `.keyboardType(_:)` and `.submitLabel(_:)` to provide browser keyboard hints. Press Enter in a SwiftUI text or secure field to trigger `.onSubmit`. Apply `.submitScope()` to limit the action to its subtree. [Keyboard submission preview](examples/ios-keyboard-submit/KeyboardApp.swift)
+
 SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`. Put a frame inside a button label to size the visible control. For an interactive preview at a different logical size, append `width` and `height` to the preview URL, for example `/?app=ios&width=560&height=240`.
 
 ```sh
