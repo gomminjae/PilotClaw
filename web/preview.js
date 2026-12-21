@@ -534,7 +534,7 @@ function syncControls(nodes, active, app, act, layerFor) {
     }
     if (field || picker) {
       const type = node.secure ? "password" : "text";
-      if (node.role === "textField" && input.type !== type) input.type = type;
+      if (node.role === "textField" && input.getAttribute("type") !== type) input.type = type;
       input.style.opacity = node.overlayOpacity ?? "";
       if (picker) {
         const options = node.options ?? [];
