@@ -205,6 +205,19 @@ SwiftUI `.onReceive` subscribes to Combine publishers with `Failure == Never`. A
 
 SwiftUI previews honor foreground and solid color background modifiers, including opacity. Nested foreground colors take precedence and backgrounds follow the modified view bounds. See [the color preview](examples/ios-colors/ColorsApp.swift).
 
+Use native SwiftUI spellings such as `.background(.ultraThinMaterial)` or `.background(.regularMaterial, in: .capsule)`. The browser draws the five material thicknesses and `Material.bar` with different translucencies in light and dark appearance. Rectangular material backgrounds can extend their paint into selected safe-area edges while the content keeps its layout. [Apple Material](https://developer.apple.com/documentation/swiftui/material/)
+
+For iOS 26 and later source, `.glassEffect()` draws regular glass in a capsule. Choose `.clear` for a lighter surface, `.identity` for no effect, and `.tint(_:)` to add color. The browser uses its own translucent gradients and rim lighting. Material and glass use the existing rectangle, rounded rectangle, circle, and capsule paths. Other shapes use the view's rectangular bounds. [Apple Liquid Glass](https://developer.apple.com/documentation/SwiftUI/Applying-Liquid-Glass-to-custom-views)
+
+Backdrop blur, refraction, and vibrancy are outside the browser renderer's scope. `GlassEffectContainer`, `.glassEffectID`, `.glassEffectUnion`, and `.glassEffectTransition` let the same source compile in the browser, where surfaces render independently without merging or morphing. `.interactive()` keeps the browser surface static. The wrapped view provides hit testing, keyboard focus, and accessibility.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+  run examples/ios-material-effects 8955
+```
+
+Open the [material and glass preview](http://127.0.0.1:8955/?app=ios) to compare the surfaces over two background colors. Tap **Add** or **Behind** to update their counters, or enter a name. [Sample source](examples/ios-material-effects/MaterialEffectsApp.swift)
+
 Use `Canvas` with solid `GraphicsContext` fills and strokes to draw vector paths. The renderer supports rectangles, ellipses, lines, cubic curves, and arcs from `Path`. Drawing follows the context transform and opacity and is clipped to the canvas. [Canvas preview](examples/ios-canvas/CanvasApp.swift)
 
 `Rectangle`, `RoundedRectangle`, and `Circle` support solid fills, strokes, inset borders, and clipping. Use `background` and `overlay` to layer shapes around a view. Use `clipShape`, `clipped`, or `cornerRadius` at the point where the clip should take effect. See [the shapes preview](examples/ios-shapes/ShapesApp.swift).

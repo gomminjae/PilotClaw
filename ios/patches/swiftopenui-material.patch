@@ -1,0 +1,51 @@
+--- a/Sources/SwiftOpenUI/Modifiers/ShapeStyles.swift
++++ b/Sources/SwiftOpenUI/Modifiers/ShapeStyles.swift
+@@ -26,29 +26,43 @@
+ }
+
+ public struct Material: Sendable, Equatable {
+-    public enum Kind: Sendable, Equatable { case regular, thin, thick }
++    public enum Kind: Sendable, Equatable { case ultraThin, thin, regular, thick, ultraThick, bar }
+     public let kind: Kind
+
+-    public static let regularMaterial = Material(kind: .regular)
+-    public static let thinMaterial = Material(kind: .thin)
+-    public static let thickMaterial = Material(kind: .thick)
++    public static let ultraThin = Material(kind: .ultraThin)
++    public static let thin = Material(kind: .thin)
++    public static let regular = Material(kind: .regular)
++    public static let thick = Material(kind: .thick)
++    public static let ultraThick = Material(kind: .ultraThick)
++    public static let bar = Material(kind: .bar)
++
++    public static let ultraThinMaterial = ultraThin
++    public static let thinMaterial = thin
++    public static let regularMaterial = regular
++    public static let thickMaterial = thick
++    public static let ultraThickMaterial = ultraThick
+
+     /// Flat-color approximation (no translucency/blur).
+     public var approximatedColor: Color {
+         switch kind {
+-        case .regular: return Color(red: 0.97, green: 0.97, blue: 0.98)
++        case .ultraThin: return Color(red: 0.99, green: 0.99, blue: 1)
++        case .regular, .bar: return Color(red: 0.97, green: 0.97, blue: 0.98)
+         case .thin:    return Color(red: 0.98, green: 0.98, blue: 0.99)
+         case .thick:   return Color(red: 0.94, green: 0.94, blue: 0.95)
++        case .ultraThick: return Color(red: 0.92, green: 0.92, blue: 0.93)
+         }
+     }
+ }
+
+ extension View {
++#if !os(WASI)
+     /// `.background(.regularMaterial, in: shape)` — approximated as a flat
+     /// shape fill behind the content.
+     public func background<S: Shape>(_ material: Material, in shape: S) -> BackgroundView<Self, FilledShape<S>> {
+         background(shape.fill(material.approximatedColor))
+     }
++
++#endif
+
+     /// `.background(.quaternary, in: shape)` — approximated as a flat
+     /// shape fill behind the content.

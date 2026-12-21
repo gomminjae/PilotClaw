@@ -12,7 +12,7 @@ use vello_gpu::{
     Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources,
     Scene as DrawScene, TextureBindings, TextureId, TextureRegion,
     kurbo::{Affine, Arc as PathArc, BezPath, Cap, Ellipse, Join, PathEl, Rect, Shape, Stroke},
-    peniko::{BlendMode, Blob, Color, Compose, Fill, FontData, ImageSampler, Mix},
+    peniko::{BlendMode, Blob, Color, Compose, Fill, FontData, Gradient, ImageSampler, Mix},
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -22,9 +22,9 @@ use crate::layout::ButtonChrome;
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::shape::shape_path;
 use crate::{
-    AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, ProgressIndicator, Role,
-    SafeAreaRegions, Scene, ScrollOffset, StrokeCap, StrokeJoin, StrokeSpec, raster,
-    viewport_offset,
+    AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, PaintSurface,
+    ProgressIndicator, Role, SafeAreaRegions, Scene, ScrollOffset, StrokeCap, StrokeJoin,
+    StrokeSpec, SurfaceStyle, raster, viewport_offset,
 };
 
 #[derive(serde::Serialize)]
@@ -924,6 +924,10 @@ impl BrowserEngine {
         if clip.is_zero_area() {
             return Ok(());
         }
+        if let Some(surface) = &node.surface {
+            draw_surface(drawing, rect, surface);
+            return Ok(());
+        }
         if let Some(commands) = &node.canvas {
             draw_canvas(drawing, rect, clip, commands, self.surface_transform());
             return Ok(());
@@ -1181,6 +1185,50 @@ fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {
     }
     drawing.set_stroke(renderer_stroke(stroke));
     drawing.stroke_path(&shape_path(bounds, shape.spec, inset));
+}
+
+fn draw_surface(drawing: &mut DrawScene, rect: Rect, surface: &PaintSurface) {
+    let path = shape_path(rect, surface.shape, 0.0);
+    match surface.style {
+        SurfaceStyle::Material { rgba: [r, g, b, a] } => {
+            drawing.set_paint(Color::from_rgba8(r, g, b, a));
+            drawing.fill_path(&path);
+        }
+        SurfaceStyle::Glass { dark, clear, tint } => {
+            let strength = if clear { 0.36 } else { 1.0 };
+            let (light, shade) = if dark {
+                (
+                    Color::from_rgba8(125, 151, 174, 104),
+                    Color::from_rgba8(19, 27, 41, 152),
+                )
+            } else {
+                (
+                    Color::from_rgba8(252, 255, 255, 147),
+                    Color::from_rgba8(204, 222, 239, 74),
+                )
+            };
+            let gradient = Gradient::new_linear(rect.origin(), (rect.x1, rect.y1));
+            drawing.push_clip_layer(&path);
+            drawing.set_paint(
+                gradient
+                    .clone()
+                    .with_stops([light, shade])
+                    .multiply_alpha(strength),
+            );
+            drawing.fill_rect(&rect);
+            if let Some([r, g, b, a]) = tint {
+                drawing.set_paint(Color::from_rgba8(r, g, b, a).multiply_alpha(0.48));
+                drawing.fill_rect(&rect);
+            }
+            drawing.set_paint(gradient.with_stops([
+                Color::from_rgba8(255, 255, 255, if dark { 142 } else { 211 }),
+                Color::from_rgba8(160, 187, 210, if dark { 64 } else { 105 }),
+            ]));
+            drawing.set_stroke(Stroke::new(2.0));
+            drawing.stroke_path(&path);
+            drawing.pop_layer();
+        }
+    }
 }
 
 fn renderer_stroke(stroke: &StrokeSpec) -> Stroke {

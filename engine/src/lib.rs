@@ -346,6 +346,27 @@ struct TextInputOptions {
     submit_action: Option<u32>,
 }
 
+#[derive(Clone)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct PaintSurface {
+    shape: ShapeSpec,
+    style: SurfaceStyle,
+}
+
+#[derive(Clone, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[serde(rename_all = "camelCase")]
+enum SurfaceStyle {
+    Material {
+        rgba: [u8; 4],
+    },
+    Glass {
+        dark: bool,
+        clear: bool,
+        tint: Option<[u8; 4]>,
+    },
+}
+
 #[derive(Clone, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct StrokeSpec {
@@ -493,6 +514,8 @@ pub struct Node {
     canvas: Option<Vec<canvas::CanvasCommand>>,
     #[serde(skip)]
     shape: Option<PaintShape>,
+    #[serde(skip)]
+    surface: Option<PaintSurface>,
     #[serde(skip)]
     progress_indicator: Option<ProgressIndicator>,
 }
@@ -883,6 +906,7 @@ impl Node {
             shaped_label: Default::default(),
             canvas: None,
             shape: None,
+            surface: None,
             progress_indicator: None,
         }
     }

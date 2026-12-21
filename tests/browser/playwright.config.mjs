@@ -59,6 +59,8 @@ export default defineConfig({
     previewProject("ios-shapes", 8018),
     previewProject("ios-canvas", 8953),
     previewProject("ios-canvas", 8954, { exported: true }),
+    previewProject("ios-material-effects", 8955),
+    previewProject("ios-material-effects", 8956, { exported: true }),
     previewProject("ios-offsets", 8039),
     previewProject("ios-offsets", 8040, { exported: true }),
     previewProject("ios-animation", 8041),
