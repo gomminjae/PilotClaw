@@ -60,6 +60,7 @@ final class Session {
     let uiWindow = UIWindow()
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
+    private var listStates: [ViewIdentity: PreviewListState] = [:]
     private var animationValues: [ViewIdentity: AnimationValue] = [:]
     private var navigationStacks: [ViewIdentity: NavigationStackState] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
@@ -85,7 +86,7 @@ final class Session {
         try uiWindow.prepareRootController()
         try mountUIKitViews()
         try uiWindow.flushControllerUpdates()
-        var render = Render(previousStorage: storage, previousIDs: controlIDs,
+        var render = Render(previousStorage: storage, previousIDs: controlIDs, previousLists: listStates,
                             previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
                             previousScrollReaders: scrollReaders,
                             previousAnimationValues: animationValues,
@@ -118,6 +119,7 @@ final class Session {
         observation = nextObservation
         storage = render.storage
         controlIDs = render.ids
+        listStates = render.lists
         animationValues = render.animationValues
         for (identity, stack) in navigationStacks where render.navigationStacks[identity] == nil {
             stack.activePage = nil
@@ -148,7 +150,7 @@ final class Session {
     }
 
     func measure(_ size: CGSize, environment: EnvironmentValues) throws -> CGSize {
-        var render = Render(previousStorage: storage, previousIDs: controlIDs,
+        var render = Render(previousStorage: storage, previousIDs: controlIDs, previousLists: listStates,
                             previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
                             previousScrollReaders: [:],
                             previousAnimationValues: [:], previousModals: [:], viewport: size,
@@ -501,22 +503,19 @@ extension BorderView: PreviewLayer {
 private protocol PreviewScroll {
     var axes: Axis { get }
     var scrollContent: any View { get }
-    var hasUIKitBacking: Bool { get }
 }
 
 extension ScrollView: PreviewScroll {
     fileprivate var scrollContent: any View { content }
-    fileprivate var hasUIKitBacking: Bool { true }
 }
 
-extension List: PreviewScroll {
-    fileprivate var hasUIKitBacking: Bool { false }
-    fileprivate var axes: Axis { .vertical }
-    fileprivate var scrollContent: any View {
-        VStack(alignment: .leading) { content }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .padding()
-    }
+@MainActor
+private protocol PreviewList {
+    var listContent: any View { get }
+}
+
+extension List: PreviewList {
+    fileprivate var listContent: any View { content }
 }
 
 @MainActor
@@ -734,6 +733,42 @@ private struct AnimationValue {
 }
 
 @MainActor
+private struct RowAction {
+    let button: any PreviewButton
+    let enabled: Bool
+    let environment: EnvironmentValues
+
+    func perform() {
+        guard enabled else { return }
+        withPreviewEnvironment(environment) { button.performPreviewAction() }
+    }
+}
+
+private struct RowActionGroup {
+    let edge: HorizontalEdge
+    let allowsFullSwipe: Bool
+    let actions: [RowAction]
+}
+
+@MainActor
+private final class ListRows {
+    let id: UInt32
+    let state: PreviewListState
+    var hasActions = false
+    var openRowRendered = false
+
+    init(id: UInt32, state: PreviewListState) {
+        self.id = id
+        self.state = state
+    }
+}
+
+@MainActor
+private final class RowActions {
+    var groups: [RowActionGroup] = []
+}
+
+@MainActor
 private protocol PreviewCustomModifier {
     var previewModifierState: Any { get }
     var previewModifiedBody: any View { get }
@@ -757,6 +792,7 @@ extension _ViewModifierContent: PreviewModifierInput {
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
     let previousIDs: [ViewIdentity: UInt32]
+    let previousLists: [ViewIdentity: PreviewListState]
     let previousNavigationStacks: [ViewIdentity: NavigationStackState]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
     let previousScrollReaders: [ViewIdentity: PreviewScrollReader]
@@ -778,6 +814,8 @@ private struct Render {
     var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
+    var lists: [ViewIdentity: PreviewListState] = [:]
+    private var rowActions: RowActions?
     var animationValues: [ViewIdentity: AnimationValue] = [:]
     var controls: [UInt32: Control] = [:]
     var gesturesEnabled = true
@@ -968,6 +1006,16 @@ private struct Render {
         case let modifier as any PreviewGestureModifier:
             return try renderGesture(modifier, identity: identity, childPath: childPath,
                                      enabled: enabled, typography: typography)
+        case let modifier as any PreviewSwipeActions:
+            if let rowActions, enabled, !measuring,
+               !rowActions.groups.contains(where: { $0.edge == modifier.edge }) {
+                let actions = collectRowActions(modifier.actionContent, enabled: enabled, environment: getCurrentEnvironment())
+                if !actions.isEmpty {
+                    rowActions.groups.append(RowActionGroup(edge: modifier.edge,
+                                                            allowsFullSwipe: modifier.allowsFullSwipe, actions: actions))
+                }
+            }
+            return try render(modifier.rowContent, at: childPath, enabled: enabled, typography: typography)
         case let modifier as any PreviewChangeModifier:
             let environment = getCurrentEnvironment()
             let change = modifier.change
@@ -1159,6 +1207,8 @@ private struct Render {
             let children = try renderChildren(grid.gridRows, at: path, enabled: enabled, typography: typography)
             return .grid(columns: grid.gridColumns.map(\.previewColumn), alignment: grid.gridAlignment.previewAlignment,
                          spacing: grid.gridSpacing, children: children)
+        case let list as any PreviewList:
+            return try renderList(list, identity: identity, enabled: enabled, typography: typography)
         case let scroll as any PreviewScroll:
             let axis: String
             switch scroll.axes {
@@ -1168,7 +1218,6 @@ private struct Render {
             default: axis = "none"
             }
             let id = id(for: identity)
-            let state: HostedScrollState?
             let inheritedTargets = scrollTargets
             let inheritedLayout = scrollTargetLayout
             let binding = pendingScrollBinding
@@ -1180,36 +1229,31 @@ private struct Render {
             scrollTargets = nil
             scrollTargetLayout = nil
             pendingScrollBinding = nil
-            if scroll.hasUIKitBacking {
-                let existing = measuring ? nil : previousUIViews[identity] as? PreviewScrollView
-                let host = existing ?? PreviewScrollView(id: id)
-                uiViews[identity] = host
-                let view = host.view
-                host.axes = scroll.axes
-                let environment = getCurrentEnvironment()
-                view.previewAllowsScrolling = enabled && environment.isScrollEnabled && axis != "none"
-                let snapshot = HostedScrollState(enabled: view.isScrollEnabled, position: view.previewScrollPosition)
-                scrollStates.append((host, snapshot))
-                state = snapshot
-                controls[id] = .scroll { [weak host] revision, offset, finished in
-                    guard let host, host.view.window != nil else { return false }
-                    return withPreviewEnvironment(environment) {
-                        host.recordOffset(offset, revision: revision, finished: finished)
-                    }
+            let existing = measuring ? nil : previousUIViews[identity] as? PreviewScrollView
+            let host = existing ?? PreviewScrollView(id: id)
+            uiViews[identity] = host
+            let view = host.view
+            host.axes = scroll.axes
+            let environment = getCurrentEnvironment()
+            view.previewAllowsScrolling = enabled && environment.isScrollEnabled && axis != "none"
+            let snapshot = HostedScrollState(enabled: view.isScrollEnabled, position: view.previewScrollPosition)
+            scrollStates.append((host, snapshot))
+            controls[id] = .scroll { [weak host] revision, offset, finished in
+                guard let host, host.view.window != nil else { return false }
+                return withPreviewEnvironment(environment) {
+                    host.recordOffset(offset, revision: revision, finished: finished)
                 }
-                if binding != nil || !activeScrollReaders.isEmpty {
-                    let targets = PreviewScrollTargets(host: host, hasReader: !activeScrollReaders.isEmpty)
-                    scrollTargets = targets
-                    for reader in activeScrollReaders { reader.scrollViews.append(targets) }
-                }
-            } else {
-                state = nil
+            }
+            if binding != nil || !activeScrollReaders.isEmpty {
+                let targets = PreviewScrollTargets(host: host, hasReader: !activeScrollReaders.isEmpty)
+                scrollTargets = targets
+                for reader in activeScrollReaders { reader.scrollViews.append(targets) }
             }
             let content = try render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography)
-            if !measuring, let host = uiViews[identity] as? PreviewScrollView {
+            if !measuring {
                 host.updateBinding(binding, targets: scrollTargets?.bindingTargets ?? [:], animated: animatedScroll)
             }
-            return .scroll(id: id, axis: axis, hosted: state, child: content)
+            return .scroll(id: id, axis: axis, hosted: snapshot, child: content)
         case is any TransparentMultiChildView, is EmptyView:
             let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled, typography: typography)
             return .stack(axis: "vertical", alignment: "center", spacing: 8, children: children)
@@ -1343,6 +1387,186 @@ private struct Render {
             }
         }
         return .stack(axis: "vertical", alignment: "start", spacing: 0, children: [row, opacity])
+    }
+
+    private mutating func renderList(
+        _ list: any PreviewList, identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let environment = getCurrentEnvironment()
+        let refresh = enabled && environment.isScrollEnabled && !measuring ? environment.refresh : nil
+        let state = measuring ? PreviewListState() : previousLists[identity] ?? PreviewListState()
+        let listID = id(for: identity)
+        lists[identity] = state
+        let rows = ListRows(id: listID, state: state)
+        let path = identity.path.appending(.child(0))
+        let children = try renderStackChildren(list.listContent, at: path, enabled: enabled,
+                                               typography: typography, list: rows)
+        if !rows.openRowRendered { state.openRow = nil }
+
+        let stack = Element.stack(axis: "vertical", alignment: "start", spacing: nil, children: children)
+        let frame = FrameSpec(horizontal: .init(fixed: nil, minimum: 0, ideal: nil, maximum: .infinity),
+                              vertical: .init(fixed: nil, minimum: nil, ideal: nil, maximum: nil),
+                              horizontalAlignment: "start", verticalAlignment: "center")
+        let content = Element.padding(top: 16, bottom: 16, leading: 16, trailing: 16,
+                                      child: .frame(spec: frame, child: stack))
+        let gestures = rows.hasActions || refresh != nil ? ListGestures(swipe: rows.hasActions, refresh: refresh != nil) : nil
+        let scroll = Element.scroll(id: listID, axis: "vertical", listGestures: gestures,
+                                    scrollEnabled: environment.isScrollEnabled, child: content)
+        guard let refresh else {
+            state.pull = nil
+            return scroll
+        }
+
+        let pullID = id(for: ViewIdentity(path: path, type: PreviewListState.self))
+        let refreshThreshold = 64.0
+        controls[pullID] = .gesture { event in
+            let distance = event.y - event.startY
+            switch event.phase {
+            case .changed:
+                guard !state.refreshing else { return }
+                state.pull = max(0, min(1, distance / refreshThreshold))
+            case .ended:
+                state.pull = nil
+                if distance >= refreshThreshold { state.refresh(refresh, in: environment) }
+            case .cancelled:
+                state.pull = nil
+            default: break
+            }
+        }
+        var surface = scroll
+        if state.refreshing || state.pull != nil {
+            let indicator = Element.progressIndicator(
+                id: id(for: ViewIdentity(path: path, type: RefreshAction.self)),
+                diameter: 22, fraction: state.refreshing ? nil : state.pull,
+                rgba: [0, 122, 255, 255]
+            )
+            let padded = Element.padding(top: 6, bottom: 6, leading: 6, trailing: 6, child: indicator)
+            let backgroundID = id(for: ViewIdentity(path: path.appending(.child(1)), type: RefreshAction.self))
+            let bubble = Element.background(id: backgroundID, rgba: [245, 245, 250, 255], child: padded)
+            let progressID = id(for: ViewIdentity(path: path.appending(.child(2)), type: RefreshAction.self))
+            let progress = Element.progress(id: progressID, fraction: state.refreshing ? nil : state.pull, child: bubble)
+            surface = .layer(front: true, horizontal: "center", vertical: "start", child: scroll,
+                             decoration: .hitTestingDisabled(child: progress))
+        }
+        return .gesture(id: pullID, spec: .pullToRefresh(scrollID: listID), priority: .normal, child: surface)
+    }
+
+    private mutating func renderListRow(
+        _ row: any View, at path: ViewPath, list: ListRows, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let collector = RowActions()
+        let previous = rowActions
+        rowActions = collector
+        let content: Element
+        do {
+            defer { rowActions = previous }
+            content = try render(row, at: path, enabled: enabled, typography: typography)
+        }
+        let groups = collector.groups
+        guard !groups.isEmpty else { return content }
+
+        list.hasActions = true
+        let state = list.state
+        let rowID = id(for: ViewIdentity(path: path, type: RowActions.self))
+        let reveal = state.openRow.flatMap { $0.id == rowID ? $0.reveal : nil }
+        if reveal != nil { list.openRowRendered = true }
+        let rtl = getCurrentEnvironment().layoutDirection == .rightToLeft
+        let leftEdge: HorizontalEdge = rtl ? .leading : .trailing
+        let rightEdge: HorizontalEdge = rtl ? .trailing : .leading
+        let left = groups.first { $0.edge == leftEdge }
+        let right = groups.first { $0.edge == rightEdge }
+        controls[rowID] = .gesture { event in
+            guard event.phase == .ended else { return }
+            let distance = event.x - event.startX
+            guard abs(distance) >= 36 else { return }
+            guard let group = distance < 0 ? left : right else {
+                if state.openRow?.id == rowID { state.openRow = nil }
+                return
+            }
+            if group.allowsFullSwipe, abs(distance) >= max(96, event.width * 0.55),
+               let first = group.actions.first, first.enabled {
+                state.openRow = nil
+                first.perform()
+            } else {
+                state.openRow = (rowID, .edge(group.edge))
+            }
+        }
+
+        let disclosureID = id(for: ViewIdentity(path: path, type: ListRows.self))
+        registerTap(disclosureID) {
+            if state.openRow?.id == rowID {
+                state.openRow = nil
+            } else {
+                state.openRow = (rowID, .all)
+            }
+        }
+        let disclosure = Element.button(id: disclosureID, label: "…", enabled: true,
+                                        accessibilityLabel: reveal == nil ? "Show row actions" : "Hide row actions",
+                                        font: typography.spec)
+        let row = Element.stack(axis: "horizontal", alignment: "center", spacing: 4, children: [
+            .frame(spec: FrameSpec(horizontal: FrameDimension(fixed: nil, minimum: 0, ideal: nil, maximum: .infinity),
+                                   vertical: FrameDimension(fixed: nil, minimum: 36, ideal: nil, maximum: nil),
+                                   horizontalAlignment: "start", verticalAlignment: "center"), child: content),
+            disclosure,
+        ])
+        var surface = row
+        if let reveal {
+            let shown = groups.filter { reveal == .all || reveal == .edge($0.edge) }
+            let alignLeft = shown.count == 1 && shown.first?.edge == rightEdge
+            var buttons: [Element] = []
+            for group in shown {
+                let indexed = Array(group.actions.enumerated())
+                for (index, action) in group.edge == rightEdge ? indexed : Array(indexed.reversed()) {
+                    let actionPath = path.appending(.child(group.edge == .leading ? 1 : 2)).appending(.child(index))
+                    let buttonID = id(for: ViewIdentity(path: actionPath, type: RowAction.self))
+                    if action.enabled {
+                        registerTap(buttonID) {
+                            state.openRow = nil
+                            action.perform()
+                        }
+                    }
+                    let label = try withPreviewEnvironment(action.environment) {
+                        try render(action.button.previewLabel, at: actionPath, enabled: action.enabled, typography: typography)
+                    }
+                    let padded = Element.padding(top: 8, bottom: 8, leading: 10, trailing: 10, child: label)
+                    let ink = Element.foreground(rgba: action.enabled ? [255, 255, 255, 255] : [228, 228, 230, 255], child: padded)
+                    let button = Element.buttonContent(id: buttonID, enabled: action.enabled, plain: true, child: ink)
+                    let fill = action.environment.previewTint?.previewRGBA
+                        ?? (action.button.previewRole == .destructive ? [198, 40, 40, 255] : [60, 78, 110, 255])
+                    let background = id(for: ViewIdentity(path: actionPath, type: RowActionGroup.self))
+                    buttons.append(.background(id: background, rgba: action.enabled ? fill : [91, 91, 97, 255], child: button))
+                }
+            }
+            let strip = Element.stack(axis: "horizontal", alignment: "center", spacing: 2, children: buttons)
+            let decoration = Element.padding(top: 0, bottom: 0, leading: 0, trailing: 48, child: strip)
+            surface = .layer(front: true, horizontal: alignLeft ? "start" : "end", vertical: "center",
+                             child: row, decoration: decoration)
+        }
+        return .gesture(id: rowID, spec: .rowSwipe(scrollID: list.id, left: left != nil || reveal != nil,
+                                                   right: right != nil || reveal != nil),
+                        priority: .normal, child: surface)
+    }
+
+    private func collectRowActions(_ view: any View, enabled: Bool, environment: EnvironmentValues,
+                                   depth: Int = 0) -> [RowAction] {
+        guard depth < 64 else { return [] }
+        if let button = view as? any PreviewButton {
+            return [RowAction(button: button, enabled: enabled, environment: environment)]
+        }
+        if let wrapper = view as? any PreviewDisabled {
+            return collectRowActions(wrapper.disabledContent, enabled: enabled && !wrapper.isDisabled,
+                                     environment: environment, depth: depth + 1)
+        }
+        if let modifier = view as? any PreviewEnvironmentModifier {
+            return collectRowActions(modifier.environmentContent, enabled: enabled, environment: modifier.applying(to: environment),
+                                     depth: depth + 1)
+        }
+        if let erased = view as? AnyView {
+            return collectRowActions(erased.wrapped, enabled: enabled, environment: environment, depth: depth + 1)
+        }
+        return (stackElements(of: view) ?? []).flatMap {
+            collectRowActions($0.view, enabled: enabled, environment: environment, depth: depth + 1)
+        }
     }
 
     private mutating func renderProgress(
@@ -2072,7 +2296,7 @@ private struct Render {
     }
 
     private mutating func renderStackChildren(
-        _ content: any View, at path: ViewPath, enabled: Bool, typography: FontContext
+        _ content: any View, at path: ViewPath, enabled: Bool, typography: FontContext, list: ListRows? = nil
     ) throws -> [Element] {
         var elements: [Element] = []
         let containerPath = path
@@ -2091,7 +2315,13 @@ private struct Render {
                     // a prefix so state and controls stay attached to their original IDs.
                     try append(nested, at: childPath)
                 } else if !(child is EmptyView) {
-                    let element = try render(child, at: childPath, enabled: enabled, typography: typography)
+                    let element: Element
+                    if let list {
+                        element = try renderListRow(child, at: childPath, list: list,
+                                                    enabled: enabled, typography: typography)
+                    } else {
+                        element = try render(child, at: childPath, enabled: enabled, typography: typography)
+                    }
                     elements.append(markScrollChild(element, view: child, at: childPath,
                                                     in: containerPath, forBinding: forBinding))
                 }

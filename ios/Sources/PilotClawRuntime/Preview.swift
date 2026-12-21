@@ -51,7 +51,8 @@ package indirect enum Element: Encodable {
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
-    case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, hosted: HostedScrollState? = nil, child: Element)
+    case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, hosted: HostedScrollState? = nil,
+                listGestures: ListGestures? = nil, scrollEnabled: Bool? = nil, child: Element)
     case scrollTarget(id: UInt32, child: Element)
     case fill(id: UInt32, rgba: [UInt8])
     case positioned(width: Double, height: Double, children: [PositionedElement])
@@ -61,6 +62,16 @@ package indirect enum Element: Encodable {
 
 package enum ButtonChrome: String, Encodable {
     case bordered, borderedProminent
+}
+
+package struct ListGestures: Encodable {
+    let swipe: Bool
+    let refresh: Bool
+
+    package init(swipe: Bool, refresh: Bool) {
+        self.swipe = swipe
+        self.refresh = refresh
+    }
 }
 
 package enum AccessibilityModifier: Encodable, Sendable {
@@ -347,6 +358,8 @@ package enum GestureSpec: Encodable {
     case drag(minimumDistance: Double)
     case tap(count: Int)
     case swipe(directions: UInt8)
+    case rowSwipe(scrollID: UInt32, left: Bool, right: Bool)
+    case pullToRefresh(scrollID: UInt32)
     case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool)
     case magnify(minimumScaleDelta: Double)
     case rotate(minimumAngleDelta: Double)
@@ -357,6 +370,7 @@ package enum GestureSpec: Encodable {
         case .drag(let distance): return nonnegative(distance)
         case .tap(let count): return count > 0 && count <= Int(Int32.max)
         case .swipe(let directions): return (1...15).contains(directions)
+        case .rowSwipe, .pullToRefresh: return true
         case .longPress(let duration, let distance, _): return nonnegative(duration) && nonnegative(distance)
         case .magnify(let delta), .rotate(let delta): return nonnegative(delta)
         }

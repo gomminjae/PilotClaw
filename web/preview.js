@@ -75,6 +75,7 @@ async function start(loadApp, embedded) {
     if (!scale || controls.hidden) return;
     for (const entry of scrolling) {
       const { position, viewport } = entry;
+      viewport.toggleAttribute("data-pull-at-top", entry.canRefresh && viewport.scrollTop <= 0);
       const animationFinished = entry.animating && viewport === finishedViewport;
       if (animationFinished) entry.animating = false;
       if (!position) continue;
@@ -468,7 +469,13 @@ function syncScrollViewports(specs, active, fixed, controls) {
     setBounds(viewport, bounds, upperLayer);
     viewport.toggleAttribute("data-scroll-x", scrollEnabled && contentWidth > width);
     viewport.toggleAttribute("data-scroll-y", scrollEnabled && contentHeight > height);
-    viewport.style.pointerEvents = hitTestingDisabled ? "none" : "";
+    const canRefresh = !hitTestingDisabled && spec.listGestures?.refresh === true;
+    const canSwipe = !hitTestingDisabled && spec.listGestures?.swipe === true;
+    viewport.toggleAttribute("data-row-swipe", canSwipe);
+    viewport.toggleAttribute("data-pull-to-refresh", canRefresh);
+    if (canRefresh || canSwipe) viewport.dataset.listScrollId = id;
+    else delete viewport.dataset.listScrollId;
+    entry.canRefresh = canRefresh;
     content.style.width = `${100 * contentWidth / width}%`;
     content.style.height = `${100 * contentHeight / height}%`;
     Object.assign(layer, { left, top, width: contentWidth, height: contentHeight });

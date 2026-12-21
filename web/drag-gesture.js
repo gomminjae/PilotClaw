@@ -13,6 +13,28 @@ function angle(a, b) {
   return Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
 }
 
+function listGesture(spec) {
+  return spec.rowSwipe ?? spec.pullToRefresh;
+}
+
+function listGestureAllowed(spec, event) {
+  const gesture = listGesture(spec);
+  if (!gesture) return true;
+  if (event.target.closest("input, textarea, select, .web-view")) return false;
+  const viewport = event.target.closest(".scroll-viewport");
+  if (Number(viewport?.dataset.listScrollId) !== gesture.scrollID) return false;
+  return !spec.pullToRefresh || viewport.hasAttribute("data-pull-at-top");
+}
+
+function matchesListDirection(spec, start, current) {
+  const x = current.x - start.x;
+  const y = current.y - start.y;
+  if (spec.rowSwipe) {
+    return Math.abs(x) > Math.abs(y) && (x < 0 ? spec.rowSwipe.left : spec.rowSwipe.right);
+  }
+  return y > Math.abs(x);
+}
+
 export function installGestures(device, canvas, width, height, findRegions, dispatch, controlAt) {
   let active;
   let suppressClick = false;
@@ -190,7 +212,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       return;
     }
     for (const candidate of sequence.candidates) {
-      if (candidate.recognized && candidate.spec.drag) {
+      if (candidate.recognized && (candidate.spec.drag || candidate.spec.pullToRefresh)) {
         send(candidate, "changed", sequence.start, sequence.current, sequence.velocity);
       }
     }
@@ -213,6 +235,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
     if (!event.isPrimary) return;
     const candidates = findRegions(start.x, start.y)
       .filter((candidate) => !candidate.contextMenu || event.pointerType === "touch")
+      .filter(({ spec }) => listGestureAllowed(spec, event))
       .sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"));
     if (!candidates.length) return;
     const control = controlAt(start.x, start.y);
@@ -226,7 +249,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
   }, true);
 
   function preventNativeDrag(event) {
-    if (active?.startedOnHandle) event.preventDefault();
+    if (active?.startedOnHandle || active?.candidates.some(({ spec }) => listGesture(spec))) event.preventDefault();
   }
 
   addEventListener("selectstart", preventNativeDrag, true);
@@ -249,14 +272,23 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       for (const candidate of sequence.candidates) {
         if (candidate.spec.longPress && !candidate.recognized &&
             movement > candidate.spec.longPress.maximumDistance) stopCandidate(sequence, candidate, current);
-        if (!candidate.spec.drag || candidate.recognized || movement < candidate.spec.drag.minimumDistance) continue;
+        const list = listGesture(candidate.spec);
+        if (candidate.recognized || candidate.failed) continue;
+        if (list) {
+          if (!sequence.moved) continue;
+          if (!matchesListDirection(candidate.spec, sequence.start, current)) {
+            candidate.failed = true;
+            continue;
+          }
+        } else if (!candidate.spec.drag || movement < candidate.spec.drag.minimumDistance) continue;
         if (recognize(sequence, candidate, current)) {
           clearTapSeries();
           capture(event);
         }
       }
     }
-    if (!sequence.pair && !sequence.candidates.some((candidate) => candidate.recognized && candidate.spec.drag)) return;
+    if (!sequence.pair && !sequence.candidates.some(({ recognized, spec }) =>
+      recognized && (spec.drag || listGesture(spec)))) return;
     event.preventDefault();
     sequence.pending = true;
     sequence.frame ??= requestAnimationFrame(() => sendPending(sequence));
@@ -266,7 +298,8 @@ export function installGestures(device, canvas, width, height, findRegions, disp
     cancelAnimationFrame(sequence.frame);
     clearTapSeries();
     for (const candidate of sequence.candidates) {
-      if (candidate.recognized && (candidate.spec.drag || candidate.spec.magnify || candidate.spec.rotate)) {
+      if (candidate.recognized &&
+          (candidate.spec.drag || candidate.spec.magnify || candidate.spec.rotate || candidate.spec.pullToRefresh)) {
         send(candidate, "cancelled", sequence.pair?.origin ?? sequence.start, current);
       }
       stopCandidate(sequence, candidate, current);
@@ -289,8 +322,12 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       updatePair(sequence, "ended", current.timestamp);
     } else {
       recognizeSwipe(sequence, current);
-      const drags = sequence.candidates.filter((candidate) => candidate.recognized && candidate.spec.drag);
+      const drags = sequence.candidates.filter(({ recognized, spec }) => recognized && (spec.drag || listGesture(spec)));
       for (const candidate of drags) {
+        if (listGesture(candidate.spec) && !matchesListDirection(candidate.spec, sequence.start, current)) {
+          if (candidate.spec.pullToRefresh) send(candidate, "cancelled", sequence.start, current);
+          continue;
+        }
         const resting = current.timestamp - sequence.current.timestamp > 80;
         send(candidate, "ended", sequence.start, current, resting ? {} : sequence.velocity);
       }

@@ -19,8 +19,8 @@ use crate::{
     raster::ImageResources,
 };
 use crate::{
-    GesturePriority, GestureRegion, GestureSpec, ScrollAxis, ScrollOffset, ScrollPosition,
-    ScrollTargetLayout, ScrollViewport,
+    GesturePriority, GestureRegion, GestureSpec, ListGestures, ScrollAxis, ScrollOffset,
+    ScrollPosition, ScrollTargetLayout, ScrollViewport,
 };
 
 #[derive(Clone, Deserialize)]
@@ -282,6 +282,8 @@ enum Element {
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
         hosted: Option<HostedScrollState>,
+        list_gestures: Option<ListGestures>,
+        scroll_enabled: Option<bool>,
         child: Box<Element>,
     },
     ScrollTarget {
@@ -450,7 +452,9 @@ enum Content<'a> {
         id: Option<u32>,
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
-        scroll_enabled: Option<bool>,
+        hosted: bool,
+        list_gestures: Option<ListGestures>,
+        scroll_enabled: bool,
         request: Option<u32>,
         child: Box<Layout<'a>>,
     },
@@ -1155,6 +1159,8 @@ impl Element {
                 axis,
                 position,
                 hosted,
+                list_gestures,
+                scroll_enabled,
                 child,
             } => {
                 let child = child.measure(Proposal {
@@ -1178,7 +1184,13 @@ impl Element {
                         id,
                         axis,
                         position: hosted.as_ref().map(|state| state.position).or(position),
-                        scroll_enabled: hosted.as_ref().map(|state| state.enabled),
+                        hosted: hosted.is_some(),
+                        list_gestures,
+                        scroll_enabled: hosted
+                            .as_ref()
+                            .map(|state| state.enabled)
+                            .or(scroll_enabled)
+                            .unwrap_or(true),
                         request: hosted.and_then(|state| state.request),
                         child: Box::new(child),
                     },
@@ -2661,11 +2673,13 @@ impl Layout<'_> {
                 id,
                 axis,
                 position,
+                hosted,
+                list_gestures,
                 scroll_enabled,
                 request,
                 child,
             } => {
-                let hosted_id = scroll_enabled.and(id);
+                let hosted_id = id.filter(|_| hosted);
                 let content_width = if axis.horizontal() {
                     child.width
                 } else {
@@ -2699,7 +2713,8 @@ impl Layout<'_> {
                     axis,
                     content_width: self.width.max(content_width),
                     content_height: self.height.max(content_height),
-                    scroll_enabled: scroll_enabled.unwrap_or(true),
+                    scroll_enabled,
+                    list_gestures,
                     hosted_layout,
                     hit_testing_disabled: false,
                     position,
