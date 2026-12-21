@@ -103,6 +103,8 @@ Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, to
 
 Use a SwiftUI `@main App` with one `WindowGroup`. The browser runtime supports `Text`, `Button` with text or a view label, `Toggle`, `TextField`, `VStack`, `HStack`, `Group`, `ForEach`, conditionals, `.padding`, `.disabled`, and vertical, horizontal, and two-axis `ScrollView`. The checklist's app Wasm is about 56 MiB in the current build. [SwiftOpenUI](https://github.com/codelynx/SwiftOpenUI)
 
+Use `SecureField(_:text:)` for masked text entry. The preview binds a browser password input and masks the canvas value when focus moves away. [Secure field preview](examples/ios-secure-field/SecureFieldApp.swift)
+
 SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`. Put a frame inside a button label to size the visible control. For an interactive preview at a different logical size, append `width` and `height` to the preview URL, for example `/?app=ios&width=560&height=240`.
 
 ```sh

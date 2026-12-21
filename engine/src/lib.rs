@@ -411,6 +411,8 @@ pub struct Node {
     merged_label: bool,
     pub checked: Option<bool>,
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    secure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -777,6 +779,7 @@ impl Node {
             foreground: None,
             checked: None,
             value: None,
+            secure: false,
             options: None,
             range: None,
             progress_fraction: None,
@@ -825,12 +828,13 @@ impl Node {
                     Cow::Owned(format!("{label}  ·  {suffix}"))
                 }
             }
-            Role::TextField => Cow::Borrowed(
-                self.value
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(label),
-            ),
+            Role::TextField => match self.value.as_deref().filter(|value| !value.is_empty()) {
+                Some(value) if self.secure => {
+                    Cow::Owned("•".repeat(value.chars().take(64).count()))
+                }
+                Some(value) => Cow::Borrowed(value),
+                None => Cow::Borrowed(label),
+            },
             _ => Cow::Borrowed(label),
         };
         self.shaped_label = shape_with_style(&display, style, fonts).into();

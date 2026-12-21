@@ -213,6 +213,8 @@ enum Element {
         enabled: bool,
         accessibility_label: Option<String>,
         font: Option<LabelStyle>,
+        #[serde(default)]
+        secure: bool,
     },
     TextEditor {
         id: u32,
@@ -1005,9 +1007,11 @@ impl Element {
                 enabled,
                 accessibility_label,
                 font,
+                secure,
             } => {
                 let mut node = Node::new(id, label, Role::TextField, enabled);
                 node.value = Some(value);
+                node.secure = secure;
                 node.accessibility_label = accessibility_label;
                 node.foreground = proposal.foreground;
                 leaf(node, proposal, font.as_ref())
