@@ -669,6 +669,27 @@ extension Color {
     }
 }
 
+private extension Element {
+    var formControlName: String? {
+        switch self {
+        case let .text(_, label, _, _, _, _):
+            return label.isEmpty ? nil : label
+        case let .image(_, _, _, _, _, _, _, label):
+            return label
+        case let .stack(_, _, _, children), let .zStack(_, _, children):
+            let labels = children.compactMap(\.formControlName)
+            return labels.isEmpty ? nil : labels.joined(separator: " ")
+        case let .accessibility(_, .label(value), _):
+            return value
+        case let .accessibility(_, _, child), let .foreground(_, child), let .background(_, _, child),
+             let .padding(_, _, _, _, child), let .frame(_, child), let .fixedSize(_, _, child):
+            return child.formControlName
+        default:
+            return nil
+        }
+    }
+}
+
 private struct UnsupportedView: Error, CustomStringConvertible {
     let name: String
     var description: String { "Unsupported SwiftUI view: \(name)." }
@@ -856,6 +877,20 @@ private struct Render {
             }, at: childPath, enabled: enabled, typography: typography)
         case let progress as PreviewProgress:
             return try renderProgress(progress, identity: identity, path: path, enabled: enabled, typography: typography)
+        case let form as any PreviewForm:
+            let children = try renderStackChildren(form.formContent, at: childPath, enabled: enabled, typography: typography)
+            let stack = Element.stack(axis: "vertical", alignment: "start", spacing: 20, children: children)
+            let content = Element.frame(spec: formWidth, child: stack)
+            return .scroll(id: id(for: identity), axis: "vertical",
+                           child: .padding(top: 20, bottom: 20, leading: 16, trailing: 16, child: content))
+        case let section as any PreviewSection:
+            return try renderSection(section, at: path, enabled: enabled, typography: typography)
+        case let slider as any PreviewSlider:
+            return try renderSlider(slider, identity: identity, enabled: enabled, typography: typography)
+        case let stepper as any PreviewStepper:
+            return try renderStepper(stepper, at: path, enabled: enabled, typography: typography)
+        case let picker as any PreviewPickerInput:
+            return try renderPicker(picker, identity: identity, enabled: enabled, typography: typography)
         case let text as Text:
             return .text(id: id(for: identity), label: text.content, font: typography.spec,
                          layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit))
@@ -1185,6 +1220,129 @@ private struct Render {
             restoreState(of: view, identity: identity)
             return try render(view.body, at: childPath, enabled: enabled, typography: typography)
         }
+    }
+
+    private var formWidth: FrameSpec {
+        FrameSpec(horizontal: FrameDimension(minimum: 0, maximum: .infinity), vertical: FrameDimension(),
+                  horizontalAlignment: "start", verticalAlignment: "center")
+    }
+
+    private mutating func renderSection(
+        _ section: any PreviewSection, at path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let rows = try renderStackChildren(section.sectionContent, at: path.appending(.child(1)),
+                                           enabled: enabled, typography: typography)
+        let stack = Element.stack(axis: "vertical", alignment: "start", spacing: 10, children: rows)
+        let content = Element.padding(top: 12, bottom: 12, leading: 12, trailing: 12,
+                                      child: .frame(spec: formWidth, child: stack))
+        let fill = id(for: ViewIdentity(path: path.appending(.child(3)), type: Color.self))
+        let panel = Element.clip(spec: ShapeSpec(radius: 10),
+                                 child: .background(id: fill, rgba: [48, 58, 76, 255], child: content))
+        var children: [Element] = []
+        if let header = section.sectionHeader {
+            let headerPath = path.appending(.child(0))
+            let label = try render(header, at: headerPath, enabled: enabled, typography: typography)
+            let heading = id(for: ViewIdentity(path: headerPath, type: PreviewSection.self))
+            children.append(.accessibility(id: heading, modifier: .traits(adding: AccessibilityTraits.isHeader.rawValue, removing: 0),
+                                           child: label))
+        }
+        if !rows.isEmpty { children.append(panel) }
+        if let footer = section.sectionFooter {
+            children.append(try render(footer, at: path.appending(.child(2)), enabled: enabled,
+                                       typography: FontContext(font: .caption, weight: typography.weight)))
+        }
+        return .stack(axis: "vertical", alignment: "start", spacing: 8, children: children)
+    }
+
+    private mutating func renderSlider(
+        _ slider: any PreviewSlider, identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let path = identity.path
+        let label = try render(slider.sliderLabel, at: path.appending(.child(0)), enabled: enabled, typography: typography)
+        let id = id(for: identity)
+        let name = label.formControlName
+        let range = nativeSlider(id: id, range: slider.range, name: name, enabled: enabled, action: slider.handle)
+        var controls: [Element] = []
+        if !(slider.minimumLabel is EmptyView) {
+            controls.append(try render(slider.minimumLabel, at: path.appending(.child(1)), enabled: enabled, typography: typography))
+        }
+        controls.append(range)
+        if !(slider.maximumLabel is EmptyView) {
+            controls.append(try render(slider.maximumLabel, at: path.appending(.child(2)), enabled: enabled, typography: typography))
+        }
+        let track = Element.stack(axis: "horizontal", alignment: "center", spacing: 8, children: controls)
+        guard !(slider.sliderLabel is EmptyView) else { return track }
+        return .stack(axis: "vertical", alignment: "start", spacing: 0,
+                      children: [name == nil ? label : .accessibilityHidden(child: label), track])
+    }
+
+    private mutating func nativeSlider(
+        id: UInt32, range: SliderRange, name: String?, enabled: Bool, action: @escaping @MainActor (SliderEvent) -> Void
+    ) -> Element {
+        let environment = getCurrentEnvironment()
+        if enabled {
+            controls[id] = .slider { event in withPreviewEnvironment(environment) { action(event) } }
+        }
+        return .slider(id: id, range: range, enabled: enabled, accessibilityLabel: name, native: true,
+                       tint: environment.previewTint?.previewRGBA)
+    }
+
+    private mutating func renderStepper(
+        _ stepper: any PreviewStepper, at path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let label = try render(stepper.stepperLabel, at: path.appending(.child(0)), enabled: enabled, typography: typography)
+        let name = label.formControlName
+        var buttons: [Element] = []
+        for (index, increment) in [false, true].enumerated() {
+            let buttonPath = path.appending(.child(index + 1))
+            let id = id(for: ViewIdentity(path: buttonPath, type: PreviewStepper.self))
+            let symbolID = self.id(for: ViewIdentity(path: buttonPath, type: Text.self))
+            let action = enabled ? stepper.stepAction(increment: increment) : nil
+            if let action { registerTap(id, action: action) }
+            let symbol = Element.text(id: symbolID, label: increment ? "+" : "−",
+                                      ink: action == nil ? [151, 161, 179] : nil)
+            let frame = FrameSpec(horizontal: FrameDimension(fixed: 44), vertical: FrameDimension(fixed: 44),
+                                  horizontalAlignment: "center", verticalAlignment: "center")
+            let verb = increment ? "Increase" : "Decrease"
+            buttons.append(.buttonContent(id: id, enabled: action != nil, plain: true,
+                                          accessibilityLabel: name.map { "\(verb) \($0)" } ?? verb,
+                                          child: .frame(spec: frame, child: symbol)))
+        }
+        let fill = id(for: ViewIdentity(path: path.appending(.child(3)), type: Color.self))
+        let separator = id(for: ViewIdentity(path: path.appending(.child(4)), type: SwiftOpenUI.Divider.self))
+        buttons.insert(.divider(id: separator, thickness: 1, rgba: [108, 119, 138, 255]), at: 1)
+        let pair = Element.stack(axis: "horizontal", alignment: "center", spacing: 0, children: buttons)
+        let control = Element.clip(spec: ShapeSpec(radius: 8),
+                                   child: .background(id: fill, rgba: [67, 78, 98, 255], child: pair))
+        return .stack(axis: "horizontal", alignment: "center", spacing: 8,
+                      children: [label, .spacer(minLength: 0), control])
+    }
+
+    private mutating func renderPicker(
+        _ picker: any PreviewPickerInput, identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let path = identity.path
+        let label = try render(picker.pickerLabel, at: path.appending(.child(0)), enabled: enabled, typography: typography)
+        let name = label.formControlName ?? picker.fallbackLabel
+        let id = id(for: identity)
+        if enabled {
+            let environment = getCurrentEnvironment()
+            controls[id] = .edit { value in withPreviewEnvironment(environment) { picker.edit(value) } }
+        }
+        let input = Element.pickerInput(id: id, label: name, picker: picker.pickerInput, enabled: enabled)
+        let row = Element.stack(axis: "horizontal", alignment: "center", spacing: 8,
+                                children: [label.formControlName == nil ? label : .accessibilityHidden(child: label),
+                                           .spacer(minLength: 0), input])
+        guard let color = picker as? any PreviewColorPicker, let binding = color.opacityBinding else { return row }
+        let opacityID = self.id(for: ViewIdentity(path: path.appending(.child(1)), type: PreviewColorPicker.self))
+        let opacity = nativeSlider(id: opacityID, range: SliderRange(minimum: 0, maximum: 1,
+                                                                    value: binding.wrappedValue, step: 0.01),
+                                   name: "\(name) opacity", enabled: enabled) { event in
+            if event.kind == .set, let value = event.position, value.isFinite {
+                binding.wrappedValue = min(max(value, 0), 1)
+            }
+        }
+        return .stack(axis: "vertical", alignment: "start", spacing: 0, children: [row, opacity])
     }
 
     private mutating func renderProgress(

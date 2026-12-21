@@ -64,14 +64,26 @@ button { margin-top: 12px; }
   text-align: center;
 }
 #app-controls input[type="range"] {
-  appearance: none;
+  accent-color: #2587ff;
   direction: ltr;
   padding: 0;
   touch-action: none;
 }
+#app-controls input[type="range"]:not([data-native-slider]) {
+  appearance: none;
+}
 #app-controls input[type="range"]:enabled { cursor: ew-resize; }
-#app-controls input[type="range"]::-webkit-slider-thumb { appearance: none; }
-#app-controls input[type="range"]::-moz-range-thumb { background: transparent; border: 0; }
+#app-controls input[type="range"]:not([data-native-slider])::-webkit-slider-thumb { appearance: none; }
+#app-controls input[type="range"]:not([data-native-slider])::-moz-range-thumb { background: transparent; border: 0; }
+#app-controls input.picker-input {
+  background: #434e62;
+  border-radius: 8px;
+  color: #eef2ff;
+  color-scheme: dark;
+  font-size: 0.875rem;
+  padding: 4px 8px;
+}
+#app-controls input.picker-input:disabled { opacity: 0.55; }
 #app-controls .label {
   clip-path: inset(50%);
   height: 1px;

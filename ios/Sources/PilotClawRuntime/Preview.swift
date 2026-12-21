@@ -45,7 +45,9 @@ package indirect enum Element: Encodable {
     case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil, secure: Bool? = nil, input: TextInputOptions? = nil)
     case textEditor(id: UInt32, value: String, enabled: Bool)
     case picker(id: UInt32, label: String, options: [String], selected: Int, enabled: Bool)
-    case slider(id: UInt32, range: SliderRange, enabled: Bool, accessibilityLabel: String?)
+    case slider(id: UInt32, range: SliderRange, enabled: Bool, accessibilityLabel: String?, native: Bool? = nil,
+                tint: [UInt8]? = nil)
+    case pickerInput(id: UInt32, label: String, picker: PickerInput, enabled: Bool)
     case stack(axis: String, alignment: String, spacing: Double?, children: [Element])
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
@@ -240,7 +242,7 @@ package struct FrameDimension: Encodable {
     let maximum: Double?
     let unbounded: Bool
 
-    package init(fixed: Double?, minimum: Double?, ideal: Double?, maximum: Double?) {
+    package init(fixed: Double? = nil, minimum: Double? = nil, ideal: Double? = nil, maximum: Double? = nil) {
         self.fixed = fixed
         self.minimum = minimum
         self.ideal = ideal
@@ -275,14 +277,38 @@ package enum Control {
 }
 
 package struct SliderRange: Encodable {
-    let minimum: Float
-    let maximum: Float
-    let value: Float
+    let minimum: Double
+    let maximum: Double
+    let value: Double
+    let step: Double?
 
     package init(minimum: Float, maximum: Float, value: Float) {
+        self.init(minimum: Double(minimum), maximum: Double(maximum), value: Double(value))
+    }
+
+    package init(minimum: Double, maximum: Double, value: Double, step: Double? = nil) {
         self.minimum = minimum
         self.maximum = maximum
         self.value = value
+        self.step = step
+    }
+}
+
+package struct PickerInput: Encodable {
+    package enum Kind: String, Encodable {
+        case date, time, dateTime = "datetime-local", color
+    }
+
+    package let kind: Kind
+    let value: String
+    let minimum: String?
+    let maximum: String?
+
+    package init(kind: Kind, value: String, minimum: String? = nil, maximum: String? = nil) {
+        self.kind = kind
+        self.value = value
+        self.minimum = minimum
+        self.maximum = maximum
     }
 }
 
@@ -293,6 +319,7 @@ package struct SliderEvent: Decodable {
 
     package let kind: Kind
     package let position: Double?
+    let resync: Bool?
 }
 
 @c(pilotclaw_app_slider)
@@ -303,8 +330,9 @@ public func sliderApp(_ id: UInt32, _ length: UInt32) -> Int32 {
             guard let bytes = try readInput(length: Int(length)) else {
                 return Preview.failure("Incomplete slider event.")
             }
-            action(try JSONDecoder().decode(SliderEvent.self, from: bytes))
-            return Preview.publish(onlyIfChanged: true)
+            let event = try JSONDecoder().decode(SliderEvent.self, from: bytes)
+            action(event)
+            return Preview.publish(onlyIfChanged: event.resync != true)
         } catch {
             return Preview.failure("Invalid slider event: \(error)")
         }
