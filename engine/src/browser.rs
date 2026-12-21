@@ -17,6 +17,7 @@ use vello_gpu::{
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::layout::ButtonChrome;
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::shape::shape_path;
 use crate::{
@@ -957,7 +958,21 @@ impl BrowserEngine {
             }
             return Ok(());
         }
-        if node.role != Role::Text {
+        if let Some(chrome) = node.button_chrome {
+            let radius = 8.0;
+            drawing.set_paint(color);
+            drawing.fill_path(&rect.to_rounded_rect(radius).to_path(0.1));
+            if matches!(chrome, ButtonChrome::Bordered) && rect.width().min(rect.height()) > 2.0 {
+                let [r, g, b] = if node.enabled {
+                    [73, 117, 183]
+                } else {
+                    [129, 143, 164]
+                };
+                drawing.set_paint(Color::from_rgb8(r, g, b));
+                drawing.set_stroke(Stroke::new(2.0));
+                drawing.stroke_path(&rect.inset(-1.0).to_rounded_rect(radius - 1.0).to_path(0.1));
+            }
+        } else if node.role != Role::Text {
             drawing.set_paint(color);
             drawing.fill_rect(&clip);
         }

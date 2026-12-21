@@ -710,7 +710,6 @@ private struct Render {
     var ids: [ViewIdentity: UInt32] = [:]
     var animationValues: [ViewIdentity: AnimationValue] = [:]
     var controls: [UInt32: Control] = [:]
-    var plainButtons = false
     var gesturesEnabled = true
     var asyncImageAnimation: AnimationSpec?
     var navigation: NavigationContext?
@@ -913,20 +912,17 @@ private struct Render {
                 registerTap(control) { binding.wrappedValue.elements.append(route) }
             }
             return try renderButton(link.navigationLabel, id: control, at: childPath, enabled: enabled,
-                                    typography: typography, plain: true)
+                                    typography: typography, style: .plain)
         case let modifier as any PreviewButtonStyle:
-            guard modifier.previewStyle == .plain || modifier.previewStyle == .automatic else {
-                throw UnsupportedView(name: "Button style \(modifier.previewStyle)")
+            let environment = getCurrentEnvironment().setting(\.buttonStyle, to: modifier.previewStyle)
+            return try withPreviewEnvironment(environment) {
+                try render(modifier.styledContent, at: childPath, enabled: enabled, typography: typography)
             }
-            let inherited = plainButtons
-            plainButtons = modifier.previewStyle == .plain
-            defer { plainButtons = inherited }
-            return try render(modifier.styledContent, at: childPath, enabled: enabled, typography: typography)
         case let button as any PreviewButton:
             let id = id(for: identity)
             if enabled { registerTap(id) { button.performPreviewAction() } }
             return try renderButton(button.previewLabel, id: id, at: childPath, enabled: enabled,
-                                    typography: typography, plain: plainButtons)
+                                    typography: typography, style: getCurrentEnvironment().buttonStyle)
         case let style as any PreviewColorModifier:
             let child = try render(style.previewContent, at: childPath, enabled: enabled, typography: typography)
             let rgba = style.previewColor.previewRGBA
@@ -1369,14 +1365,21 @@ private struct Render {
         at path: ViewPath,
         enabled: Bool,
         typography: FontContext,
-        plain: Bool
+        style: ButtonStyleType
     ) throws -> Element {
+        let plain = style == .plain
+        let chrome: ButtonChrome? = switch style {
+        case .automatic, .plain: nil
+        case .bordered: .bordered
+        case .borderedProminent: .borderedProminent
+        }
         if !plain, getCurrentEnvironment().lineLimit == nil,
-           let simple = renderButtonLabel(label, id: id, at: path, enabled: enabled, typography: typography) {
+           let simple = renderButtonLabel(label, id: id, at: path, enabled: enabled,
+                                          typography: typography, chrome: chrome) {
             return simple
         }
         let content = try render(label, at: path, enabled: enabled, typography: typography)
-        return .buttonContent(id: id, enabled: enabled, plain: plain, child: content)
+        return .buttonContent(id: id, enabled: enabled, plain: plain, chrome: chrome, child: content)
     }
 
     private mutating func renderNavigation(
@@ -1535,33 +1538,37 @@ private struct Render {
         at path: ViewPath,
         enabled: Bool,
         typography: FontContext,
+        chrome: ButtonChrome?,
         frame: FrameSpec? = nil,
         depth: Int = 0
     ) -> Element? {
         guard depth < 64 else { return nil }
         if let text = view as? Text {
-            return .button(id: id, label: text.content, enabled: enabled, labelFrame: frame, font: typography.spec)
+            return .button(id: id, label: text.content, enabled: enabled, labelFrame: frame,
+                           font: typography.spec, chrome: chrome)
         }
         let childPath = path.appending(.child(0))
         if let style = view as? any PreviewFontModifier {
             return renderButtonLabel(style.fontContent, id: id, at: childPath, enabled: enabled,
-                                         typography: style.fontContext(typography), frame: frame, depth: depth + 1)
+                                     typography: style.fontContext(typography), chrome: chrome,
+                                     frame: frame, depth: depth + 1)
         }
         if let style = view as? any PreviewForeground {
             return renderButtonLabel(style.previewContent, id: id, at: childPath, enabled: enabled,
-                                     typography: typography, frame: frame, depth: depth + 1).map {
+                                     typography: typography, chrome: chrome, frame: frame, depth: depth + 1).map {
                 .foreground(rgba: style.previewColor.previewRGBA, child: $0)
             }
         }
         if let sized = view as? any PreviewFrame, frame == nil {
             return renderButtonLabel(sized.previewContent, id: id, at: childPath, enabled: enabled,
-                                         typography: typography, frame: sized.previewFrame, depth: depth + 1)
+                                     typography: typography, chrome: chrome,
+                                     frame: sized.previewFrame, depth: depth + 1)
         }
         // A shape inside the label frame needs the separate bounds of its child.
         if let modifier = view as? any PreviewContentShape, frame == nil,
            let spec = modifier.interactionShape,
            let child = renderButtonLabel(modifier.shapedContent, id: id, at: childPath, enabled: enabled,
-                                         typography: typography, depth: depth + 1) {
+                                         typography: typography, chrome: chrome, depth: depth + 1) {
             let shape = self.id(for: ViewIdentity(path: path, type: type(of: view)))
             return .contentShape(id: shape, spec: spec, child: child)
         }

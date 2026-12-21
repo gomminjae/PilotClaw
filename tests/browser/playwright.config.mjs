@@ -178,6 +178,8 @@ export default defineConfig({
     previewProject("ios-progress-view", 8914, { exported: true }),
     previewProject("ios-app-controls", 8917),
     previewProject("ios-app-controls", 8918, { exported: true }),
+    previewProject("ios-button-styles", 8925),
+    previewProject("ios-button-styles", 8926, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 
