@@ -34,6 +34,8 @@ export default defineConfig({
   projects: [
     previewProject("ios-navigation", 8034),
     previewProject("ios-checklist", 8010),
+    previewProject("ios-secure-field", 8935),
+    previewProject("ios-secure-field", 8936, { exported: true }),
     previewProject("uikit-guests", 8011),
     previewProject("uikit-images", 8023),
     previewProject("ios-images", 8014),

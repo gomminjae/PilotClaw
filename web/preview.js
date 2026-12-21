@@ -457,7 +457,6 @@ function syncControls(nodes, active, app, act, layerFor) {
         input.setAttribute("aria-hidden", "true");
       } else if (field || picker) {
         if (field) {
-          if (!multiline) input.type = "text";
           input.maxLength = 16384;
         }
         const edit = () => {
@@ -534,6 +533,8 @@ function syncControls(nodes, active, app, act, layerFor) {
       else input.removeAttribute("tabindex");
     }
     if (field || picker) {
+      const type = node.secure ? "password" : "text";
+      if (node.role === "textField" && input.getAttribute("type") !== type) input.type = type;
       input.style.opacity = node.overlayOpacity ?? "";
       if (picker) {
         const options = node.options ?? [];

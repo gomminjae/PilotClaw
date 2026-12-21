@@ -1003,9 +1003,11 @@ private struct Render {
             if enabled { registerTap(id) { toggle.isOn.wrappedValue.toggle() } }
             return .toggle(id: id, label: toggle.label, checked: toggle.isOn.wrappedValue, enabled: enabled, font: typography.spec)
         case let field as TextField:
-            let id = id(for: identity)
-            if enabled { registerEdit(id) { field.text.wrappedValue = $0 } }
-            return .textField(id: id, label: field.title, value: field.text.wrappedValue, enabled: enabled, font: typography.spec)
+            return renderTextField(field.title, text: field.text, identity: identity,
+                                   enabled: enabled, typography: typography)
+        case let field as SecureField:
+            return renderTextField(field.placeholder, text: field.text, identity: identity,
+                                   enabled: enabled, typography: typography, secure: true)
         case let editor as TextEditor:
             let id = id(for: identity)
             if enabled { registerEdit(id) { editor.text.wrappedValue = $0 } }
@@ -1386,6 +1388,16 @@ private struct Render {
         let surface = Element.background(id: decoration, rgba: fill, child: .foreground(rgba: ink, child: button))
         return selected ? .accessibility(id: control, modifier: .traits(adding: AccessibilityTraits.isSelected.rawValue, removing: 0),
                                           child: surface) : surface
+    }
+
+    private mutating func renderTextField(
+        _ label: String, text: Binding<String>, identity: ViewIdentity, enabled: Bool,
+        typography: FontContext, secure: Bool? = nil
+    ) -> Element {
+        let id = id(for: identity)
+        if enabled { registerEdit(id) { text.wrappedValue = $0 } }
+        return .textField(id: id, label: label, value: text.wrappedValue, enabled: enabled,
+                          font: typography.spec, secure: secure)
     }
 
     private mutating func renderButton(
