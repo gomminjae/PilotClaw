@@ -13,6 +13,10 @@ import Combine
 // Resolve the protocol exposed by SwiftUI to the same conformance used by StateObject.
 public typealias ObservableObject = Combine.ObservableObject
 
+extension PickerStyle {
+    public static var menu: Self { .automatic }
+}
+
 @_exported import class Foundation.NotificationCenter
 @_exported import struct Foundation.Notification
 

@@ -21,6 +21,8 @@ pub enum Role {
     Button,
     Toggle,
     TextField,
+    TextEditor,
+    Picker,
     Slider,
     Progress,
 }
@@ -408,6 +410,8 @@ pub struct Node {
     pub checked: Option<bool>,
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    options: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<SliderRange>,
     #[serde(rename = "progressFraction", skip_serializing_if = "Option::is_none")]
     progress_fraction: Option<f64>,
@@ -771,6 +775,7 @@ impl Node {
             foreground: None,
             checked: None,
             value: None,
+            options: None,
             range: None,
             progress_fraction: None,
             web_view: None,

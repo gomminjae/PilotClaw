@@ -176,6 +176,8 @@ export default defineConfig({
     previewProject("ios-network-monitor", 8912, { exported: true }),
     previewProject("ios-aspect-ratio", 8913, { exported: true, staticKingfisher: true }),
     previewProject("ios-progress-view", 8914, { exported: true }),
+    previewProject("ios-app-controls", 8917),
+    previewProject("ios-app-controls", 8918, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 

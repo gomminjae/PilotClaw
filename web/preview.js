@@ -147,7 +147,7 @@ async function start(loadApp, embedded) {
           const entry = activeControls.get(node.id);
           if (entry && node.role !== "text") {
             setBounds(entry.input, node.bounds, layerFor(node));
-            if (node.role === "textField") entry.input.style.opacity = node.overlayOpacity ?? "";
+            if (entry.usesNativeInput) entry.input.style.opacity = node.overlayOpacity ?? "";
           }
         }
       }
@@ -288,7 +288,7 @@ async function start(loadApp, embedded) {
       status.textContent = id === undefined ? "No node hit." : `Node ${id} hit.`;
     } else if (id !== undefined) {
       const control = activeControls.get(id);
-      if (control?.role === "textField" || control?.role === "slider") control.input.focus();
+      if (control?.usesNativeInput || control?.role === "slider") control.input.focus();
       else act(() => app.tap(id), id);
     }
   };
@@ -308,7 +308,7 @@ async function start(loadApp, embedded) {
       if (event.isPrimary) pressedControl = undefined;
     }, true);
     device.addEventListener("mousedown", (event) => {
-      if (event.button === 0 && event.target.matches("#app-controls button, #app-controls input")
+      if (event.button === 0 && event.target.matches("#app-controls :is(button, input, textarea, select)")
           && event.target !== pressedControl) event.preventDefault();
     }, true);
     device.addEventListener("click", (event) => {
@@ -440,20 +440,26 @@ function syncControls(nodes, active, app, act, layerFor) {
   }
   const positions = new Map();
   for (const node of nodes) {
-    const field = node.role === "textField";
+    const multiline = node.role === "textEditor";
+    const field = node.role === "textField" || multiline;
+    const picker = node.role === "picker";
     const slider = node.role === "slider";
     const progress = node.role === "progress";
     const passive = progress || node.role === "text" || node.role === "image" || node.accessibilityOnly === true;
     const surface = node.role === "decoration" && node.blocksTouchScroll === true;
     let entry = active.get(node.id);
     if (!entry) {
-      const input = document.createElement(surface ? "div" : (field || slider) ? "input" : passive ? "span" : "button");
+      const tag = surface ? "div" : picker ? "select" : multiline ? "textarea" :
+        field || slider ? "input" : passive ? "span" : "button";
+      const input = document.createElement(tag);
       if (surface) {
         input.className = "gesture-surface";
         input.setAttribute("aria-hidden", "true");
-      } else if (field) {
-        input.type = "text";
-        input.maxLength = 16384;
+      } else if (field || picker) {
+        if (field) {
+          if (!multiline) input.type = "text";
+          input.maxLength = 16384;
+        }
         const edit = () => {
           const value = input.value;
           const current = active.get(node.id);
@@ -461,8 +467,12 @@ function syncControls(nodes, active, app, act, layerFor) {
           current.value = value;
           act(() => app.edit(node.id, value), node.id);
         };
-        input.addEventListener("input", (event) => { if (!event.isComposing) edit(); });
-        input.addEventListener("compositionend", edit);
+        if (picker) {
+          input.addEventListener("change", edit);
+        } else {
+          input.addEventListener("input", (event) => { if (!event.isComposing) edit(); });
+          input.addEventListener("compositionend", edit);
+        }
       } else if (slider) {
         input.type = "range";
         input.step = "any";
@@ -490,7 +500,7 @@ function syncControls(nodes, active, app, act, layerFor) {
         });
         input.addEventListener("click", () => act(() => app.tap(node.id), node.id));
       }
-      entry = { role: node.role, input };
+      entry = { role: node.role, input, usesNativeInput: field || picker };
       input.id = accessibilityDOMId(node.id);
       if (!passive) {
         input.addEventListener("focus", () => syncAccessibilityVisibility(entry));
@@ -523,11 +533,19 @@ function syncControls(nodes, active, app, act, layerFor) {
       if (entry.accessibilityHidden) input.tabIndex = -1;
       else input.removeAttribute("tabindex");
     }
-    if (field) {
+    if (field || picker) {
       input.style.opacity = node.overlayOpacity ?? "";
-      input.placeholder = node.label;
-      const ink = node.foreground;
-      input.style.setProperty("--input-ink", ink ? `rgb(${ink[0]} ${ink[1]} ${ink[2]} / ${ink[3] / 255})` : "");
+      if (picker) {
+        const options = node.options ?? [];
+        if (entry.options?.length !== options.length || options.some((option, index) => option !== entry.options[index])) {
+          input.replaceChildren(...options.map((label, index) => new Option(label, String(index))));
+          entry.options = options;
+        }
+      } else {
+        if (!multiline) input.placeholder = node.label;
+        const ink = node.foreground;
+        input.style.setProperty("--input-ink", ink ? `rgb(${ink[0]} ${ink[1]} ${ink[2]} / ${ink[3] / 255})` : "");
+      }
       entry.value = node.value;
       if (input.value !== node.value) input.value = node.value;
     } else if (slider) {
@@ -562,7 +580,7 @@ function syncAccessibilityVisibility({ input, accessibilityHidden, accessibility
 function syncAccessibility(input, node, owns) {
   const role = node.accessibilityRole;
   const name = node.accessibilityLabel ?? node.label;
-  const nameFromAttribute = node.accessibilityGroup || node.role === "textField" ||
+  const nameFromAttribute = node.accessibilityGroup || ["textField", "textEditor", "picker"].includes(node.role) ||
     role === "img" || role === "group" || role === "progressbar";
   const pressed = node.accessibilitySelected && role === "button";
   const attributes = {
