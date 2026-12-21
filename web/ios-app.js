@@ -4,6 +4,10 @@ import { createTaskScheduler } from "./swift-tasks.mjs";
 
 const directory = "./pkg/ios";
 const maxHTTPMetadataBytes = 64 * 1024;
+const dynamicTypeSizes = [
+  "xSmall", "small", "medium", "large", "xLarge", "xxLarge", "xxxLarge",
+  "accessibility1", "accessibility2", "accessibility3", "accessibility4", "accessibility5",
+];
 
 function httpMetadata(response) {
   return new TextEncoder().encode(JSON.stringify({
@@ -113,6 +117,8 @@ export async function loadIOSApp(width, height, engine) {
   let taskError;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const darkAppearance = matchMedia("(prefers-color-scheme: dark)");
+  const hostDynamicTypeSize = new URLSearchParams(location.search).get("dynamicTypeSize");
+  const dynamicTypeSize = dynamicTypeSizes.indexOf(hostDynamicTypeSize) + 1;
   let lastReduceMotion;
   let lastDarkAppearance;
   let lastDisplayScale;
@@ -130,7 +136,9 @@ export async function loadIOSApp(width, height, engine) {
     const reduce = reducedMotion.matches;
     const dark = darkAppearance.matches;
     const phase = scenePhase();
-    const result = guest.run("pilotclaw_app_set_preferences", Number(reduce), Number(dark), devicePixelRatio, phase);
+    const result = guest.run(
+      "pilotclaw_app_set_preferences", Number(reduce), Number(dark), devicePixelRatio, phase, dynamicTypeSize,
+    );
     if (result.status !== 0) throw new Error("Could not configure the iOS preview preferences.");
     lastReduceMotion = reduce;
     lastDarkAppearance = dark;

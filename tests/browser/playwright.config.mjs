@@ -42,6 +42,8 @@ export default defineConfig({
     previewProject("ios-layout", 8017),
     previewProject("ios-adaptive-layout", 8046),
     previewProject("ios-adaptive-layout", 8047, { exported: true }),
+    previewProject("ios-dynamic-type", 8931),
+    previewProject("ios-dynamic-type", 8932, { exported: true }),
     previewProject("ios-text-layout", 8049),
     previewProject("ios-text-layout", 8050, { exported: true }),
     previewProject("ios-async-images", 8052),

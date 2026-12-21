@@ -574,7 +574,11 @@ private struct FontContext {
     var font: Font = .body
     var weight: Font.Weight?
 
-    var spec: FontSpec { font.renderSpec(weight: weight) }
+    var spec: FontSpec { spec(for: font) }
+
+    func spec(for font: Font) -> FontSpec {
+        font.renderSpec(weight: weight, dynamicTypeSize: getCurrentEnvironment().dynamicTypeSize)
+    }
 }
 
 @MainActor
@@ -801,7 +805,7 @@ private struct Render {
                          layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit))
         case let text as ConcatenatedText:
             let spans = text.fragments.map { fragment in
-                TextSpan(text: fragment.text, font: fragment.font?.renderSpec(weight: typography.weight))
+                TextSpan(text: fragment.text, font: fragment.font.map(typography.spec(for:)))
             }
             return .text(id: id(for: identity), label: text.fragments.map(\.text).joined(), font: typography.spec,
                          layout: TextLayoutSpec(lineLimit: getCurrentEnvironment().lineLimit), spans: spans)
