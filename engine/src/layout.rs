@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
     PaintEvent, PaintGroup, PaintShape, PlacedGeometry, ProgressIndicator, Role, Scene, ShapeSpec,
-    SliderRange, StrokeSpec, UIViewProposal,
+    SliderRange, StrokeSpec, TextInputOptions, UIViewProposal,
     canvas::CanvasCommand,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
@@ -230,6 +230,7 @@ enum Element {
         font: Option<LabelStyle>,
         #[serde(default)]
         secure: bool,
+        input: Option<TextInputOptions>,
     },
     TextEditor {
         id: u32,
@@ -1049,10 +1050,12 @@ impl Element {
                 accessibility_label,
                 font,
                 secure,
+                input,
             } => {
                 let mut node = Node::new(id, label, Role::TextField, enabled);
                 node.value = Some(value);
                 node.secure = secure;
+                node.text_input = input;
                 node.accessibility_label = accessibility_label;
                 node.foreground = proposal.foreground;
                 leaf(node, proposal, font.as_ref())

@@ -589,6 +589,8 @@ private enum PreviewSystemSymbol: String {
     case unknown
 }
 
+private enum TextFieldSubmitAction {}
+
 private struct FontContext {
     var font: Font = .body
     var weight: Font.Weight?
@@ -1667,10 +1669,24 @@ private struct Render {
         _ label: String, text: Binding<String>, identity: ViewIdentity, enabled: Bool,
         typography: FontContext, secure: Bool? = nil
     ) -> Element {
-        let id = id(for: identity)
-        if enabled { registerEdit(id) { text.wrappedValue = $0 } }
-        return .textField(id: id, label: label, value: text.wrappedValue, enabled: enabled,
-                          font: typography.spec, secure: secure)
+        let field = id(for: identity)
+        let environment = getCurrentEnvironment()
+        var submitAction: UInt32?
+        if enabled {
+            registerEdit(field) { text.wrappedValue = $0 }
+            if let submit = environment.submitAction {
+                let control = id(for: ViewIdentity(path: identity.path, type: TextFieldSubmitAction.self))
+                registerTap(control) { submit() }
+                submitAction = control
+            }
+        }
+        let mode = environment.previewInputMode
+        let hint = environment.previewEnterKeyHint
+        let input = mode != nil || hint != nil || submitAction != nil
+            ? TextInputOptions(inputMode: mode, enterKeyHint: hint, submitAction: submitAction)
+            : nil
+        return .textField(id: field, label: label, value: text.wrappedValue, enabled: enabled,
+                          font: typography.spec, secure: secure, input: input)
     }
 
     private mutating func renderButton(

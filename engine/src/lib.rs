@@ -297,6 +297,14 @@ struct PaintShape {
     animated_fill: Option<motion::FillColor>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextInputOptions {
+    input_mode: Option<String>,
+    enter_key_hint: Option<String>,
+    submit_action: Option<u32>,
+}
+
 #[derive(Clone, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct StrokeSpec {
@@ -418,6 +426,8 @@ pub struct Node {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     secure: bool,
+    #[serde(rename = "textInput", default, skip_serializing_if = "Option::is_none")]
+    text_input: Option<TextInputOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -799,6 +809,7 @@ impl Node {
             checked: None,
             value: None,
             secure: false,
+            text_input: None,
             options: None,
             range: None,
             progress_fraction: None,

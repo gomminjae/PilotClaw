@@ -34,6 +34,8 @@ export default defineConfig({
   projects: [
     previewProject("ios-navigation", 8034),
     previewProject("ios-checklist", 8010),
+    previewProject("ios-keyboard-submit", 8963),
+    previewProject("ios-keyboard-submit", 8964, { exported: true }),
     previewProject("ios-secure-field", 8935),
     previewProject("ios-secure-field", 8936, { exported: true }),
     previewProject("uikit-guests", 8011),

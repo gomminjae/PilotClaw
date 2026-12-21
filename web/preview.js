@@ -547,6 +547,15 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
         } else {
           input.addEventListener("input", (event) => { if (!event.isComposing) edit(); });
           input.addEventListener("compositionend", edit);
+          if (!multiline) {
+            input.addEventListener("keydown", (event) => {
+              if (event.key !== "Enter" || event.repeat || event.isComposing || input.disabled) return;
+              const target = active.get(node.id)?.submitAction;
+              if (target == null) return;
+              event.preventDefault();
+              act(() => app.tap(target), node.id);
+            });
+          }
         }
       } else if (slider) {
         input.type = "range";
@@ -614,8 +623,16 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
       else input.removeAttribute("tabindex");
     }
     if (field || picker) {
-      const type = node.secure ? "password" : "text";
-      if (node.role === "textField" && input.getAttribute("type") !== type) input.type = type;
+      if (node.role === "textField") {
+        const type = node.secure ? "password" : "text";
+        if (input.getAttribute("type") !== type) input.type = type;
+        const { inputMode, enterKeyHint, submitAction } = node.textInput ?? {};
+        if (inputMode) input.inputMode = inputMode;
+        else input.removeAttribute("inputmode");
+        if (enterKeyHint) input.enterKeyHint = enterKeyHint;
+        else input.removeAttribute("enterkeyhint");
+        entry.submitAction = submitAction;
+      }
       input.style.opacity = node.overlayOpacity ?? "";
       if (picker) {
         const options = node.options ?? [];
