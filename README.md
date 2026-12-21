@@ -340,7 +340,7 @@ Each store holds up to 1 MiB of UTF-8 snapshot data, subject to the browser's sh
 
 The preview supports one configuration per container and requires stored entity names, property names, and property types to match the saved schema. Unavailable storage, corruption, schema or format version changes, writer conflicts, and quota failures surface as errors. The browser format is specific to PilotClaw and has no migration or native SwiftData store interchange. Relationships, collections, schema annotations such as `@Attribute` and `@Relationship`, inheritance, CloudKit, and autosave are outside this preview API. Observation tracks direct model property access and writes. Fetch and rollback refresh model values without publishing changes.
 
-Use `.modelContainer(_:) `or `.modelContainer(for:inMemory:)` on a SwiftUI view or window group to share a model context. `@Environment(\.modelContext)` exposes that context, and `@Query` supports fetch descriptors, predicates, and sorting. The query reflects inserted, edited, and deleted models as the preview refreshes. Call `save()` explicitly to persist changes. [SwiftData query preview](examples/ios-swiftdata-query/QueryApp.swift)
+Use `.modelContainer(_:)` or `.modelContainer(for:inMemory:)` on a SwiftUI view or window group to share a model context. `@Environment(\.modelContext)` exposes that context, and `@Query` supports fetch descriptors, predicates, and sorting. The query reflects inserted, edited, and deleted models as the preview refreshes. Call `save()` explicitly to persist changes. [SwiftData query preview](examples/ios-swiftdata-query/QueryApp.swift)
 
 ### UIKit
 
