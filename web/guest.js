@@ -1,4 +1,4 @@
-import { openBrowserStore } from "./swiftdata-store.mjs";
+import { browserPreferences, openBrowserStore } from "./swiftdata-store.mjs";
 
 const appBundle = "App.app";
 const logPrefix = "PILOTCLAW_LOG ";
@@ -108,14 +108,19 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
   const wasi = new WASI(args, [], fds);
   const module = await WebAssembly.compileStreaming(response);
   let instance;
-  const store = WebAssembly.Module.imports(module).some(({ module }) => module === "pilotclaw_store")
+  const importedModules = new Set(WebAssembly.Module.imports(module).map(({ module }) => module));
+  const store = importedModules.has("pilotclaw_store")
     ? await openBrowserStore(() => instance.exports.memory, metadata?.previewStorageId)
+    : undefined;
+  const preferences = importedModules.has("pilotclaw_preferences")
+    ? browserPreferences(() => instance.exports.memory, metadata?.previewStorageId)
     : undefined;
   try {
     instance = await WebAssembly.instantiate(module, {
       wasi_snapshot_preview1: wasi.wasiImport,
       ...imports,
       ...(store && { pilotclaw_store: store.imports }),
+      ...(preferences && { pilotclaw_preferences: preferences.imports }),
     });
     wasi.initialize(instance);
   } catch (error) {
@@ -124,6 +129,7 @@ export async function loadGuest(directory, name, framePrefix = "", imports = {},
   }
 
   return {
+    observesPreferences: preferences?.observes,
     run(name, ...args) {
       frame = undefined;
       const status = instance.exports[name](...args);

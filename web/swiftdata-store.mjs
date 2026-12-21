@@ -8,13 +8,13 @@ const keyLimit = 4 * 1024;
 const storeLimit = 1024 * 1024;
 const prefix = "pilotclaw.swiftdata:";
 
-function storeImports(memory, namespace, storage, writeStatus) {
+function storeImports(memory, namespace, storage, writeStatus, keyPrefix = prefix) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const bytes = (pointer, length) => new Uint8Array(memory().buffer, pointer >>> 0, length);
   const key = (pointer, length) => {
-    if (length <= 0 || length > keyLimit) throw new RangeError("Invalid SwiftData store key size.");
-    return prefix + JSON.stringify([namespace, decoder.decode(bytes(pointer, length))]);
+    if (length <= 0 || length > keyLimit) throw new RangeError("Invalid browser storage key size.");
+    return keyPrefix + JSON.stringify([namespace, decoder.decode(bytes(pointer, length))]);
   };
   return {
     read(keyPointer, keyLength, output, capacity) {
@@ -90,4 +90,56 @@ export async function openBrowserStore(memory, namespace) {
     }
   }
   return { imports: storeImports(memory, namespace, storage, () => status), dispose };
+}
+
+const preferencePrefixes = ["pilotclaw.appStorage:", "pilotclaw.sceneStorage:"];
+
+function preferenceImports(memory, namespace, storage) {
+  const stores = preferencePrefixes.map((prefix, scope) =>
+    storeImports(memory, namespace, () => storage[scope], () => 0, prefix));
+  return {
+    read(scope, ...args) { return stores[scope]?.read(...args) ?? unavailable; },
+    write(scope, ...args) { return stores[scope]?.write(...args) ?? unavailable; },
+  };
+}
+
+function preferenceStorage(storage) {
+  const memory = new Map();
+  return {
+    getItem(key) {
+      if (memory.has(key)) return memory.get(key);
+      try { return storage()?.getItem(key) ?? null; } catch { return null; }
+    },
+    setItem(key, value) {
+      try {
+        const backend = storage();
+        if (backend) {
+          backend.setItem(key, value);
+          memory.delete(key);
+          return;
+        }
+      } catch {
+        // Continue to share the value in this preview when storage is unavailable.
+      }
+      memory.set(key, value);
+    },
+  };
+}
+
+export function ephemeralPreferenceImports(memory) {
+  const storage = preferencePrefixes.map(() => preferenceStorage(() => null));
+  return preferenceImports(memory, "compat", storage);
+}
+
+export function browserPreferences(memory, namespace) {
+  const available = typeof namespace === "string" && /^[0-9a-f]{64}$/.test(namespace);
+  const storage = ["localStorage", "sessionStorage"].map((name) =>
+    preferenceStorage(() => available ? window[name] : null));
+  const namespaces = preferencePrefixes.map((prefix) => prefix + "[" + JSON.stringify(namespace) + ",");
+  return {
+    imports: preferenceImports(memory, namespace, storage),
+    observes({ key }) {
+      return available && (key === null || namespaces.some((prefix) => key.startsWith(prefix)));
+    },
+  };
 }

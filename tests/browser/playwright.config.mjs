@@ -79,6 +79,8 @@ export default defineConfig({
     previewProject("ios-fullscreen-cover", 8093),
     previewProject("ios-observable", 8081),
     previewProject("ios-publisher", 8082),
+    previewProject("ios-preference-storage", 8933),
+    previewProject("ios-preference-storage", 8934, { exported: true }),
     previewProject("ios-async", 8035),
     previewProject("ios-async", 8036, { exported: true }),
     previewProject("ios-task-lifecycle", 8037),
