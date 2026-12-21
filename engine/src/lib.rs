@@ -175,7 +175,7 @@ struct ScrollViewport {
     hit_testing_disabled: bool,
     scroll_enabled: bool,
     #[serde(skip)]
-    hosted_id: Option<u32>,
+    hosted_layout: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<ScrollPosition>,
     #[serde(skip)]
@@ -483,6 +483,16 @@ struct HostedViewLayout {
     height: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_size: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scroll_request: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scroll_targets: Vec<ScrollTargetLayout>,
+}
+
+#[derive(Serialize)]
+struct ScrollTargetLayout {
+    id: u32,
+    bounds: Bounds,
 }
 
 fn is_false(value: &bool) -> bool {

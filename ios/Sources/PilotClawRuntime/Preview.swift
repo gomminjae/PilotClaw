@@ -48,6 +48,7 @@ package indirect enum Element: Encodable {
     case zStack(horizontal: String, vertical: String, children: [Element])
     case padding(top: Int, bottom: Int, leading: Int, trailing: Int, child: Element)
     case scroll(id: UInt32, axis: String, position: ScrollPosition? = nil, hosted: HostedScrollState? = nil, child: Element)
+    case scrollTarget(id: UInt32, child: Element)
     case fill(id: UInt32, rgba: [UInt8])
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
@@ -87,6 +88,7 @@ package struct ScrollPosition: Encodable {
 package final class HostedScrollState: Encodable {
     package var enabled: Bool
     package var position: ScrollPosition
+    package var request: UInt32?
 
     package init(enabled: Bool, position: ScrollPosition) {
         self.enabled = enabled
@@ -778,6 +780,22 @@ package struct UIViewProposal: Decodable {
 }
 
 package struct HostedViewLayout: Decodable {
+    package struct ScrollTarget: Decodable {
+        private struct Bounds: Decodable {
+            let left: Double
+            let top: Double
+            let right: Double
+            let bottom: Double
+        }
+
+        package let id: UInt32
+        private let bounds: Bounds
+
+        package var frame: CGRect {
+            CGRect(x: bounds.left, y: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top)
+        }
+    }
+
     package let id: UInt32
     package let parent: UInt32?
     private let x: Double
@@ -785,6 +803,8 @@ package struct HostedViewLayout: Decodable {
     private let width: Double
     private let height: Double
     private let contentSize: [Double]?
+    package let scrollRequest: UInt32?
+    package let scrollTargets: [ScrollTarget]?
 
     package var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     package var scrollContentSize: CGSize? {

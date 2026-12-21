@@ -63,6 +63,7 @@ final class Session {
     private var animationValues: [ViewIdentity: AnimationValue] = [:]
     private var navigationStacks: [ViewIdentity: NavigationStackState] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
+    private var scrollReaders: [ViewIdentity: PreviewScrollReader] = [:]
     private var activeModals: [ActiveModal] = []
     private var observation: PreviewObservation?
 
@@ -86,9 +87,10 @@ final class Session {
         try uiWindow.flushControllerUpdates()
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
                             previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
+                            previousScrollReaders: scrollReaders,
                             previousAnimationValues: animationValues,
                             previousModals: Dictionary(uniqueKeysWithValues: activeModals.map { ($0.identity, $0.lifetime) }),
-                            viewport: viewport, uiWindow: uiWindow)
+                            viewport: viewport, uiWindow: uiWindow, animatedScroll: animation != nil)
         let tree: Element
         let controls: [UInt32: Control]
         do {
@@ -103,9 +105,10 @@ final class Session {
                 try view.dismantle()
             }
             try uiWindow.flushControllerUpdates()
-            for (scroll, state) in render.scrollStates {
-                state.enabled = scroll.isScrollEnabled
-                state.position = scroll.previewScrollPosition
+            for (host, state) in render.scrollStates {
+                state.enabled = host.view.isScrollEnabled
+                state.position = host.view.previewScrollPosition
+                state.request = host.requestID
             }
             (tree, controls) = try uiWindow.presentationSnapshot(over: root, controls: render.controls)
         } catch {
@@ -121,6 +124,7 @@ final class Session {
         }
         navigationStacks = render.navigationStacks
         uiViews = render.uiViews
+        scrollReaders = render.scrollReaders
         let lifecycle = self.lifecycle
         let effects = render.lifecycleEffects
         let remaining = Set(render.activeModals.map(\.identity))
@@ -144,6 +148,7 @@ final class Session {
     func measure(_ size: CGSize, environment: EnvironmentValues) throws -> CGSize {
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
                             previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
+                            previousScrollReaders: [:],
                             previousAnimationValues: [:], previousModals: [:], viewport: size,
                             uiWindow: uiWindow, measuring: true)
         defer {
@@ -161,6 +166,7 @@ final class Session {
         for stack in navigationStacks.values { stack.activePage = nil }
         for view in uiViews.values { try? view.dismantle() }
         uiViews.removeAll()
+        scrollReaders.removeAll()
     }
 
     private func configure(_ environment: EnvironmentValues, width: CGFloat) -> EnvironmentValues {
@@ -713,13 +719,22 @@ private struct Render {
     let previousIDs: [ViewIdentity: UInt32]
     let previousNavigationStacks: [ViewIdentity: NavigationStackState]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
+    let previousScrollReaders: [ViewIdentity: PreviewScrollReader]
     let previousAnimationValues: [ViewIdentity: AnimationValue]
     let previousModals: [ViewIdentity: ModalLifetime]
     let viewport: CGSize
     let uiWindow: UIWindow
     var measuring = false
+    var animatedScroll = false
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
-    var scrollStates: [(UIScrollView, HostedScrollState)] = []
+    var scrollStates: [(PreviewScrollView, HostedScrollState)] = []
+    var scrollReaders: [ViewIdentity: PreviewScrollReader] = [:]
+    private var activeScrollReaders: [PreviewScrollReader] = []
+    private var pendingScrollBinding: PreviewScrollBinding?
+    private var scrollTargets: PreviewScrollTargets?
+    // The outermost enabled modifier designates the first layout under it.
+    private var scrollTargetLayout: Bool?
+    private enum ScrollTargetIdentity {}
     var hasGeometryReaders = false
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var ids: [ViewIdentity: UInt32] = [:]
@@ -843,8 +858,31 @@ private struct Render {
         case let anyView as AnyView:
             return try render(anyView.wrapped, at: childPath, enabled: enabled, typography: typography)
         case let modifier as any PreviewExplicitIdentity:
-            return try render(modifier.identityContent, at: childPath.appending(.element(modifier.explicitIdentity)),
-                              enabled: enabled, typography: typography)
+            let key = modifier.explicitIdentity
+            let content = try render(modifier.identityContent, at: childPath.appending(.element(key)),
+                                     enabled: enabled, typography: typography)
+            return markScrollTarget(content, key: key, at: path.appending(.explicit(key)), forBinding: false)
+        case let reader as any PreviewScrollReaderContent:
+            let scope = previousScrollReaders[identity] ?? PreviewScrollReader()
+            scrollReaders[identity] = scope
+            activeScrollReaders.append(scope)
+            defer {
+                activeScrollReaders.removeLast()
+                scope.scrollViews.removeAll()
+            }
+            let content = try render(reader.content(using: scope.proxy), at: childPath, enabled: enabled, typography: typography)
+            if !measuring { scope.resolveRequests() }
+            return content
+        case let modifier as any PreviewScrollPositionModifier:
+            let inherited = pendingScrollBinding
+            pendingScrollBinding = modifier.scrollBinding
+            defer { pendingScrollBinding = inherited }
+            return try render(modifier.scrollContent, at: childPath, enabled: enabled, typography: typography)
+        case let modifier as any PreviewScrollTargetLayout:
+            let inherited = scrollTargetLayout
+            if modifier.isEnabled, inherited == nil { scrollTargetLayout = true }
+            defer { scrollTargetLayout = inherited }
+            return try render(modifier.targetLayoutContent, at: childPath, enabled: enabled, typography: typography)
         case let modifier as any PreviewTruncation:
             guard modifier.tailTruncation else { throw UnsupportedView(name: "head and middle text truncation") }
             return try render(modifier.truncationContent, at: childPath, enabled: enabled, typography: typography)
@@ -1028,6 +1066,13 @@ private struct Render {
             let children = try renderStackChildren(stack.stackContent, at: path, enabled: enabled, typography: typography)
             return .stack(axis: stack.axis, alignment: stack.crossAlignment,
                           spacing: stack.stackSpacing, children: children)
+        case let stack as any PreviewLazyStack:
+            guard stack.scrollPins.isEmpty else {
+                throw UnsupportedView(name: "lazy stacks with pinned sections")
+            }
+            let children = try renderChildren(stack.scrollRows, at: path, enabled: enabled, typography: typography)
+            return .stack(axis: stack.scrollAxis, alignment: stack.scrollAlignment,
+                          spacing: stack.scrollSpacing, children: children)
         case let stack as any PreviewZStack:
             let children = try renderStackChildren(stack.stackContent, at: path, enabled: enabled, typography: typography)
             let (horizontal, vertical) = stack.stackAlignment.previewAxes
@@ -1049,25 +1094,46 @@ private struct Render {
             }
             let id = id(for: identity)
             let state: HostedScrollState?
+            let inheritedTargets = scrollTargets
+            let inheritedLayout = scrollTargetLayout
+            let binding = pendingScrollBinding
+            defer {
+                scrollTargets = inheritedTargets
+                scrollTargetLayout = inheritedLayout
+                pendingScrollBinding = binding
+            }
+            scrollTargets = nil
+            scrollTargetLayout = nil
+            pendingScrollBinding = nil
             if scroll.hasUIKitBacking {
-                let host = previousUIViews[identity] as? PreviewScrollView ?? PreviewScrollView(id: id)
+                let existing = measuring ? nil : previousUIViews[identity] as? PreviewScrollView
+                let host = existing ?? PreviewScrollView(id: id)
                 uiViews[identity] = host
                 let view = host.view
+                host.axes = scroll.axes
                 let environment = getCurrentEnvironment()
                 view.previewAllowsScrolling = enabled && environment.isScrollEnabled && axis != "none"
                 let snapshot = HostedScrollState(enabled: view.isScrollEnabled, position: view.previewScrollPosition)
-                scrollStates.append((view, snapshot))
+                scrollStates.append((host, snapshot))
                 state = snapshot
-                controls[id] = .scroll { [weak view] revision, offset, finished in
-                    guard let view, view.window != nil else { return false }
+                controls[id] = .scroll { [weak host] revision, offset, finished in
+                    guard let host, host.view.window != nil else { return false }
                     return withPreviewEnvironment(environment) {
-                        view.recordScrollOffset(offset, revision: revision, programmatic: true, finished: finished)
+                        host.recordOffset(offset, revision: revision, finished: finished)
                     }
+                }
+                if binding != nil || !activeScrollReaders.isEmpty {
+                    let targets = PreviewScrollTargets(host: host, hasReader: !activeScrollReaders.isEmpty)
+                    scrollTargets = targets
+                    for reader in activeScrollReaders { reader.scrollViews.append(targets) }
                 }
             } else {
                 state = nil
             }
             let content = try render(scroll.scrollContent, at: childPath, enabled: enabled, typography: typography)
+            if !measuring, let host = uiViews[identity] as? PreviewScrollView {
+                host.updateBinding(binding, targets: scrollTargets?.bindingTargets ?? [:], animated: animatedScroll)
+            }
             return .scroll(id: id, axis: axis, hosted: state, child: content)
         case is any TransparentMultiChildView, is EmptyView:
             let children = try renderChildren(identifiedChildren(of: view), at: path, enabled: enabled, typography: typography)
@@ -1631,6 +1697,10 @@ private struct Render {
         _ content: any View, at path: ViewPath, enabled: Bool, typography: FontContext
     ) throws -> [Element] {
         var elements: [Element] = []
+        let containerPath = path
+        let forBinding = scrollTargetLayout == true
+        if forBinding { scrollTargetLayout = false }
+        defer { if forBinding { scrollTargetLayout = true } }
 
         func append(_ children: [(path: ViewPath, view: any View)], at path: ViewPath) throws {
             for (relativePath, child) in children {
@@ -1643,7 +1713,9 @@ private struct Render {
                     // a prefix so state and controls stay attached to their original IDs.
                     try append(nested, at: childPath)
                 } else if !(child is EmptyView) {
-                    elements.append(try render(child, at: childPath, enabled: enabled, typography: typography))
+                    let element = try render(child, at: childPath, enabled: enabled, typography: typography)
+                    elements.append(markScrollChild(element, view: child, at: childPath,
+                                                    in: containerPath, forBinding: forBinding))
                 }
             }
         }
@@ -1654,11 +1726,43 @@ private struct Render {
 
     private mutating func renderChildren(_ children: [(path: ViewPath, view: any View)], at path: ViewPath,
                                          enabled: Bool, typography: FontContext) throws -> [Element] {
+        let forBinding = scrollTargetLayout == true
+        if forBinding { scrollTargetLayout = false }
+        defer { if forBinding { scrollTargetLayout = true } }
         var elements: [Element] = []
-        for (childPath, child) in children {
-            elements.append(try render(child, at: path + childPath, enabled: enabled, typography: typography))
+        for (relativePath, child) in children {
+            let childPath = path + relativePath
+            let element = try render(child, at: childPath, enabled: enabled, typography: typography)
+            elements.append(markScrollChild(element, view: child, at: childPath, in: path, forBinding: forBinding))
         }
         return elements
+    }
+
+    private mutating func markScrollChild(_ content: Element, view: any View, at path: ViewPath,
+                                          in container: ViewPath, forBinding: Bool) -> Element {
+        guard scrollTargets != nil else { return content }
+        let unwrapped = (view as? AnyView)?.wrapped ?? view
+        if forBinding, let explicit = unwrapped as? any PreviewExplicitIdentity {
+            let key = explicit.explicitIdentity
+            return markScrollTarget(content, key: key, at: path.appending(.explicit(key)), forBinding: true)
+        }
+        let row = path.components.indices.dropFirst(container.components.count).last {
+            if case .element = path.components[$0] { return true }
+            return false
+        }
+        guard let row, case .element(let id) = path.components[row] else { return content }
+        let key = (id.base as? LazySectionItemID)?.element ?? id
+        return markScrollTarget(content, key: key, at: ViewPath(Array(path.components[...row])), forBinding: forBinding)
+    }
+
+    private mutating func markScrollTarget(_ content: Element, key: AnyHashable, at path: ViewPath,
+                                           forBinding: Bool) -> Element {
+        guard let targets = scrollTargets, targets.hasReader || forBinding else { return content }
+        let identity = ViewIdentity(path: path, type: ScrollTargetIdentity.self)
+        let id = ids[identity] ?? id(for: identity)
+        if targets.hasReader, targets.readerTargets[key] == nil { targets.readerTargets[key] = id }
+        if forBinding, targets.bindingTargets[key] == nil { targets.bindingTargets[key] = id }
+        return .scrollTarget(id: id, child: content)
     }
 
     private mutating func id(for identity: ViewIdentity) -> UInt32 {

@@ -20,7 +20,7 @@ use crate::{
 };
 use crate::{
     GesturePriority, GestureRegion, GestureSpec, ScrollAxis, ScrollOffset, ScrollPosition,
-    ScrollViewport,
+    ScrollTargetLayout, ScrollViewport,
 };
 
 #[derive(Clone, Deserialize)]
@@ -267,6 +267,10 @@ enum Element {
         hosted: Option<HostedScrollState>,
         child: Box<Element>,
     },
+    ScrollTarget {
+        id: u32,
+        child: Box<Element>,
+    },
     Fill {
         id: u32,
         rgba: [u8; 4],
@@ -366,6 +370,7 @@ enum ContentMode {
 struct HostedScrollState {
     enabled: bool,
     position: ScrollPosition,
+    request: Option<u32>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -428,8 +433,10 @@ enum Content<'a> {
         axis: ScrollAxis,
         position: Option<ScrollPosition>,
         scroll_enabled: Option<bool>,
+        request: Option<u32>,
         child: Box<Layout<'a>>,
     },
+    ScrollTarget(u32, Box<Layout<'a>>),
     Accessibility(Option<u32>, AccessibilityModifier, Box<Layout<'a>>),
     AccessibilityHidden(Box<Layout<'a>>),
     HitTestingDisabled(Box<Layout<'a>>),
@@ -537,6 +544,7 @@ impl Element {
             | Self::Frame { child, .. }
             | Self::FixedSize { child, .. }
             | Self::Padding { child, .. }
+            | Self::ScrollTarget { child, .. }
             | Self::HitTestingDisabled { child }
             | Self::Gesture { child, .. }
             | Self::AspectRatio { child, .. } => child.is_stack_divider(),
@@ -1147,9 +1155,18 @@ impl Element {
                         id,
                         axis,
                         position: hosted.as_ref().map(|state| state.position).or(position),
-                        scroll_enabled: hosted.map(|state| state.enabled),
+                        scroll_enabled: hosted.as_ref().map(|state| state.enabled),
+                        request: hosted.and_then(|state| state.request),
                         child: Box::new(child),
                     },
+                }
+            }
+            Self::ScrollTarget { id, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::ScrollTarget(id, Box::new(child)),
                 }
             }
             Self::Fill { id, rgba } => leaf(decoration(id, rgba), proposal, None),
@@ -1636,6 +1653,7 @@ impl Element {
             | Self::Accessibility { child, .. }
             | Self::AccessibilityHidden { child }
             | Self::Progress { child, .. }
+            | Self::ScrollTarget { child, .. }
             | Self::Offset { child, .. }
             | Self::Transition { child, .. }
             | Self::Opacity { child, .. }
@@ -2181,6 +2199,7 @@ impl Layout<'_> {
             Content::Accessibility(_, _, child)
             | Content::AccessibilityHidden(child)
             | Content::Transition(_, _, child)
+            | Content::ScrollTarget(_, child)
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
             | Content::Clip { child, .. }
@@ -2210,6 +2229,7 @@ impl Layout<'_> {
             | Content::Accessibility(_, _, child)
             | Content::AccessibilityHidden(child)
             | Content::Transition(_, _, child)
+            | Content::ScrollTarget(_, child)
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
             | Content::Clip { child, .. }
@@ -2372,6 +2392,21 @@ impl Layout<'_> {
                     child.place(left, top, scene, placement)?;
                 }
             }
+            Content::ScrollTarget(id, child) => {
+                if let Some(index) = scroll_index
+                    && let Some(host) = scene.scroll_viewports[index].hosted_layout
+                {
+                    let viewport = scene.scroll_viewports[index].bounds;
+                    let bounds = bounds.translated(ScrollOffset {
+                        x: -viewport.left,
+                        y: -viewport.top,
+                    });
+                    scene.hosted_views[host]
+                        .scroll_targets
+                        .push(ScrollTargetLayout { id, bounds });
+                }
+                child.place(left, top, scene, placement)?;
+            }
             Content::IgnoresSafeArea {
                 container,
                 keyboard,
@@ -2516,6 +2551,7 @@ impl Layout<'_> {
                 axis,
                 position,
                 scroll_enabled,
+                request,
                 child,
             } => {
                 let hosted_id = scroll_enabled.and(id);
@@ -2529,15 +2565,17 @@ impl Layout<'_> {
                 } else {
                     self.height
                 };
-                if let Some(id) = hosted_id {
-                    place_hosted_view(
+                let hosted_layout = hosted_id.map(|id| {
+                    let index = place_hosted_view(
                         scene,
                         scroll_index,
                         id,
                         bounds,
                         Some([content_width, content_height]),
                     );
-                }
+                    scene.hosted_views[index].scroll_request = request;
+                    index
+                });
                 if !has_area {
                     return Ok(());
                 }
@@ -2551,7 +2589,7 @@ impl Layout<'_> {
                     content_width: self.width.max(content_width),
                     content_height: self.height.max(content_height),
                     scroll_enabled: scroll_enabled.unwrap_or(true),
-                    hosted_id,
+                    hosted_layout,
                     hit_testing_disabled: false,
                     position,
                     offset: Default::default(),
@@ -2728,13 +2766,13 @@ fn place_hosted_view(
     id: u32,
     bounds: Bounds,
     content_size: Option<[f64; 2]>,
-) {
+) -> usize {
     let (mut parent, mut left, mut top) = (None, 0.0, 0.0);
     while let Some(index) = scroll_index {
         let viewport = &scene.scroll_viewports[index];
-        if viewport.hosted_id.is_some() {
+        if let Some(index) = viewport.hosted_layout {
             (parent, left, top) = (
-                viewport.hosted_id,
+                Some(scene.hosted_views[index].id),
                 viewport.bounds.left,
                 viewport.bounds.top,
             );
@@ -2742,6 +2780,7 @@ fn place_hosted_view(
         }
         scroll_index = viewport.parent;
     }
+    let index = scene.hosted_views.len();
     scene.hosted_views.push(HostedViewLayout {
         id,
         parent,
@@ -2750,7 +2789,10 @@ fn place_hosted_view(
         width: bounds.right - bounds.left,
         height: bounds.bottom - bounds.top,
         content_size,
+        scroll_request: None,
+        scroll_targets: Vec::new(),
     });
+    index
 }
 
 fn begin_clip(
