@@ -113,6 +113,8 @@ export default defineConfig({
       previewProject("ios-preview-macro", 8715, { exported: true }),
       previewProject("ios-foundation-macros", 8119, { exported: true }),
       previewProject("ios-swiftdata", 8915, { exported: true }),
+      previewProject("ios-swiftdata-query", 8957),
+      previewProject("ios-swiftdata-query", 8958, { exported: true }),
       previewProject("ios-swiftdata-persistence", 8123, {
         exported: true,
         alternateInput: "examples/ios-swiftdata-persistence/PersistenceApp.swift",

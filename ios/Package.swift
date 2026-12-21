@@ -69,7 +69,8 @@ let package = Package(
         .target(name: "FoundationNetworking", dependencies: [
             "PilotClawRuntime", .target(name: "PilotClawFoundation", condition: .when(platforms: [.wasi]))
         ]),
-        .target(name: "SwiftData", swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
+        .target(name: "SwiftData", dependencies: [.target(name: "SwiftUI", condition: .when(platforms: [.wasi]))],
+                swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]),
         .target(name: "WebKit", dependencies: ["UIKit", "PilotClawRuntime"]),
         .target(name: "CoreGraphics", dependencies: ["PilotClawLayoutABI"]),
         .target(name: "ImageIO", dependencies: ["CoreGraphics"]),
