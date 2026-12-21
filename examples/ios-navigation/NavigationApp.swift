@@ -55,8 +55,14 @@ private struct CollectionHome: View {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Collection name", text: $name)
                 Button("Label navigation", action: showLabels)
-                ForEach(1...12, id: \.self) { item in
+                ForEach(1...16, id: \.self) { item in
                     Button("Open item \(item)") { open(item) }
+                    if item == 10 {
+                        NavigationLink("Open library help") {
+                            Text("Browse your collection")
+                                .navigationTitle("Library help")
+                        }
+                    }
                 }
             }
             .padding(12)
@@ -66,15 +72,71 @@ private struct CollectionHome: View {
 
 private struct ItemDetail: View {
     @State private var marks = 0
+    @State private var showsHelp = false
+    @State private var selection: Int?
     let number: Int
 
     var body: some View {
         VStack(spacing: 12) {
             Button("Marks: \(marks)") { marks += 1 }
             NavigationLink("Open notes", value: Route.notes(number))
+            NavigationLink {
+                ItemTools(number: number, showsHelp: $showsHelp, selection: $selection)
+            } label: {
+                Text("Open item tools")
+            }
         }
         .navigationTitle("Item \(number)")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showsHelp) {
+            VStack(spacing: 12) {
+                Button("Hide tool help") { showsHelp = false }
+                Button("Select item from help") { selection = number }
+            }
+            .navigationTitle("Tool help")
+        }
+        .navigationDestination(item: $selection) { item in
+            SelectionDetail(item: item, original: number, selection: $selection, showsHelp: $showsHelp)
+        }
+    }
+}
+
+private struct ItemTools: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var uses = 0
+    let number: Int
+    @Binding var showsHelp: Bool
+    @Binding var selection: Int?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Button("Tool uses: \(uses)") { uses += 1 }
+            Button("Show tool help") { showsHelp = true }
+            Button("Select item") { selection = number }
+            Button("Close tools") { dismiss() }
+        }
+        .navigationTitle("Item tools")
+    }
+}
+
+private struct SelectionDetail: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var checks = 0
+    let item: Int
+    let original: Int
+    @Binding var selection: Int?
+    @Binding var showsHelp: Bool
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Button("Checks: \(checks)") { checks += 1 }
+            Button("Select next item") { selection = item + 1 }
+            Button("Clear selection") { selection = nil }
+            Button("Close selection") { dismiss() }
+            if showsHelp { Button("Hide help behind selection") { showsHelp = false } }
+            NavigationLink("Open notes from selection", value: Route.notes(original))
+        }
+        .navigationTitle("Selected item \(item)")
     }
 }
 

@@ -61,7 +61,7 @@ final class Session {
     var storage: [ViewIdentity: [AnyStateStorage]] = [:]
     var controlIDs: [ViewIdentity: UInt32] = [:]
     private var animationValues: [ViewIdentity: AnimationValue] = [:]
-    var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
+    private var navigationStacks: [ViewIdentity: NavigationStackState] = [:]
     var uiViews: [ViewIdentity: any PreviewUIViewHost] = [:]
     private var activeModals: [ActiveModal] = []
     private var observation: PreviewObservation?
@@ -85,7 +85,7 @@ final class Session {
         try mountUIKitViews()
         try uiWindow.flushControllerUpdates()
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
-                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
+                            previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
                             previousAnimationValues: animationValues,
                             previousModals: Dictionary(uniqueKeysWithValues: activeModals.map { ($0.identity, $0.lifetime) }),
                             viewport: viewport, uiWindow: uiWindow)
@@ -116,14 +116,17 @@ final class Session {
         storage = render.storage
         controlIDs = render.ids
         animationValues = render.animationValues
-        localNavigationPaths = render.localNavigationPaths
+        for (identity, stack) in navigationStacks where render.navigationStacks[identity] == nil {
+            stack.activePage = nil
+        }
+        navigationStacks = render.navigationStacks
         uiViews = render.uiViews
         let lifecycle = self.lifecycle
         let effects = render.lifecycleEffects
         let remaining = Set(render.activeModals.map(\.identity))
         let removed = activeModals.reversed().filter { !remaining.contains($0.identity) }
         for modal in removed { modal.lifetime.isActive = false }
-        let dismissals = removed.compactMap(\.onDismiss)
+        let dismissals = render.navigationUpdates.flatMap { $0.commit() } + removed.compactMap(\.onDismiss)
         activeModals = render.activeModals
         let pages = uiViews.isEmpty ? render.navigationPages : uiWindow.controllerPages(over: render.navigationPages)
         return Screen(title: title, root: .safeAreaRoot(child: tree), controls: enabled ? controls : [:],
@@ -140,7 +143,7 @@ final class Session {
 
     func measure(_ size: CGSize, environment: EnvironmentValues) throws -> CGSize {
         var render = Render(previousStorage: storage, previousIDs: controlIDs,
-                            previousNavigationPaths: localNavigationPaths, previousUIViews: uiViews,
+                            previousNavigationStacks: navigationStacks, previousUIViews: uiViews,
                             previousAnimationValues: [:], previousModals: [:], viewport: size,
                             uiWindow: uiWindow, measuring: true)
         defer {
@@ -155,6 +158,7 @@ final class Session {
 
     func disappear() {
         lifecycle.update([], published: false)
+        for stack in navigationStacks.values { stack.activePage = nil }
         for view in uiViews.values { try? view.dismantle() }
         uiViews.removeAll()
     }
@@ -696,7 +700,7 @@ extension _ViewModifierContent: PreviewModifierInput {
 private struct Render {
     let previousStorage: [ViewIdentity: [AnyStateStorage]]
     let previousIDs: [ViewIdentity: UInt32]
-    let previousNavigationPaths: [ViewIdentity: Binding<NavigationPath>]
+    let previousNavigationStacks: [ViewIdentity: NavigationStackState]
     let previousUIViews: [ViewIdentity: any PreviewUIViewHost]
     let previousAnimationValues: [ViewIdentity: AnimationValue]
     let previousModals: [ViewIdentity: ModalLifetime]
@@ -714,7 +718,8 @@ private struct Render {
     var gesturesEnabled = true
     var asyncImageAnimation: AnimationSpec?
     var navigation: NavigationContext?
-    var localNavigationPaths: [ViewIdentity: Binding<NavigationPath>] = [:]
+    var navigationStacks: [ViewIdentity: NavigationStackState] = [:]
+    var navigationUpdates: [NavigationContext] = []
     var navigationPages: [UInt32]?
     var lifecycleEffects: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
     var activeModals: [ActiveModal] = []
@@ -886,6 +891,11 @@ private struct Render {
             return try render(modifier.appearanceContent, at: childPath, enabled: enabled, typography: typography)
         case let stack as any PreviewNavigationStack:
             return try renderNavigation(stack, identity: identity, enabled: enabled, typography: typography)
+        case let destination as any PreviewBoundNavigationDestination:
+            if let navigation, let presentation = destination.presentation(source: id(for: identity)) {
+                navigation.register(presentation)
+            }
+            return try render(destination.navigationContent, at: childPath, enabled: enabled, typography: typography)
         case let destination as any PreviewNavigationDestination:
             if let navigation, navigation.destinations[destination.navigationType] == nil {
                 let environment = getCurrentEnvironment()
@@ -901,14 +911,13 @@ private struct Render {
             if let navigation { modifier.update(&navigation.bar) }
             return try render(modifier.barContent, at: childPath, enabled: enabled, typography: typography)
         case let link as any PreviewNavigationLink:
-            guard let route = link.navigationValue, let navigation else {
-                throw UnsupportedView(name: "NavigationLink requires a value and a NavigationStack")
+            guard let navigation else {
+                throw UnsupportedView(name: "NavigationLink requires a NavigationStack")
             }
-            let binding = navigation.path
             let control = id(for: identity)
-            if enabled {
-                registerTap(control) { binding.wrappedValue.elements.append(route) }
-            }
+            let action = navigation.linkAction(source: control, value: link.navigationValue,
+                                               makeView: link.navigationDestinationView)
+            if enabled { registerTap(control, action: action) }
             return try renderButton(link.navigationLabel, id: control, at: childPath, enabled: enabled,
                                     typography: typography, plain: true)
         case let modifier as any PreviewButtonStyle:
@@ -1284,16 +1293,10 @@ private struct Render {
         enabled: Bool,
         typography: FontContext
     ) throws -> Element {
-        let binding: Binding<NavigationPath>
-        if let external = stack.navigationBinding {
-            binding = external
-        } else {
-            var path = NavigationPath()
-            binding = previousNavigationPaths[identity] ?? Binding(get: { path }, set: { path = $0 })
-            localNavigationPaths[identity] = binding
-        }
-
-        let context = NavigationContext(path: binding)
+        let state = previousNavigationStacks[identity] ?? NavigationStackState()
+        navigationStacks[identity] = state
+        let context = NavigationContext(binding: stack.navigationBinding, state: state)
+        navigationUpdates.append(context)
         let outerNavigation = navigation
         navigation = context
         defer { navigation = outerNavigation }
@@ -1302,23 +1305,22 @@ private struct Render {
         let surroundingEffectCount = lifecycleEffects.count
         let surroundingModal = pendingModal
         let surroundingSheetOptions = sheetOptions
-        let routes = binding.wrappedValue.elements.map(NavigationRoute.init)
+        var values = context.values[...]
         let outerPages = navigationPages
         let inheritedEnvironment = getCurrentEnvironment()
         var pagePath = identity.path.appending(.child(0))
         var page: any View = stack.navigationRoot
+        var presentation: NavigationPresentation?
+        var pop: (@MainActor () -> Void)?
         var pageIDs: [UInt32] = []
-        var displayed: Element?
+        var displayed: Element
 
         var coveredSubscriptions: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
         // Covered pages stay mounted for publishers. Controls and visibility effects belong to the top page.
-        for index in 0...routes.count {
-            let pop: () -> Void = {
-                guard index > 0,
-                      binding.wrappedValue.elements.map(NavigationRoute.init).elementsEqual(routes.prefix(index))
-                else { return }
-                binding.wrappedValue.removeLast()
-            }
+        while true {
+            context.page = id(for: ViewIdentity(path: pagePath, type: NavigationContext.self))
+            pop = pageIDs.isEmpty ? nil : context.popAction(presentation: presentation)
+            pageIDs.append(context.page)
             let displayMode = context.bar.displayMode
             context.bar = NavigationBar(displayMode: displayMode)
             controls = surroundingControls
@@ -1326,43 +1328,44 @@ private struct Render {
             pendingModal = surroundingModal
             sheetOptions = surroundingSheetOptions
             navigationPages = nil
-            let environment = index == 0 ? inheritedEnvironment
-                : inheritedEnvironment.setting(\.dismiss, to: DismissAction(handler: pop))
+            var environment = presentation?.environment ?? inheritedEnvironment
+            if let pop { environment = environment.setting(\.dismiss, to: DismissAction(handler: pop)) }
             displayed = try withPreviewEnvironment(environment) {
                 try render(page, at: pagePath.appending(.child(0)), enabled: enabled, typography: typography)
             }
-            pageIDs.append(id(for: ViewIdentity(path: pagePath, type: NavigationContext.self)))
 
-            if index < routes.count {
-                coveredSubscriptions.append(contentsOf: lifecycleEffects[surroundingEffectCount...].filter {
-                    if case .receive = $0.2 { return true }
-                    return false
-                })
-                let route = routes[index]
+            if let route = values.popFirst() {
                 guard let next = context.destinations[route.type]?(route.value) else {
                     throw PreviewFailure("No navigationDestination matches \(type(of: route.value.base)).")
                 }
                 pagePath = pagePath.appending(.element(route))
                 page = next
+            } else if let next = context.nextPresentation() {
+                presentation = next
+                pagePath = pagePath.appending(.element(next.id))
+                page = withPreviewEnvironment(next.environment, next.makeView)
+            } else {
+                break
             }
+            coveredSubscriptions.append(contentsOf: lifecycleEffects[surroundingEffectCount...].filter {
+                if case .receive = $0.2 { return true }
+                return false
+            })
         }
 
-        guard let displayed else {
-            throw PreviewFailure("NavigationStack did not render a page.")
-        }
         lifecycleEffects.insert(contentsOf: coveredSubscriptions, at: surroundingEffectCount)
         navigationPages = (outerPages ?? []) + pageIDs + (navigationPages ?? [])
         let body = navigationFrame(child: displayed)
         let bar = context.bar
-        let hasBack = !routes.isEmpty && !bar.backHidden
-        guard !bar.hidden, hasBack || bar.title?.isEmpty == false else { return body }
+        let back = bar.backHidden ? nil : pop
+        guard !bar.hidden, back != nil || bar.title?.isEmpty == false else { return body }
 
-        let header = navigationHeader(bar, at: pagePath, hasBack: hasBack, enabled: enabled, pathBinding: binding)
+        let header = navigationHeader(bar, at: pagePath, enabled: enabled, back: back)
         return .stack(axis: "vertical", alignment: "center", spacing: 0, children: [header, body])
     }
 
     private mutating func navigationHeader(
-        _ bar: NavigationBar, at path: ViewPath, hasBack: Bool, enabled: Bool, pathBinding: Binding<NavigationPath>
+        _ bar: NavigationBar, at path: ViewPath, enabled: Bool, back: (@MainActor () -> Void)?
     ) -> Element {
         let largeTitle = bar.displayMode == .large && bar.title?.isEmpty == false
         var header: Element = .stack(axis: "vertical", alignment: "center", spacing: 0, children: [])
@@ -1373,10 +1376,10 @@ private struct Render {
                                            font: FontSpec(size: 17, name: nil, weight: 600)))
         }
         header = navigationFrame(height: 44, child: header)
-        if hasBack {
+        if let back {
             let backPath = path.appending(.child(1))
             let backID = id(for: ViewIdentity(path: backPath, type: NavigationBar.self))
-            if enabled { registerTap(backID) { pathBinding.wrappedValue.removeLast() } }
+            if enabled { registerTap(backID, action: back) }
             let glyphID = id(for: ViewIdentity(path: backPath.appending(.child(0)), type: Text.self))
             let glyph = Element.foreground(rgba: [104, 173, 255, 255],
                                             child: .text(id: glyphID, label: "‹",

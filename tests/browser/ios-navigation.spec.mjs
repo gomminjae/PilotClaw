@@ -61,3 +61,75 @@ test("NavigationPath resolves destinations registered on intermediate pages", as
   await back.click();
   await expect(flag).toBeVisible();
 });
+
+test("destination links restore their source page and its scroll position", async ({ page }) => {
+  const name = page.getByRole("textbox", { name: "Collection name" });
+  await openPreview(page, name);
+  await name.fill("Reading list");
+  const link = page.getByRole("button", { name: "Open library help", exact: true });
+  await link.scrollIntoViewIfNeeded();
+  const viewport = page.locator("#scroll-viewport");
+  const scrollBefore = await viewport.evaluate((element) => element.scrollTop);
+  expect(scrollBefore).toBeGreaterThan(0);
+  await link.click();
+  await expect(page.getByText("Browse your collection")).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(link).toBeFocused();
+  await expect(name).toHaveValue("Reading list");
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(scrollBefore);
+});
+
+test("bound destinations support Back, binding changes, dismiss, and a return to value navigation", async ({ page }) => {
+  const item = page.getByRole("button", { name: "Open item 1", exact: true });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const back = button("Back");
+  const showHelp = button("Show tool help");
+  const hideHelp = button("Hide tool help");
+  const select = button("Select item");
+  const checks = button("Checks: 0");
+
+  await openPreview(page, item);
+  await item.click();
+  await button("Marks: 0").click();
+  await button("Open item tools").click();
+  await button("Tool uses: 0").click();
+  await showHelp.click();
+  await expect(hideHelp).toBeVisible();
+  await back.click();
+
+  await showHelp.click();
+  await button("Select item from help").click();
+  await expect(page.getByText("Selected item 1", { exact: true })).toBeVisible();
+  await checks.click();
+  await button("Select next item").click();
+  await expect(page.getByText("Selected item 2", { exact: true })).toBeVisible();
+  await expect(checks).toBeVisible();
+  await button("Clear selection").click();
+  await expect(hideHelp).toBeVisible();
+  await hideHelp.click();
+  await expect(button("Tool uses: 1")).toBeVisible();
+
+  await showHelp.click();
+  await button("Select item from help").click();
+  await button("Hide help behind selection").click();
+  await expect(button("Tool uses: 1")).toBeVisible();
+
+  await select.click();
+  await expect(checks).toBeVisible();
+  await back.click();
+  await select.click();
+  await button("Close selection").click();
+  await button("Close tools").click();
+  await expect(button("Marks: 1")).toBeVisible();
+
+  await button("Open item tools").click();
+  await expect(button("Tool uses: 0")).toBeVisible();
+  await showHelp.click();
+  await button("Select item from help").click();
+  await button("Open notes from selection").click();
+  await expect(page.getByText("Notes for item 1", { exact: true })).toBeVisible();
+  await button("Close notes").click();
+  await expect(button("Marks: 1")).toBeVisible();
+  await back.click();
+  await expect(item).toBeVisible();
+});
