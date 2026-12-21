@@ -4,6 +4,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 mod browser;
+mod canvas;
 mod layout;
 pub use layout::safe_area::{SafeAreaInsets, SafeAreaRegions};
 #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
@@ -426,6 +427,8 @@ pub struct Node {
     #[serde(skip)]
     shaped_label: std::sync::Arc<ShapedLabel>,
     #[serde(skip)]
+    canvas: Option<Vec<canvas::CanvasCommand>>,
+    #[serde(skip)]
     shape: Option<PaintShape>,
     #[serde(skip)]
     progress_indicator: Option<ProgressIndicator>,
@@ -792,6 +795,7 @@ impl Node {
             overlay_opacity: None,
             translation: ScrollOffset::default(),
             shaped_label: Default::default(),
+            canvas: None,
             shape: None,
             progress_indicator: None,
         }
