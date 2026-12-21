@@ -2,7 +2,7 @@
 import SwiftOpenUI
 
 enum ModalKind {
-    case sheet, fullScreenCover
+    case sheet, fullScreenCover, alert, confirmationDialog, popover, menu
 }
 
 @MainActor
@@ -10,7 +10,12 @@ protocol PreviewModal {
     var presentingContent: any View { get }
     var onDismiss: (() -> Void)? { get }
     var modalKind: ModalKind { get }
+    var overlay: PreviewOverlayStyle? { get }
     @MainActor func presentation() -> ModalPresentation?
+}
+
+extension PreviewModal {
+    var overlay: PreviewOverlayStyle? { nil }
 }
 
 struct ModalPresentation {
@@ -55,15 +60,16 @@ extension ItemSheetModifierView: PreviewModal {
     }
 }
 
-private struct FullScreenCoverView<Anchor: View>: View, PreviewModal {
+struct PreviewPresentationView<Anchor: View>: View, PreviewModal {
     let anchor: Anchor
-    let onDismiss: (() -> Void)?
+    var onDismiss: (() -> Void)? = nil
+    let modalKind: ModalKind
+    var overlay: PreviewOverlayStyle? = nil
     let resolve: () -> ModalPresentation?
 
     var presentingContent: any View { anchor }
-    var modalKind: ModalKind { .fullScreenCover }
     @MainActor func presentation() -> ModalPresentation? { resolve() }
-    var body: Never { fatalError("FullScreenCoverView is a primitive view") }
+    var body: Never { fatalError("PreviewPresentationView is a primitive view") }
 }
 
 extension View {
@@ -71,7 +77,7 @@ extension View {
         isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        FullScreenCoverView(anchor: self, onDismiss: onDismiss) {
+        PreviewPresentationView(anchor: self, onDismiss: onDismiss, modalKind: .fullScreenCover) {
             ModalPresentation(isPresented: isPresented) { content() }
         }
     }
@@ -80,7 +86,7 @@ extension View {
         item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (Item) -> Content
     ) -> some View {
-        FullScreenCoverView(anchor: self, onDismiss: onDismiss) {
+        PreviewPresentationView(anchor: self, onDismiss: onDismiss, modalKind: .fullScreenCover) {
             ModalPresentation(item: item) { content($0) }
         }
     }

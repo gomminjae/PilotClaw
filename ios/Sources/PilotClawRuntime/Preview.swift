@@ -16,7 +16,8 @@ package indirect enum Element: Encodable {
     case accessibility(id: UInt32, modifier: AccessibilityModifier, child: Element)
     case accessibilityHidden(child: Element)
     case hitTestingDisabled(child: Element)
-    case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, blocksTouchScroll: Bool? = nil, child: Element)
+    case gesture(id: UInt32, spec: GestureSpec, priority: GesturePriority, blocksTouchScroll: Bool? = nil,
+                 contextMenu: Bool? = nil, child: Element)
     case offset(x: Double, y: Double, child: Element)
     case transition(id: String, spec: TransitionSpec, child: Element)
     case opacity(id: UInt32, value: Double, child: Element)
@@ -32,10 +33,11 @@ package indirect enum Element: Encodable {
     case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil, labelFrame: FrameSpec? = nil,
                 font: FontSpec? = nil, plain: Bool? = nil, chrome: ButtonChrome? = nil)
     case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil,
-                       chrome: ButtonChrome? = nil, child: Element)
+                       chrome: ButtonChrome? = nil, menuTrigger: Bool? = nil, child: Element)
     case grid(columns: [GridColumn], alignment: String, spacing: Double, children: [Element])
     case frame(spec: FrameSpec, child: Element)
     case geometryReader(id: UInt32, children: [Element])
+    case presentationAnchor(id: UInt32, child: Element)
     case fixedSize(horizontal: Bool, vertical: Bool, child: Element)
     case spacer(minLength: Int?)
     case divider(id: UInt32, thickness: Double, rgba: [UInt8])
@@ -434,24 +436,56 @@ package struct WebEvent: Decodable {
     package let scroll: Scroll?
 }
 
+package struct PresentationOverlay: Encodable {
+    package enum Role: String, Encodable {
+        case alertdialog, dialog, menu
+    }
+
+    let id: UInt32
+    let role: Role
+    let label: String
+    let cancel: UInt32
+    let preferredFocus: UInt32?
+    let outside: OverlayBounds?
+
+    package init(id: UInt32, role: Role, label: String, cancel: UInt32, preferredFocus: UInt32?, outside: CGRect?) {
+        self.id = id
+        self.role = role
+        self.label = label
+        self.cancel = cancel
+        self.preferredFocus = preferredFocus
+        self.outside = outside.map { OverlayBounds(left: $0.minX, top: $0.minY, right: $0.maxX, bottom: $0.maxY) }
+    }
+}
+
+struct OverlayBounds: Encodable {
+    let left: Double
+    let top: Double
+    let right: Double
+    let bottom: Double
+}
+
 package struct Screen {
     let title: String
     package let root: Element
     package let controls: [UInt32: Control]
     let navigationPages: [UInt32]?
+    let presentationOverlay: PresentationOverlay?
     package let animation: AnimationSpec?
     package let needsLayoutFeedback: Bool
     package let didPublish: (@MainActor (_ published: Bool) -> Void)?
 
     package init(
         title: String, root: Element, controls: [UInt32: Control],
-        navigationPages: [UInt32]? = nil, animation: AnimationSpec? = nil, needsLayoutFeedback: Bool = false,
+        navigationPages: [UInt32]? = nil, presentationOverlay: PresentationOverlay? = nil,
+        animation: AnimationSpec? = nil, needsLayoutFeedback: Bool = false,
         didPublish: (@MainActor (_ published: Bool) -> Void)? = nil
     ) {
         self.title = title
         self.root = root
         self.controls = controls
         self.navigationPages = navigationPages
+        self.presentationOverlay = presentationOverlay
         self.animation = animation
         self.needsLayoutFeedback = needsLayoutFeedback
         self.didPublish = didPublish
@@ -697,7 +731,8 @@ package enum Preview {
             PreviewBitmaps.beginFrame()
             let screen = try render(viewport)
             let bitmaps = PreviewBitmaps.finishFrame()
-            var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages)
+            var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages,
+                              presentationOverlay: screen.presentationOverlay)
             if screen.needsLayoutFeedback || nextEmbedded.values.contains(where: \.hasUIViews) {
                 frame.needsLayoutFeedback = true
             }
@@ -747,6 +782,7 @@ private struct Frame: Encodable {
     var title: String?
     var root: Element?
     var navigationPages: [UInt32]?
+    var presentationOverlay: PresentationOverlay?
     var needsLayoutFeedback: Bool?
     var error: String?
     var animation: AnimationSpec?

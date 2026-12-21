@@ -83,6 +83,12 @@ enum Element {
         priority: GesturePriority,
         #[serde(default)]
         blocks_touch_scroll: bool,
+        #[serde(default)]
+        context_menu: bool,
+        child: Box<Element>,
+    },
+    PresentationAnchor {
+        id: u32,
         child: Box<Element>,
     },
     Offset {
@@ -197,6 +203,8 @@ enum Element {
         plain: bool,
         accessibility_label: Option<String>,
         chrome: Option<ButtonChrome>,
+        #[serde(default)]
+        menu_trigger: bool,
         child: Box<Element>,
     },
     Grid {
@@ -413,6 +421,7 @@ enum Content<'a> {
         node: Node,
         child: Box<Layout<'a>>,
     },
+    PresentationAnchor(u32, Box<Layout<'a>>),
     Group(Vec<(f64, f64, Layout<'a>)>),
     IgnoresSafeArea {
         container: bool,
@@ -547,6 +556,7 @@ impl Element {
             | Self::ScrollTarget { child, .. }
             | Self::HitTestingDisabled { child }
             | Self::Gesture { child, .. }
+            | Self::PresentationAnchor { child, .. }
             | Self::AspectRatio { child, .. } => child.is_stack_divider(),
             _ => false,
         }
@@ -982,6 +992,7 @@ impl Element {
                 plain,
                 accessibility_label,
                 chrome,
+                menu_trigger,
                 child,
             } => {
                 let mut node = Node::new(id, String::new(), Role::Button, enabled);
@@ -993,6 +1004,7 @@ impl Element {
                 };
                 let padding = if plain { 0.0 } else { 12.0 };
                 let child = child.measure(proposal.inset(2.0 * padding, 0.0))?;
+                node.menu_trigger = menu_trigger;
                 if plain {
                     node.alpha = Some(0);
                 }
@@ -1195,11 +1207,14 @@ impl Element {
                 spec,
                 priority,
                 blocks_touch_scroll,
+                context_menu,
                 child,
             } => {
                 let child = child.measure(proposal)?;
                 let mut node = decoration(id, [0; 4]);
                 node.blocks_touch_scroll = blocks_touch_scroll;
+                node.context_menu = context_menu;
+                node.enabled = context_menu;
                 node.gesture = Some(GestureRegion {
                     spec,
                     priority,
@@ -1212,6 +1227,14 @@ impl Element {
                         node,
                         child: Box::new(child),
                     },
+                }
+            }
+            Self::PresentationAnchor { id, child } => {
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::PresentationAnchor(id, Box::new(child)),
                 }
             }
             Self::Slider {
@@ -1895,6 +1918,7 @@ impl Element {
                 }),
             Self::HitTestingDisabled { child }
             | Self::ContentShape { child, .. }
+            | Self::PresentationAnchor { child, .. }
             | Self::Gesture { child, .. } => child.limits(axis, proposal),
             Self::GeometryReader { .. } if proposal.along(axis).is_none() => {
                 Limits::fixed(GEOMETRY_IDEAL_LENGTH)
@@ -1952,7 +1976,8 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
             | Element::AccessibilityHidden { child: content }
             | Element::HitTestingDisabled { child: content }
             | Element::ContentShape { child: content, .. }
-            | Element::Gesture { child: content, .. } = child
+            | Element::Gesture { child: content, .. }
+            | Element::PresentationAnchor { child: content, .. } = child
             {
                 child = content;
             }
@@ -2202,6 +2227,7 @@ impl Layout<'_> {
             | Content::ScrollTarget(_, child)
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
+            | Content::PresentationAnchor(_, child)
             | Content::Clip { child, .. }
             | Content::Gesture { child, .. } => child.collect_hit_regions(left, top, regions),
             Content::Button {
@@ -2232,6 +2258,7 @@ impl Layout<'_> {
             | Content::ScrollTarget(_, child)
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
+            | Content::PresentationAnchor(_, child)
             | Content::Clip { child, .. }
             | Content::Gesture { child, .. } => child.hit_testing_disabled(),
             Content::Group(children) if children.len() == 1 => children[0].2.hit_testing_disabled(),
@@ -2266,6 +2293,7 @@ impl Layout<'_> {
             }
             Content::Gesture { mut node, child } if has_area => {
                 let id = node.id;
+                let context_menu = node.context_menu;
                 node.bounds = bounds;
                 node.scroll_index = scroll_index;
                 node.scope = placement.scope;
@@ -2273,6 +2301,16 @@ impl Layout<'_> {
                 scene.nodes.push(node);
                 let first_child = scene.nodes.len();
                 child.place(left, top, scene, placement)?;
+                if context_menu {
+                    let name = scene.nodes[first_child..].iter().find_map(|node| {
+                        if node.is_accessibility_root() {
+                            node.accessibility_label.as_ref().or(node.label.as_ref())
+                        } else {
+                            None
+                        }
+                    });
+                    scene.nodes[first_child - 1].accessibility_label = name.cloned();
+                }
                 for node in &mut scene.nodes[first_child..] {
                     if let Some(gesture) = &mut node.gesture {
                         gesture.parent.get_or_insert(id);
@@ -2467,6 +2505,18 @@ impl Layout<'_> {
                 for child in children {
                     child.place(left, top, scene, placement)?;
                 }
+            }
+            Content::PresentationAnchor(id, child) => {
+                scene.geometry_readers.push(PlacedGeometry {
+                    id,
+                    x: left,
+                    y: top,
+                    width: self.width,
+                    height: self.height,
+                    safe_area_insets: safe_area.insets(bounds),
+                    scroll_index,
+                });
+                child.place(left, top, scene, placement)?;
             }
             Content::Accessibility(id, modifier, child) => {
                 let start = scene.nodes.len();

@@ -32,6 +32,7 @@ output:not([hidden]) {
 button { margin-top: 12px; }
 #app-controls { inset: 0; overflow: clip; pointer-events: none; position: absolute; }
 #control-layer, .scroll-overlay { inset: 0; position: absolute; pointer-events: none; }
+.presentation-accessibility { inset: 0; position: absolute; pointer-events: none; }
 .scroll-viewport { overflow: hidden; position: absolute; scrollbar-width: none; }
 .scroll-viewport::-webkit-scrollbar { display: none; }
 .scroll-viewport[data-scroll-x] { overflow-x: auto; pointer-events: auto; }

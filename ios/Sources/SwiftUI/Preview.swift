@@ -133,8 +133,10 @@ final class Session {
         let dismissals = render.navigationUpdates.flatMap { $0.commit() } + removed.compactMap(\.onDismiss)
         activeModals = render.activeModals
         let pages = uiViews.isEmpty ? render.navigationPages : uiWindow.controllerPages(over: render.navigationPages)
+        let overlay = pages == render.navigationPages ? render.presentationOverlay : nil
         return Screen(title: title, root: .safeAreaRoot(child: tree), controls: enabled ? controls : [:],
-                      navigationPages: pages, animation: animation ?? render.asyncImageAnimation,
+                      navigationPages: pages, presentationOverlay: overlay,
+                      animation: animation ?? render.asyncImageAnimation,
                       needsLayoutFeedback: !uiViews.isEmpty || render.hasGeometryReaders) { published in
             lifecycle.update(effects, published: published)
             if !dismissals.isEmpty {
@@ -646,11 +648,13 @@ extension ButtonStyleModifier: PreviewButtonStyle {
 @MainActor
 private protocol PreviewButton {
     var previewLabel: any View { get }
+    var previewRole: ButtonRole? { get }
     func performPreviewAction()
 }
 
 extension Button: PreviewButton {
     fileprivate var previewLabel: any View { label }
+    fileprivate var previewRole: ButtonRole? { role }
     fileprivate func performPreviewAction() { action() }
 }
 
@@ -686,6 +690,19 @@ private struct PendingModal {
     let presentation: ModalPresentation
     let environment: EnvironmentValues
     let typography: FontContext
+    let overlay: PreviewOverlayStyle?
+    let anchor: UInt32?
+}
+
+@MainActor
+private final class PresentationActions {
+    let dismiss: () -> Void
+    var count = 0
+    var hasCancel = false
+    var cancel: (@MainActor () -> Void)?
+    var cancelID: UInt32?
+
+    init(dismiss: @escaping () -> Void) { self.dismiss = dismiss }
 }
 
 private struct AnimationValue {
@@ -748,6 +765,8 @@ private struct Render {
     var navigationPages: [UInt32]?
     var lifecycleEffects: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
     var activeModals: [ActiveModal] = []
+    var presentationOverlay: PresentationOverlay?
+    private var presentationActions: PresentationActions?
     private var pendingModal: PendingModal? = nil
     private var hasModalModifier = false
     private var sheetOptions: SheetOptions?
@@ -891,19 +910,21 @@ private struct Render {
             return modifier.hitTestingAllowed ? child : .hitTestingDisabled(child: child)
         case let modifier as any PreviewModal:
             hasModalModifier = true
+            var anchor: UInt32?
             if pendingModal == nil, let presentation = modifier.presentation() {
-                let path = path.appending(.child(1)).appending(.element(presentation.key))
-                let environment = getCurrentEnvironment()
-                let onDismiss = modifier.onDismiss.map { dismiss in
-                    { @MainActor in withPreviewEnvironment(environment, dismiss) }
-                }
-                let identity = ViewIdentity(path: path, type: V.self)
-                let modal = ActiveModal(identity: identity, lifetime: previousModals[identity] ?? ModalLifetime(),
-                                        onDismiss: onDismiss)
-                pendingModal = PendingModal(modal: modal, kind: modifier.modalKind, presentation: presentation,
-                                            environment: environment, typography: typography)
+                if modifier.overlay?.attachment != nil { anchor = id(for: identity) }
+                enqueueModal(presentation, kind: modifier.modalKind, at: path, presenter: V.self, typography: typography,
+                             onDismiss: modifier.onDismiss, overlay: modifier.overlay, anchor: anchor)
             }
-            return try render(modifier.presentingContent, at: childPath, enabled: enabled, typography: typography)
+            let child = try render(modifier.presentingContent, at: childPath, enabled: enabled, typography: typography)
+            return anchor.map { .presentationAnchor(id: $0, child: child) } ?? child
+        case let menu as any PreviewMenu:
+            return try render(menu.previewTrigger, at: childPath, enabled: enabled, typography: typography)
+        case let trigger as PreviewMenuTrigger:
+            restoreState(of: trigger, identity: identity)
+            return try renderMenuTrigger(trigger, at: identity, enabled: enabled, typography: typography)
+        case let dialog as PreviewDialogContent:
+            return try renderDialog(dialog, at: path, enabled: enabled, typography: typography)
         case let modifier as any PreviewSheetOption:
             sheetOptions?.collect(modifier.sheetOption)
             return try render(modifier.sheetContent, at: childPath, enabled: enabled, typography: typography)
@@ -987,7 +1008,24 @@ private struct Render {
             }
         case let button as any PreviewButton:
             let id = id(for: identity)
-            if enabled { registerTap(id) { button.performPreviewAction() } }
+            let actions = presentationActions
+            actions?.count += 1
+            let perform: @MainActor () -> Void = {
+                actions?.dismiss()
+                button.performPreviewAction()
+            }
+            if button.previewRole == .cancel, let actions {
+                actions.hasCancel = true
+                if enabled, actions.cancel == nil {
+                    let environment = getCurrentEnvironment()
+                    actions.cancel = { withPreviewEnvironment(environment, perform) }
+                    actions.cancelID = id
+                }
+            }
+            if enabled { registerTap(id, action: perform) }
+            if actions != nil {
+                return try renderPresentationButton(button, id: id, at: childPath, enabled: enabled, typography: typography)
+            }
             return try renderButton(button.previewLabel, id: id, at: childPath, enabled: enabled,
                                     typography: typography, style: getCurrentEnvironment().buttonStyle)
         case let style as any PreviewColorModifier:
@@ -1180,10 +1218,96 @@ private struct Render {
         return .progress(id: id(for: identity), fraction: fraction, child: content)
     }
 
+    private mutating func enqueueModal(
+        _ presentation: ModalPresentation, kind: ModalKind, at path: ViewPath, presenter: Any.Type, typography: FontContext,
+        onDismiss: (() -> Void)? = nil, overlay: PreviewOverlayStyle?, anchor: UInt32?
+    ) {
+        let identity = ViewIdentity(path: path.appending(.child(1)).appending(.element(presentation.key)), type: presenter)
+        let environment = getCurrentEnvironment()
+        let callback = onDismiss.map { dismiss in
+            { @MainActor in withPreviewEnvironment(environment, dismiss) }
+        }
+        let modal = ActiveModal(identity: identity, lifetime: previousModals[identity] ?? ModalLifetime(),
+                                onDismiss: callback)
+        pendingModal = PendingModal(modal: modal, kind: kind, presentation: presentation,
+                                    environment: environment, typography: typography, overlay: overlay, anchor: anchor)
+    }
+
+    private mutating func renderMenuTrigger(
+        _ trigger: PreviewMenuTrigger, at identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        hasModalModifier = true
+        let control = id(for: identity)
+        let binding = trigger.presented
+        let presentation = enabled && pendingModal == nil ? ModalPresentation(isPresented: binding, content: trigger.actions) : nil
+        if let presentation {
+            enqueueModal(presentation, kind: .menu, at: identity.path, presenter: PreviewMenuTrigger.self, typography: typography,
+                         overlay: PreviewOverlayStyle(title: trigger.title, attachment: .rect(.bounds)), anchor: control)
+        }
+        let path = identity.path.appending(.child(0))
+        let child: Element
+        if trigger.isContextMenu {
+            let label = try render(trigger.label, at: path, enabled: enabled, typography: typography)
+            if enabled, gesturesEnabled {
+                controls[control] = .gesture { event in
+                    if event.phase == .recognized { binding.wrappedValue = true }
+                }
+                child = .gesture(id: control, spec: .longPress(minimumDuration: 0.5, maximumDistance: 10, reportsPressing: false),
+                                 priority: .high, contextMenu: true, child: label)
+            } else {
+                child = label
+            }
+        } else {
+            if enabled { registerTap(control) { binding.wrappedValue = true } }
+            var label = try render(trigger.label, at: path, enabled: enabled, typography: typography)
+            let inMenu = presentationActions != nil
+            if inMenu { label = navigationFrame(height: 44, child: label) }
+            let style = getCurrentEnvironment().buttonStyle
+            let chrome: ButtonChrome? = switch style {
+            case .automatic, .plain: nil
+            case .bordered: inMenu ? nil : .bordered
+            case .borderedProminent: inMenu ? nil : .borderedProminent
+            }
+            child = .buttonContent(id: control, enabled: enabled, plain: style == .plain || inMenu,
+                                   chrome: chrome, menuTrigger: true, child: label)
+        }
+        return presentation == nil ? child : .presentationAnchor(id: control, child: child)
+    }
+
+    private mutating func renderDialog(
+        _ dialog: PreviewDialogContent, at path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let actions = presentationActions
+        presentationActions = nil
+        var children: [Element] = []
+        if let title = dialog.title {
+            children.append(try render(title.font(.headline), at: path.appending(.child(0)),
+                                       enabled: enabled, typography: typography))
+        }
+        children.append(try render(dialog.message, at: path.appending(.child(1)), enabled: enabled, typography: typography))
+        presentationActions = actions
+        children.append(try render(dialog.actions, at: path.appending(.child(2)), enabled: enabled, typography: typography))
+        return .stack(axis: "vertical", alignment: "center", spacing: 8, children: children)
+    }
+
+    private mutating func renderPresentationButton(
+        _ button: any PreviewButton, id: UInt32, at path: ViewPath, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        var font = typography
+        if button.previewRole == .cancel { font.weight = .semibold }
+        var label = try render(button.previewLabel, at: path, enabled: enabled, typography: font)
+        if button.previewRole == .destructive {
+            label = .foreground(rgba: Color(uiColor: .systemRed).previewRGBA, child: label)
+        }
+        let row = navigationFrame(height: 44, child: label)
+        return .buttonContent(id: id, enabled: enabled, plain: true, child: row)
+    }
+
     mutating func presentModals(over root: Element, enabled: Bool = true) throws -> Element {
         guard hasModalModifier else { return root }
         var displayed = root
         var pages = navigationPages ?? [id(for: ViewIdentity(path: .root, type: ActiveModal.self))]
+        var dismissMenuChain: (() -> Void)?
         while let request = pendingModal {
             pendingModal = nil
             navigation = nil
@@ -1200,6 +1324,7 @@ private struct Render {
                 }
             }
             let modal = request.modal
+            let page = id(for: modal.identity)
             activeModals.append(modal)
             let dismiss: () -> Void = {
                 guard modal.lifetime.isActive else { return }
@@ -1209,11 +1334,30 @@ private struct Render {
             environment.isPresented = true
             let path = modal.identity.path
             sheetOptions = request.kind == .sheet ? SheetOptions() : nil
+            if request.kind == .menu {
+                let parentDismiss = dismissMenuChain
+                dismissMenuChain = {
+                    dismiss()
+                    parentDismiss?()
+                }
+            } else {
+                dismissMenuChain = nil
+            }
+            let actions = request.kind != .popover && request.overlay != nil
+                ? PresentationActions(dismiss: dismissMenuChain ?? dismiss) : nil
+            presentationActions = actions
             let child = try withPreviewEnvironment(environment) {
                 try render(request.presentation.content(), at: path.appending(.child(0)),
                            enabled: enabled, typography: request.typography)
             }
-            if let options = sheetOptions {
+            presentationActions = nil
+            presentationOverlay = nil
+            if let style = request.overlay {
+                displayed = try withPreviewEnvironment(environment) {
+                    try renderOverlay(child, over: displayed, request: request, page: page, style: style, enabled: enabled,
+                                      actions: actions, dismiss: dismiss)
+                }
+            } else if let options = sheetOptions {
                 displayed = withPreviewEnvironment(environment) {
                     renderSheet(child, over: displayed, modal: modal, options: options, dismiss: dismiss)
                 }
@@ -1222,11 +1366,71 @@ private struct Render {
                 displayed = .background(id: background, rgba: Color(uiColor: .systemBackground).previewRGBA,
                                         child: navigationFrame(child: child))
             }
-            pages.append(id(for: modal.identity))
+            pages.append(page)
             pages.append(contentsOf: navigationPages ?? [])
         }
         navigationPages = pages
         return displayed
+    }
+
+    private mutating func renderOverlay(
+        _ child: Element, over presenter: Element, request: PendingModal, page: UInt32, style: PreviewOverlayStyle,
+        enabled: Bool, actions: PresentationActions?, dismiss: @escaping () -> Void
+    ) throws -> Element {
+        let path = request.modal.identity.path
+        let panelID = id(for: ViewIdentity(path: path.appending(.child(1)), type: Color.self))
+        let hostID = id(for: ViewIdentity(path: path.appending(.child(2)), type: Element.self))
+        let cancelID = id(for: ViewIdentity(path: path.appending(.child(3)), type: DismissAction.self))
+        let kind = request.kind
+        var content = child
+        if let actions, (kind == .alert && actions.count == 0) || (kind == .confirmationDialog && !actions.hasCancel) {
+            let title = kind == .alert ? "OK" : "Cancel"
+            let button = Button(title, role: .cancel, action: {})
+            presentationActions = actions
+            let fallback = try render(button, at: path.appending(.child(4)), enabled: enabled, typography: request.typography)
+            presentationActions = nil
+            content = .stack(axis: "vertical", alignment: "center", spacing: 8, children: [child, fallback])
+        }
+        if enabled {
+            registerTap(cancelID) {
+                guard request.modal.lifetime.isActive else { return }
+                if kind != .menu, let cancel = actions?.cancel { cancel() } else { dismiss() }
+            }
+        }
+
+        let host = Preview.geometry(hostID)?.rect
+        let bounds = Preview.geometry(panelID)?.rect
+        presentationOverlay = PresentationOverlay(
+            id: page, role: kind == .menu ? .menu : kind == .alert ? .alertdialog : .dialog,
+            label: style.title, cancel: cancelID,
+            preferredFocus: kind == .alert ? actions?.cancelID : nil, outside: kind == .alert ? nil : bounds
+        )
+        hasGeometryReaders = true
+        let width = max(0, min(kind == .menu ? 224 : 336, Double(host?.width ?? viewport.width) - 24))
+        let padded = Element.padding(top: 12, bottom: 12, leading: 12, trailing: 12, child: content)
+        let panel = Element.presentationAnchor(id: panelID, child: .clip(
+            id: panelID, spec: ShapeSpec(radius: 16, continuous: true),
+            child: .background(id: panelID, rgba: Color(uiColor: .systemBackground).previewRGBA,
+                               child: navigationFrame(width: width, child: padded))
+        ))
+        let blocked = Element.presentationAnchor(id: hostID, child: inertPresenter(presenter))
+        let backdrop = Element.layer(front: true, horizontal: "center", vertical: "center", child: blocked,
+                                     decoration: .color(id: hostID, rgba: [0, 0, 0, kind == .menu ? 24 : 51]))
+        if let host, let bounds, let anchor = request.anchor.flatMap(Preview.geometry)?.rect {
+            let origin = style.position(panel: bounds, in: host, attachedTo: anchor,
+                                        direction: request.environment.layoutDirection)
+            return .layer(front: true, horizontal: "start", vertical: "start", child: backdrop,
+                          decoration: .offset(x: origin.x, y: origin.y, child: panel))
+        }
+        if kind == .confirmationDialog {
+            return .layer(front: true, horizontal: "center", vertical: "end", child: backdrop,
+                          decoration: .padding(top: 0, bottom: 8, leading: 0, trailing: 0, child: panel))
+        }
+        return .layer(front: true, horizontal: "center", vertical: "center", child: backdrop, decoration: panel)
+    }
+
+    private func inertPresenter(_ presenter: Element) -> Element {
+        navigationFrame(child: .accessibilityHidden(child: .hitTestingDisabled(child: presenter)))
     }
 
     private mutating func renderSheet(
@@ -1285,7 +1489,7 @@ private struct Render {
             child: .stack(axis: "vertical", alignment: "center", spacing: 0, children: [header, body])
         ))
         let scrim = id(for: ViewIdentity(path: path.appending(.child(2)), type: Color.self))
-        let blocked = navigationFrame(child: .accessibilityHidden(child: .hitTestingDisabled(child: presenter)))
+        let blocked = inertPresenter(presenter)
         let dimmed = Element.layer(front: true, horizontal: "center", vertical: "center", child: blocked,
                                    decoration: .color(id: scrim, rgba: [0, 0, 0, 51]))
         return .layer(front: true, horizontal: "center", vertical: "end", child: dimmed, decoration: panel)

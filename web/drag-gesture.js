@@ -211,8 +211,9 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       return;
     }
     if (!event.isPrimary) return;
-    const candidates = findRegions(start.x, start.y).sort((a, b) =>
-      Number(b.priority === "high") - Number(a.priority === "high"));
+    const candidates = findRegions(start.x, start.y)
+      .filter((candidate) => !candidate.contextMenu || event.pointerType === "touch")
+      .sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"));
     if (!candidates.length) return;
     const control = controlAt(start.x, start.y);
     const startedOnHandle = event.target.closest(".gesture-surface") !== null;
@@ -320,6 +321,34 @@ export function installGestures(device, canvas, width, height, findRegions, disp
     event.stopImmediatePropagation();
   }, true);
   device.addEventListener("contextmenu", (event) => {
-    if (active?.candidates.some((candidate) => candidate.spec.longPress && !candidate.failed)) event.preventDefault();
+    if (active?.candidates.some((candidate) => candidate.spec.longPress && !candidate.failed)) {
+      event.preventDefault();
+      return;
+    }
+    const location = point(event);
+    const candidate = findRegions(location.x, location.y).find((region) => region.contextMenu);
+    if (candidate) {
+      event.preventDefault();
+      send(candidate, "recognized", location, location);
+    }
   }, true);
+  function openContextFromControl(event) {
+    const id = event.target.dataset.contextMenu;
+    if (id === undefined) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const bounds = event.target.getBoundingClientRect();
+    const start = point({ clientX: bounds.left, clientY: bounds.top, timeStamp: event.timeStamp });
+    const end = point({ clientX: bounds.right, clientY: bounds.bottom, timeStamp: event.timeStamp });
+    send({ id: Number(id), left: start.x, top: start.y, width: end.x - start.x, height: end.y - start.y },
+      "recognized", start, start);
+  }
+  device.addEventListener("keydown", (event) => {
+    if (["Enter", " ", "ContextMenu"].includes(event.key) || event.shiftKey && event.key === "F10") {
+      openContextFromControl(event);
+    }
+  });
+  device.addEventListener("click", (event) => {
+    if (event.detail === 0) openContextFromControl(event);
+  });
 }

@@ -498,6 +498,7 @@ impl BrowserEngine {
             .filter(|node| {
                 (node.is_accessibility_element()
                     || node.web_view.is_some()
+                    || (node.context_menu && !node.hit_testing_disabled)
                     || (node.blocks_touch_scroll && !node.hit_testing_disabled))
                     && !node.merged_label
             })
@@ -559,6 +560,7 @@ impl BrowserEngine {
                 let rect = scrolled_rect(&node.visual_bounds(), offset);
                 serde_json::json!({
                     "id": node.id, "spec": gesture.spec, "priority": gesture.priority,
+                    "contextMenu": node.context_menu,
                     "left": rect.x0, "top": rect.y0, "width": rect.width(), "height": rect.height(),
                 })
             })
