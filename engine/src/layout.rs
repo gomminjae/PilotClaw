@@ -33,6 +33,7 @@ enum Element {
         path: String,
         #[serde(default)]
         resizable: bool,
+        point_size: Option<[f64; 2]>,
         aspect_ratio: Option<f64>,
         content_mode: Option<ContentMode>,
         template_foreground: Option<[u8; 4]>,
@@ -548,13 +549,14 @@ impl Element {
                 id,
                 path,
                 resizable,
+                point_size,
                 aspect_ratio,
                 content_mode,
                 template_foreground,
                 accessibility_label,
             } => {
-                let (name, (mut width, mut height)) =
-                    crate::raster::resolve(proposal.images, &path)?;
+                let (name, (width, height)) = crate::raster::resolve(proposal.images, &path)?;
+                let [mut width, mut height] = point_size.unwrap_or([width, height]);
                 let role = if accessibility_label.is_some() {
                     Role::Image
                 } else {
@@ -1554,14 +1556,17 @@ impl Element {
                 min: 0.0,
                 max: f64::INFINITY,
             },
-            Self::Image { path, .. } => {
-                let length = crate::raster::resolve(proposal.images, path).map_or(
-                    0.0,
-                    |(_, (width, height))| match axis {
-                        Axis::Horizontal => width,
-                        Axis::Vertical => height,
-                    },
-                );
+            Self::Image {
+                path, point_size, ..
+            } => {
+                let [width, height] = point_size.unwrap_or_else(|| {
+                    crate::raster::resolve(proposal.images, path)
+                        .map_or([0.0, 0.0], |(_, (width, height))| [width, height])
+                });
+                let length = match axis {
+                    Axis::Horizontal => width,
+                    Axis::Vertical => height,
+                };
                 Limits::fixed(length)
             }
             Self::Foreground { child, .. }
@@ -2812,6 +2817,7 @@ mod tests {
             id: 1,
             path: path.clone(),
             resizable,
+            point_size: None,
             aspect_ratio: None,
             content_mode: None,
             template_foreground: None,

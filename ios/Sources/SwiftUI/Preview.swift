@@ -570,6 +570,13 @@ extension BackgroundView: PreviewColorModifier where Background == Color {
     fileprivate var previewColor: Color { color }
 }
 
+private enum PreviewSystemSymbol: String {
+    case chevronRight = "chevron.right"
+    case heart
+    case heartFill = "heart.fill"
+    case unknown
+}
+
 private struct FontContext {
     var font: Font = .body
     var weight: Font.Weight?
@@ -793,7 +800,13 @@ private struct Render {
             asyncImageAnimation = asyncImageAnimation ?? animation?.previewSpec
             return try render(content, at: childPath, enabled: enabled, typography: typography)
         case let image as Image:
-            return try renderImage(image, id: id(for: identity))
+            return try renderImage(image, id: id(for: identity), font: typography.font)
+        case let label as Label:
+            guard let name = label.systemImage else { throw UnsupportedView(name: "Label with a named image") }
+            return try render(HStack(spacing: 8) {
+                Image(systemName: name)
+                Text(label.title)
+            }, at: childPath, enabled: enabled, typography: typography)
         case let progress as PreviewProgress:
             return try renderProgress(progress, identity: identity, path: path, enabled: enabled, typography: typography)
         case let text as Text:
@@ -1510,12 +1523,25 @@ private struct Render {
                                       horizontalAlignment: horizontal, verticalAlignment: "center"), child: child)
     }
 
-    private func renderImage(_ image: Image, id: UInt32) throws -> Element {
-        guard case .filePath(let path) = image.source else {
+    private func renderImage(_ image: Image, id: UInt32, font: Font) throws -> Element {
+        let resource: String
+        let pointSize: [Double]?
+        let defaultTemplate: Bool
+        switch image.source {
+        case .systemName(let name):
+            let symbol = PreviewSystemSymbol(rawValue: name) ?? .unknown
+            resource = "SystemSymbols/\(symbol.rawValue).png"
+            let size = Double(font.pointSize / Font.body.pointSize) * Double(image.scale.pointSize)
+            pointSize = [size, size]
+            defaultTemplate = true
+        case .filePath(let path):
+            resource = try PreviewBitmaps.resource(path)
+            pointSize = nil
+            defaultTemplate = PreviewTemplateImages.contains(resource)
+        default:
             throw PreviewFailure("Unsupported image source: \(image.source). Use a PNG or JPEG in Resources.")
         }
-        let resource = try PreviewBitmaps.resource(path)
-        let isTemplate = image.renderingModeOverride.map { $0 == .template } ?? PreviewTemplateImages.contains(resource)
+        let isTemplate = image.renderingModeOverride.map { $0 == .template } ?? defaultTemplate
         let templateForeground: [UInt8]? = if isTemplate {
             getCurrentEnvironment().colorScheme == .dark ? [255, 255, 255, 255] : [0, 0, 0, 255]
         } else {
@@ -1523,8 +1549,8 @@ private struct Render {
         }
         let label: String? = if case .labeled(let text) = image.accessibility { text.content } else { nil }
         let element = Element.image(id: id, path: resource, resizable: image.isResizable,
-                                    aspectRatio: nil, contentMode: nil, templateForeground: templateForeground,
-                                    accessibilityLabel: label)
+                                    pointSize: pointSize, aspectRatio: nil, contentMode: nil,
+                                    templateForeground: templateForeground, accessibilityLabel: label)
         if case .decorative = image.accessibility { return .accessibilityHidden(child: element) }
         return element
     }

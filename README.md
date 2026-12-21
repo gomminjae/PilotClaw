@@ -371,6 +371,8 @@ The WASI SwiftUI renderer supports custom MainActor view modifiers, observable m
 
 Stacks preserve point spacing through transparent tuple and ForEach content. Dividers follow their stack axis and paint a single device pixel. Shape hit testing, accessibility grouping and template image tint use the same laid-out view tree as the browser renderer.
 
+`Image(systemName:)` and `Label(_:systemImage:)` use PilotClaw's bundled `chevron.right`, `heart`, and `heart.fill` icons. Symbols follow `.font` and `.imageScale`, and use `.foregroundStyle` or `.foregroundColor` for tint. Use `.resizable()` with a frame to set explicit dimensions. Unknown names display a circled question mark with the same sizing and tint rules. A `Label` keeps its title as its accessible name, including when the icon falls back. Both `pilotclaw run` and `pilotclaw export` bundle the assets. Try `pilotclaw run examples/ios-system-symbols` for the [trail guide preview](examples/ios-system-symbols/SystemSymbolsApp.swift).
+
 Xcode app, framework and resource bundle catalogs retain their image variants, colors and fonts. UIKit UIImage and SwiftUI Image select the matching variant for the browser display scale.
 
 ### UIKit controls and presented content
