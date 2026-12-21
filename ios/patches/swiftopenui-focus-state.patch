@@ -1,0 +1,40 @@
+--- a/Sources/SwiftOpenUI/State/FocusState.swift
++++ b/Sources/SwiftOpenUI/State/FocusState.swift
+@@ -9,7 +9,18 @@
+ /// (e.g., GTK widget focus, Win32 SetFocus).
+ open class FocusStateStorage<Value: Hashable>: AnyStateStorage, GenerationTracked {
+     private let lock = NSLock()
++#if os(WASI)
++    private final class PreviewValue {
++        var value: Value?
++    }
++    private var previewValue = PreviewValue()
++    var _value: Value? {
++        get { previewValue.value }
++        set { previewValue.value = newValue }
++    }
++#else
+     var _value: Value?  // internal for restoreValue cross-storage access
++#endif
+     public let defaultValue: Value
+     public weak var host: AnyViewHost?
+     /// Bumped on every change, programmatic or from a platform focus event.
+@@ -25,4 +36,4 @@
+     public init(_ initial: Value?, default defaultValue: Value) {
+-        self._value = initial
+         self.defaultValue = defaultValue
++        self._value = initial
+     }
+@@ -110,7 +121,12 @@
+     public func restoreValue(from other: AnyStateStorage) {
+         if let typed = other as? FocusStateStorage<Value> {
++#if os(WASI)
++            // Actions suspended across a browser render still hold the old wrapper.
++            previewValue = typed.previewValue
++#else
+             // Direct access without lock — called only during render pass (single-threaded)
+             _value = typed._value
++#endif
+         }
+     }
+ }

@@ -63,6 +63,7 @@ async function start(loadApp, embedded) {
   }
   const app = await loadApp(width, height, engine);
   const activeControls = new Map();
+  const inputFocus = new WeakMap();
   const viewports = new Map();
   let scrolling = [];
   const scrollScale = () => canvas.getBoundingClientRect().width / width;
@@ -140,6 +141,9 @@ async function start(loadApp, embedded) {
     act(() => overlay?.id === id ? app.tap(overlay.cancel) : undefined);
   };
   let pending = Promise.resolve();
+  let reportedFocus = 0;
+  let pendingFocusReports = 0;
+  let syncingFocus = false;
   const fixed = { element: controlLayer, left: 0, top: 0, width, height };
   let frameRequest;
   let inspected = [];
@@ -185,6 +189,24 @@ async function start(loadApp, embedded) {
       }
     });
   };
+  const reportInputFocus = (input) => {
+    if (syncingFocus || !app.focusInput) return;
+    const binding = inputFocus.get(input);
+    const id = binding && controls.contains(input) ? binding.id : 0;
+    if (id === reportedFocus) return;
+    reportedFocus = id;
+    pendingFocusReports++;
+    act(async () => {
+      try {
+        return await app.focusInput(id);
+      } finally {
+        pendingFocusReports--;
+      }
+    });
+  };
+  // Report the destination from focusout so moving between fields updates both bindings together.
+  controls.addEventListener("focusin", (event) => reportInputFocus(event.target));
+  controls.addEventListener("focusout", (event) => reportInputFocus(event.relatedTarget));
   const render = ({ scene, tree, message, navigationPages = [], presentationOverlay, animation, didRender }) => {
     if (tree) {
       const nextPage = navigationPages.at(-1);
@@ -200,53 +222,71 @@ async function start(loadApp, embedded) {
         const offsets = readScroll(scale);
         positions = new Map(scrolling.map(({ id, appliedRevision }, index) =>
           [id, { ...offsets[index], revision: appliedRevision }]));
-        if (currentPage !== undefined) pageState.set(currentPage, { positions, focus: focusedControl });
+        if (currentPage !== undefined) {
+          const focus = inputFocus.has(focusedElement) ? undefined : focusedControl;
+          pageState.set(currentPage, { positions, focus });
+        }
       }
       const motion = engine.setTree(
         JSON.stringify(tree), animation && JSON.stringify(animation), performance.now(), pageChanged,
       );
       device.toggleAttribute("data-drag-gestures", engine.hasGestureRegions());
       device.toggleAttribute("data-multitouch-gestures", engine.hasMultitouchRegions());
-      scrolling = syncScrollViewports(JSON.parse(engine.scrollViewports()), viewports, fixed, controls);
-      inspected = JSON.parse(engine.inspect());
-      overlay = presentationOverlay;
-      syncControls(inspected.filter((node) => !node.webView), activeControls, app, act, layerFor, overlay);
-      syncPresentation(presentation, overlay, inspected, activeControls);
-      syncWebViews(inspected, layerFor);
-      if (pageChanged) {
-        const saved = pageState.get(nextPage);
-        for (const entry of scrolling) {
-          const { id, viewport, position } = entry;
-          const offset = saved?.positions.get(id) ?? positions.get(id);
-          if (position && (position.animated || offset?.revision !== position.revision)) {
-            entry.appliedRevision = undefined;
-            continue;
+      syncingFocus = true;
+      try {
+        scrolling = syncScrollViewports(JSON.parse(engine.scrollViewports()), viewports, fixed, controls);
+        inspected = JSON.parse(engine.inspect());
+        overlay = presentationOverlay;
+        const requestedInput = syncControls(
+          inspected.filter((node) => !node.webView), activeControls, app, act, layerFor, overlay, inputFocus,
+        );
+        syncPresentation(presentation, overlay, inspected, activeControls);
+        syncWebViews(inspected, layerFor);
+        if (pageChanged) {
+          const saved = pageState.get(nextPage);
+          for (const entry of scrolling) {
+            const { id, viewport, position } = entry;
+            const offset = saved?.positions.get(id) ?? positions.get(id);
+            if (position && (position.animated || offset?.revision !== position.revision)) {
+              entry.appliedRevision = undefined;
+              continue;
+            }
+            viewport.scrollLeft = (offset?.x ?? 0) * scale;
+            viewport.scrollTop = (offset?.y ?? 0) * scale;
+            entry.appliedRevision = position?.revision;
+            entry.reportedOffset = undefined;
+            entry.animating = false;
           }
-          viewport.scrollLeft = (offset?.x ?? 0) * scale;
-          viewport.scrollTop = (offset?.y ?? 0) * scale;
-          entry.appliedRevision = position?.revision;
-          entry.reportedOffset = undefined;
-          entry.animating = false;
+          const savedControl = activeControls.get(saved?.focus);
+          if (savedControl && !savedControl.accessibilityHidden && !savedControl.input.disabled &&
+              !inputFocus.has(savedControl.input) && (hadPreviewFocus || focusedElement === document.body)) {
+            savedControl.input.focus({ preventScroll: true });
+          } else if (overlay && (hadPreviewFocus || focusedElement === document.body)) {
+            const first = overlayFocusTargets()[0]?.input;
+            const preferred = activeControls.get(overlay.preferredFocus)?.input;
+            (preferred ?? first ?? presentation).focus({ preventScroll: true });
+          } else if (hadPreviewFocus) {
+            const target = [...activeControls.values()].find((entry) =>
+              entry.role === "button" && !entry.accessibilityHidden && !entry.input.disabled);
+            target?.input.focus({ preventScroll: true });
+          }
+          currentPage = nextPage;
+          const retained = new Set(navigationPages);
+          for (const page of pageState.keys()) {
+            if (!retained.has(page)) pageState.delete(page);
+          }
         }
-        const savedControl = activeControls.get(saved?.focus);
-        if (savedControl && !savedControl.accessibilityHidden && !savedControl.input.disabled &&
-            (hadPreviewFocus || focusedElement === document.body)) {
-          savedControl.input.focus({ preventScroll: true });
-        } else if (overlay && (hadPreviewFocus || focusedElement === document.body)) {
-          const first = overlayFocusTargets()[0]?.input;
-          const preferred = activeControls.get(overlay.preferredFocus)?.input;
-          (preferred ?? first ?? presentation).focus({ preventScroll: true });
-        } else if (hadPreviewFocus) {
-          const target = [...activeControls.values()].find((entry) =>
-            entry.role === "button" && !entry.accessibilityHidden && !entry.input.disabled);
-          target?.input.focus({ preventScroll: true });
+        // A browser transition may already have superseded the state in this frame.
+        if (pendingFocusReports === 0) {
+          if (requestedInput) requestedInput.focus();
+          else if (inputFocus.get(document.activeElement)?.focused === false) document.activeElement.blur();
+          else if (document.activeElement !== focusedElement && controls.contains(focusedElement) &&
+                   inputFocus.get(focusedElement)?.focused) focusedElement.focus({ preventScroll: true });
         }
-        currentPage = nextPage;
-        const retained = new Set(navigationPages);
-        for (const page of pageState.keys()) {
-          if (!retained.has(page)) pageState.delete(page);
-        }
+      } finally {
+        syncingFocus = false;
       }
+      reportInputFocus(document.activeElement);
       scroll();
       if (motion && frameRequest === undefined) {
         frameRequest = requestAnimationFrame(animate);
@@ -261,6 +301,8 @@ async function start(loadApp, embedded) {
     if (embedded) status.hidden = true;
     didRender?.();
   };
+  device.hidden = false;
+  if (app.tree) controls.hidden = false;
   render(app);
   const eventPoint = (event) => {
     const bounds = canvas.getBoundingClientRect();
@@ -310,7 +352,6 @@ async function start(loadApp, embedded) {
   };
   window.addEventListener("resize", updateDisplayScale);
   updateDisplayScale();
-  device.hidden = false;
 
   const reportHit = (x, y) => {
     const id = engine.hitTest(x, y);
@@ -387,7 +428,6 @@ async function start(loadApp, embedded) {
       }
     });
     canvas.setAttribute("aria-hidden", "true");
-    controls.hidden = false;
     const updateScroll = (event) => {
       try {
         scroll(event?.type === "scrollend" ? event.target : undefined);
@@ -507,7 +547,7 @@ function syncPresentation(element, overlay, nodes, active) {
   element.setAttribute("aria-owns", children.map((node) => accessibilityDOMId(node.id)).join(" "));
 }
 
-function syncControls(nodes, active, app, act, layerFor, overlay) {
+function syncControls(nodes, active, app, act, layerFor, overlay, inputFocus) {
   const present = new Set(nodes.map((node) => node.id));
   for (const [id, entry] of active) {
     if (present.has(id)) continue;
@@ -522,6 +562,7 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
     owned.get(parent).push(accessibilityDOMId(node.id));
   }
   const positions = new Map();
+  let requestedInput;
   for (const node of nodes) {
     const multiline = node.role === "textEditor";
     const field = node.role === "textField" || multiline;
@@ -661,6 +702,14 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
         if (!multiline) input.placeholder = node.label;
         const ink = node.foreground;
         input.style.setProperty("--input-ink", ink ? `rgb(${ink[0]} ${ink[1]} ${ink[2]} / ${ink[3] / 255})` : "");
+        const previous = inputFocus.get(input);
+        const next = node.enabled && !hidden ? node.inputFocus : undefined;
+        if (next) {
+          inputFocus.set(input, next);
+          if (next.focused && (!previous?.focused || previous.id !== next.id)) requestedInput = input;
+        } else if (previous) {
+          inputFocus.delete(input);
+        }
       }
       entry.value = node.value;
       if (input.value !== node.value) input.value = node.value;
@@ -685,6 +734,7 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
     if (input !== position) layer.element.insertBefore(input, position);
     positions.set(layer, input.nextElementSibling);
   }
+  return requestedInput;
 }
 
 function accessibilityDOMId(id) {

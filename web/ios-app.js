@@ -302,6 +302,7 @@ export async function loadIOSApp(width, height, engine) {
       requestRefresh();
     },
     edit: (id, value) => appFrame(guest.run("pilotclaw_app_edit", id, guest.sendInput(value))),
+    focusInput: (id) => appFrame(guest.run("pilotclaw_app_focus_input", id), true),
     slider: (id, event) => appFrame(guest.run("pilotclaw_app_slider", id,
       guest.sendInput(JSON.stringify(event))), true),
     gesture: (id, value) => appFrame(guest.run("pilotclaw_app_gesture", id,

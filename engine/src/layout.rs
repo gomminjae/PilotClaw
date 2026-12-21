@@ -231,11 +231,13 @@ enum Element {
         #[serde(default)]
         secure: bool,
         input: Option<TextInputOptions>,
+        input_focus: Option<crate::InputFocus>,
     },
     TextEditor {
         id: u32,
         value: String,
         enabled: bool,
+        input_focus: Option<crate::InputFocus>,
     },
     Picker {
         id: u32,
@@ -1063,18 +1065,26 @@ impl Element {
                 font,
                 secure,
                 input,
+                input_focus,
             } => {
                 let mut node = Node::new(id, label, Role::TextField, enabled);
                 node.value = Some(value);
                 node.secure = secure;
                 node.text_input = input;
+                node.input_focus = input_focus;
                 node.accessibility_label = accessibility_label;
                 node.foreground = proposal.foreground;
                 leaf(node, proposal, font.as_ref())
             }
-            Self::TextEditor { id, value, enabled } => {
+            Self::TextEditor {
+                id,
+                value,
+                enabled,
+                input_focus,
+            } => {
                 let mut node = Node::new(id, "Text editor".into(), Role::TextEditor, enabled);
                 node.value = Some(value);
+                node.input_focus = input_focus;
                 node.foreground = proposal.foreground;
                 Layout {
                     width: proposal.width.unwrap_or(160.0),

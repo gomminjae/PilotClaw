@@ -818,6 +818,7 @@ private struct Render {
     private var rowActions: RowActions?
     var animationValues: [ViewIdentity: AnimationValue] = [:]
     var controls: [UInt32: Control] = [:]
+    private var focusBinding: PreviewFocusBinding? = nil
     var gesturesEnabled = true
     var asyncImageAnimation: AnimationSpec?
     var navigation: NavigationContext?
@@ -842,6 +843,11 @@ private struct Render {
         let childPath = path.appending(.child(0))
 
         switch view {
+        case let modifier as any PreviewFocusModifier:
+            let inherited = focusBinding
+            focusBinding = modifier.previewFocusBinding
+            defer { focusBinding = inherited }
+            return try render(modifier.focusContent, at: childPath, enabled: enabled, typography: typography)
         case let representable as any UIViewRepresentable:
             restoreState(of: view, identity: identity)
             return try renderUIView(representable, identity: identity, enabled: enabled)
@@ -1205,7 +1211,8 @@ private struct Render {
         case let editor as TextEditor:
             let id = id(for: identity)
             if enabled { registerEdit(id) { editor.text.wrappedValue = $0 } }
-            return .textEditor(id: id, value: editor.text.wrappedValue, enabled: enabled)
+            return .textEditor(id: id, value: editor.text.wrappedValue, enabled: enabled,
+                               inputFocus: inputFocus(at: path, enabled: enabled))
         case let picker as Picker:
             return renderPicker(picker, identity: identity, enabled: enabled, typography: typography)
         case let wrapper as any PreviewDisabled:
@@ -1938,6 +1945,9 @@ private struct Render {
             case .edit(let edit): controls[id] = .edit { value in
                 withPreviewEnvironment(environment) { edit(value) }
             }
+            case .focus(let update): controls[id] = .focus { focused in
+                withPreviewEnvironment(environment) { update(focused) }
+            }
             case .slider(let action): controls[id] = .slider { event in
                 withPreviewEnvironment(environment) { action(event) }
             }
@@ -2001,6 +2011,13 @@ private struct Render {
         let background = Element.background(id: decoration, rgba: [70, 133, 220, 80], child: row)
         return .accessibility(id: id, modifier: .traits(adding: AccessibilityTraits.isSelected.rawValue, removing: 0),
                               child: background)
+    }
+
+    private mutating func inputFocus(at path: ViewPath, enabled: Bool) -> InputFocus? {
+        guard enabled, let focusBinding else { return nil }
+        let control = id(for: ViewIdentity(path: path, type: PreviewFocusBinding.self))
+        controls[control] = .focus(focusBinding.update)
+        return InputFocus(id: control, focused: focusBinding.focused)
     }
 
     private mutating func renderPicker(
@@ -2201,7 +2218,8 @@ private struct Render {
             ? TextInputOptions(inputMode: mode, enterKeyHint: hint, submitAction: submitAction)
             : nil
         return .textField(id: field, label: label, value: text.wrappedValue, enabled: enabled,
-                          font: typography.spec, secure: secure, input: input)
+                          font: typography.spec, secure: secure, input: input,
+                          inputFocus: inputFocus(at: identity.path, enabled: enabled))
     }
 
     private mutating func renderButton(
