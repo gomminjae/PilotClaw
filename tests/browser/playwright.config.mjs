@@ -204,6 +204,8 @@ export default defineConfig({
     previewProject("ios-dialogs-menus", 8946, { exported: true }),
     previewProject("ios-standard-forms", 8941),
     previewProject("ios-standard-forms", 8942, { exported: true }),
+    previewProject("ios-navigation-chrome", 8949),
+    previewProject("ios-navigation-chrome", 8950, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 

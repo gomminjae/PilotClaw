@@ -590,7 +590,7 @@ private enum PreviewSystemSymbol: String {
 
 private enum TextFieldSubmitAction {}
 
-private struct FontContext {
+struct FontContext {
     var font: Font = .body
     var weight: Font.Weight?
 
@@ -824,6 +824,8 @@ private struct Render {
     var navigationStacks: [ViewIdentity: NavigationStackState] = [:]
     var navigationUpdates: [NavigationContext] = []
     var navigationPages: [UInt32]?
+    private var pendingChrome: [NavigationChrome] = []
+    private var splitSelection: SplitSelection?
     var lifecycleEffects: [(ViewPath, Any.Type, PreviewLifecycleEffect)] = []
     var activeModals: [ActiveModal] = []
     var presentationOverlay: PresentationOverlay?
@@ -1055,8 +1057,19 @@ private struct Render {
         case let tabs as any PreviewTabs:
             restoreState(of: view, identity: identity)
             return try renderTabs(tabs, at: childPath, enabled: enabled, typography: typography)
+        case let split as any PreviewNavigationSplit:
+            return try renderSplitNavigation(split, at: identity, enabled: enabled, typography: typography)
         case let stack as any PreviewNavigationStack:
-            return try renderNavigation(stack, identity: identity, enabled: enabled, typography: typography)
+            let chrome = takeNavigationChrome()
+            return try renderNavigation(stack.navigationRoot, binding: stack.navigationBinding, identity: identity,
+                                        enabled: enabled, typography: typography, chrome: chrome)
+        case let modifier as any PreviewNavigationChrome:
+            let chrome = NavigationChrome(modifier, path: path, enabled: enabled, typography: typography)
+            pendingChrome.append(chrome)
+            defer { pendingChrome.removeLast() }
+            let content = try render(modifier.chromeContent, at: childPath, enabled: enabled, typography: typography)
+            if !chrome.consumed { navigation?.bar.chrome.append(chrome) }
+            return content
         case let destination as any PreviewBoundNavigationDestination:
             if let navigation, let presentation = destination.presentation(source: id(for: identity)) {
                 navigation.register(presentation)
@@ -1076,11 +1089,28 @@ private struct Render {
         case let modifier as any PreviewNavigationBar:
             if let navigation { modifier.update(&navigation.bar) }
             return try render(modifier.barContent, at: childPath, enabled: enabled, typography: typography)
+        case let rows as SplitSelectionRows:
+            let previous = splitSelection
+            splitSelection = rows.selection
+            defer { splitSelection = previous }
+            let children = try renderStackChildren(rows.content, at: childPath, enabled: enabled, typography: typography)
+            return .stack(axis: "vertical", alignment: "start", spacing: 2, children: children)
+        case let tag as any AnyTagView:
+            if let selection = splitSelection, selection.contains(tag.anyTagValue),
+               !(tag.anyTagContent is any PreviewNavigationLink) {
+                return try renderSelectionRow(tag.anyTagContent, value: tag.anyTagValue, selection: selection,
+                                              id: id(for: identity), at: childPath, enabled: enabled, typography: typography)
+            }
+            return try render(tag.anyTagContent, at: childPath, enabled: enabled, typography: typography)
         case let link as any PreviewNavigationLink:
+            let control = id(for: identity)
+            if let selection = splitSelection, let value = link.navigationValue, selection.contains(value) {
+                return try renderSelectionRow(link.navigationLabel, value: value, selection: selection,
+                                              id: control, at: childPath, enabled: enabled, typography: typography)
+            }
             guard let navigation else {
                 throw UnsupportedView(name: "NavigationLink requires a NavigationStack")
             }
-            let control = id(for: identity)
             let action = navigation.linkAction(source: control, value: link.navigationValue,
                                                makeView: link.navigationDestinationView)
             if enabled { registerTap(control, action: action) }
@@ -1952,6 +1982,27 @@ private struct Render {
         controls[id] = .edit { value in withPreviewEnvironment(environment) { action(value) } }
     }
 
+    private mutating func renderSelectionRow(
+        _ label: any View, value: AnyHashable, selection: SplitSelection, id: UInt32, at path: ViewPath,
+        enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let select: @MainActor () -> Void = { selection.select(value) }
+        if enabled { registerTap(id, action: navigation?.selectionAction(select) ?? select) }
+        let content = try render(label, at: path, enabled: enabled, typography: typography)
+        let touchTarget = FrameSpec(
+            horizontal: .init(fixed: nil, minimum: 0, ideal: nil, maximum: .infinity),
+            vertical: .init(fixed: nil, minimum: 44, ideal: nil, maximum: nil),
+            horizontalAlignment: "start", verticalAlignment: "center"
+        )
+        let inset = Element.padding(top: 0, bottom: 0, leading: 12, trailing: 12, child: content)
+        let row = Element.buttonContent(id: id, enabled: enabled, plain: true, child: .frame(spec: touchTarget, child: inset))
+        guard selection.isSelected(value) else { return row }
+        let decoration = self.id(for: ViewIdentity(path: path, type: SplitSelection.self))
+        let background = Element.background(id: decoration, rgba: [70, 133, 220, 80], child: row)
+        return .accessibility(id: id, modifier: .traits(adding: AccessibilityTraits.isSelected.rawValue, removing: 0),
+                              child: background)
+    }
+
     private mutating func renderPicker(
         _ picker: Picker, identity: ViewIdentity, enabled: Bool, typography: FontContext
     ) -> Element {
@@ -1991,24 +2042,7 @@ private struct Render {
         }
         let selectedPath = path.appending(.element(selected.key))
         let paths = pages.map { path.appending(.element($0.key)) }
-        let inactive = Set(paths.filter { $0 != selectedPath })
-        func isInactive(_ identity: ViewIdentity) -> Bool {
-            inactive.contains(ViewPath(Array(identity.path.components.prefix(selectedPath.components.count))))
-        }
-
-        // Keep the state and navigation identity of inactive tabs without evaluating their bodies.
-        for (identity, value) in previousStorage where isInactive(identity) { storage[identity] = value }
-        for (identity, value) in previousIDs where isInactive(identity) { ids[identity] = value }
-        for (identity, stack) in previousNavigationStacks where isInactive(identity) {
-            navigationStacks[identity] = stack
-            if !measuring { stack.activePage = nil }
-        }
-        let inactivePages = previousIDs.compactMap { identity, value in
-            let isPage = identity.type == ObjectIdentifier(PreviewTabPage.self)
-                || identity.type == ObjectIdentifier(NavigationContext.self)
-            return isPage && isInactive(identity) ? value : nil
-        }
-
+        let inactivePages = retainNavigation(under: Set(paths.filter { $0 != selectedPath }), depth: selectedPath.components.count)
         let outerPages = navigationPages ?? []
         navigationPages = nil
         let content = try render(selected.content, at: selectedPath.appending(.child(0)),
@@ -2022,6 +2056,105 @@ private struct Render {
         let bar = Element.stack(axis: "horizontal", alignment: "center", spacing: 2, children: buttons)
         return .stack(axis: "vertical", alignment: "center", spacing: 2,
                       children: [navigationFrame(child: content), bar])
+    }
+
+    private mutating func retainNavigation(under inactive: Set<ViewPath>, depth: Int) -> [UInt32] {
+        guard !inactive.isEmpty else { return [] }
+        func isInactive(_ identity: ViewIdentity) -> Bool {
+            inactive.contains(ViewPath(Array(identity.path.components.prefix(depth))))
+        }
+
+        // Hidden tabs and columns keep their state without exposing controls or running their bodies.
+        for (identity, value) in previousStorage where isInactive(identity) { storage[identity] = value }
+        for (identity, value) in previousIDs where isInactive(identity) { ids[identity] = value }
+        for (identity, stack) in previousNavigationStacks where isInactive(identity) {
+            navigationStacks[identity] = stack
+            if !measuring { stack.activePage = nil }
+        }
+        return previousIDs.compactMap { identity, value in
+            let isPage = identity.type == ObjectIdentifier(PreviewTabPage.self)
+                || identity.type == ObjectIdentifier(NavigationContext.self)
+            return isPage && isInactive(identity) ? value : nil
+        }
+
+    }
+
+    private mutating func takeNavigationChrome() -> [NavigationChrome] {
+        let chrome = pendingChrome.reversed().filter { !$0.consumed }
+        for modifier in chrome { modifier.consumed = true }
+        return chrome
+    }
+
+    private mutating func renderSplitNavigation(
+        _ split: any PreviewNavigationSplit, at identity: ViewIdentity, enabled: Bool, typography: FontContext
+    ) throws -> Element {
+        let columns = split.columns
+        let compact = getCurrentEnvironment().horizontalSizeClass == .compact
+        let local = SplitNavigationState()
+        restoreState(of: local, identity: identity)
+        let preferredColumn = split.preferredCompactColumn ?? local.$column
+        let visibility = split.columnVisibility ?? local.$visibility
+        let selected = columns.firstIndex { $0.column == preferredColumn.wrappedValue } ?? 0
+        let firstVisible: Int
+        switch visibility.wrappedValue {
+        case .automatic, .all: firstVisible = 0
+        case .doubleColumn: firstVisible = max(0, columns.count - 2)
+        case .detailOnly: firstVisible = columns.count - 1
+        }
+        let visible = compact ? selected...selected : firstVisible...(columns.count - 1)
+        let paths = columns.map { identity.path.appending(.element($0.column)) }
+        let inactive = Set(paths.indices.filter { !visible.contains($0) }.map { paths[$0] })
+        navigationPages = (navigationPages ?? []) + retainNavigation(under: inactive, depth: identity.path.components.count + 1)
+        let chrome = takeNavigationChrome()
+        var panes: [Element] = []
+        for index in visible {
+            let (column, root) = columns[index]
+            let leading: NavigationLeadingButton?
+            if compact, index > 0 {
+                let previous = columns[index - 1].column
+                leading = .back { preferredColumn.wrappedValue = previous }
+            } else if !compact, index == firstVisible {
+                let sidebarVisible = firstVisible == 0
+                leading = NavigationLeadingButton(label: sidebarVisible ? "Hide Sidebar" : "Show Sidebar", glyph: "▥") {
+                    visibility.wrappedValue = sidebarVisible ? .detailOnly : .all
+                }
+            } else {
+                leading = nil
+            }
+            let advance: (@MainActor () -> Void)?
+            if index + 1 < columns.count {
+                let next = columns[index + 1].column
+                advance = { preferredColumn.wrappedValue = next }
+            } else {
+                advance = nil
+            }
+            let columnChrome = chrome.filter { modifier in
+                if let search = modifier.search {
+                    if case .sidebar = search.placement { return column == .sidebar }
+                    return index == (columns.count == 3 ? 1 : 0)
+                }
+                return compact || column == .detail
+            }
+            let stack = root as? any PreviewNavigationStack
+            let pane = try renderNavigation(
+                stack?.navigationRoot ?? root, binding: stack?.navigationBinding,
+                identity: ViewIdentity(path: paths[index], type: NavigationContext.self), enabled: enabled,
+                typography: typography, chrome: columnChrome, leading: leading, advanceColumn: advance
+            )
+            if compact { return pane }
+            if index > firstVisible {
+                let divider = id(for: ViewIdentity(path: paths[index], type: SwiftOpenUI.Divider.self))
+                panes.append(.divider(id: divider, thickness: 1 / Double(getCurrentEnvironment().displayScale),
+                                      rgba: [127, 127, 127, 100]))
+            }
+            let idealWidth = column == .sidebar ? Double(max(0, split.sidebarWidth)) : 320
+            let width = column == .detail ? nil : min(idealWidth, Double(viewport.width) * 0.30)
+            panes.append(navigationFrame(width: width, child: pane))
+        }
+        // The regular layout keeps its focus scope when another column changes visibility or pushes a page.
+        let widePage = id(for: ViewIdentity(path: identity.path, type: NavigationContext.self))
+        navigationPages?.append(widePage)
+        return .stack(axis: "horizontal", alignment: "center", spacing: 0, children: panes)
     }
 
     private mutating func selectionButton(
@@ -2095,14 +2228,13 @@ private struct Render {
     }
 
     private mutating func renderNavigation(
-        _ stack: any PreviewNavigationStack,
-        identity: ViewIdentity,
-        enabled: Bool,
-        typography: FontContext
+        _ root: any View, binding: Binding<NavigationPath>?, identity: ViewIdentity,
+        enabled: Bool, typography: FontContext, chrome: [NavigationChrome],
+        leading: NavigationLeadingButton? = nil, advanceColumn: (@MainActor () -> Void)? = nil
     ) throws -> Element {
         let state = previousNavigationStacks[identity] ?? NavigationStackState()
         navigationStacks[identity] = state
-        let context = NavigationContext(binding: stack.navigationBinding, state: state)
+        let context = NavigationContext(binding: binding, state: state, advanceColumn: advanceColumn)
         navigationUpdates.append(context)
         let outerNavigation = navigation
         navigation = context
@@ -2116,7 +2248,7 @@ private struct Render {
         let outerPages = navigationPages
         let inheritedEnvironment = getCurrentEnvironment()
         var pagePath = identity.path.appending(.child(0))
-        var page: any View = stack.navigationRoot
+        var page = root
         var presentation: NavigationPresentation?
         var pop: (@MainActor () -> Void)?
         var pageIDs: [UInt32] = []
@@ -2129,7 +2261,7 @@ private struct Render {
             pop = pageIDs.isEmpty ? nil : context.popAction(presentation: presentation)
             pageIDs.append(context.page)
             let displayMode = context.bar.displayMode
-            context.bar = NavigationBar(displayMode: displayMode)
+            context.bar = NavigationBar(displayMode: displayMode, chrome: chrome)
             controls = surroundingControls
             lifecycleEffects.removeSubrange(surroundingEffectCount...)
             pendingModal = surroundingModal
@@ -2164,39 +2296,90 @@ private struct Render {
         navigationPages = (outerPages ?? []) + pageIDs + (navigationPages ?? [])
         let body = navigationFrame(child: displayed)
         let bar = context.bar
-        let back = bar.backHidden ? nil : pop
-        guard !bar.hidden, back != nil || bar.title?.isEmpty == false else { return body }
+        let back = pop.map(NavigationLeadingButton.back) ?? leading
+        let leadingButton = bar.backHidden && back?.isBack == true ? nil : back
+        let items = try renderToolbar(bar)
+        var children: [Element] = []
+        if !bar.hidden {
+            let header = navigationHeader(bar, items: items, at: pagePath, enabled: enabled, leading: leadingButton)
+            if let header { children.append(header) }
+            if let chrome = bar.chrome.last(where: { $0.search != nil }), let search = chrome.search {
+                let field = renderNavigationSearch(search, chrome: chrome)
+                children.append(.padding(top: 4, bottom: 8, leading: 12, trailing: 12, child: field))
+            }
+        }
+        children.append(body)
+        if let bottom = items[.bottom], !bottom.isEmpty {
+            let row = Element.stack(axis: "horizontal", alignment: "center", spacing: 8, children: bottom)
+            let background = id(for: ViewIdentity(path: pagePath.appending(.child(4)), type: Color.self))
+            children.append(.background(id: background, rgba: [31, 40, 55, 255],
+                                        child: navigationFrame(height: 44, child: row)))
+        }
+        return children.count == 1 ? body : .stack(axis: "vertical", alignment: "center", spacing: 0, children: children)
+    }
 
-        let header = navigationHeader(bar, at: pagePath, enabled: enabled, back: back)
-        return .stack(axis: "vertical", alignment: "center", spacing: 0, children: [header, body])
+    private mutating func renderToolbar(_ bar: NavigationBar) throws -> [ToolbarRegion: [Element]] {
+        var regions: [ToolbarRegion: [Element]] = [:]
+        for chrome in bar.chrome {
+            for (index, item) in chrome.items.enumerated() {
+                let region = item.placement.region
+                if bar.hidden && region != .bottom { continue }
+                let path = chrome.path.appending(.child(1)).appending(.child(index))
+                let elements = try withPreviewEnvironment(chrome.environment) {
+                    try renderStackChildren(item.wrapped, at: path, enabled: chrome.enabled, typography: chrome.typography)
+                }
+                regions[region, default: []].append(contentsOf: elements)
+            }
+        }
+        return regions
+    }
+
+    private mutating func renderNavigationSearch(_ search: PreviewSearchField, chrome: NavigationChrome) -> Element {
+        let path = chrome.path.appending(.child(1))
+        let identity = ViewIdentity(path: path, type: TextField.self)
+        let fieldID = id(for: identity)
+        let field = withPreviewEnvironment(chrome.environment) {
+            renderTextField(search.prompt, text: search.text, identity: identity, enabled: chrome.enabled,
+                            typography: chrome.typography)
+        }
+        return .accessibility(id: fieldID, modifier: .traits(adding: AccessibilityTraits.isSearchField.rawValue, removing: 0),
+                              child: field)
     }
 
     private mutating func navigationHeader(
-        _ bar: NavigationBar, at path: ViewPath, enabled: Bool, back: (@MainActor () -> Void)?
-    ) -> Element {
-        let largeTitle = bar.displayMode == .large && bar.title?.isEmpty == false
-        var header: Element = .stack(axis: "vertical", alignment: "center", spacing: 0, children: [])
-        if let title = bar.title, !title.isEmpty, !largeTitle {
+        _ bar: NavigationBar, items: [ToolbarRegion: [Element]], at path: ViewPath, enabled: Bool,
+        leading: NavigationLeadingButton?
+    ) -> Element? {
+        var left = items[.leading] ?? []
+        var center = items[.center] ?? []
+        var right = items[.trailing] ?? []
+        let title = bar.title.flatMap { $0.isEmpty ? nil : $0 }
+        guard title != nil || leading != nil || !left.isEmpty || !center.isEmpty || !right.isEmpty else { return nil }
+        let largeTitle = bar.displayMode == .large && center.isEmpty
+        if let title, !largeTitle, center.isEmpty {
             let titleID = id(for: ViewIdentity(path: path.appending(.child(2)), type: Text.self))
-            header = .padding(top: 0, bottom: 0, leading: 54, trailing: 54,
-                              child: .text(id: titleID, label: title,
-                                           font: FontSpec(size: 17, name: nil, weight: 600)))
+            center.append(.text(id: titleID, label: title, font: FontSpec(size: 17, name: nil, weight: 600)))
         }
-        header = navigationFrame(height: 44, child: header)
-        if let back {
-            let backPath = path.appending(.child(1))
-            let backID = id(for: ViewIdentity(path: backPath, type: NavigationBar.self))
-            if enabled { registerTap(backID, action: back) }
-            let glyphID = id(for: ViewIdentity(path: backPath.appending(.child(0)), type: Text.self))
+        if let leading {
+            let balancesBack = left.isEmpty && right.isEmpty
+            let buttonPath = path.appending(.child(1))
+            let buttonID = id(for: ViewIdentity(path: buttonPath, type: NavigationBar.self))
+            if enabled { registerTap(buttonID, action: leading.action) }
+            let glyphID = id(for: ViewIdentity(path: buttonPath.appending(.child(0)), type: Text.self))
             let glyph = Element.foreground(rgba: [104, 173, 255, 255],
-                                            child: .text(id: glyphID, label: "‹",
+                                            child: .text(id: glyphID, label: leading.glyph,
                                                          font: FontSpec(size: 32, name: nil, weight: 600)))
-            let back = Element.buttonContent(id: backID, enabled: enabled, plain: true, accessibilityLabel: "Back",
-                                              child: navigationFrame(width: 44, height: 44, child: glyph))
-            header = .layer(front: true, horizontal: "start", vertical: "center", child: header,
-                            decoration: .padding(top: 0, bottom: 0, leading: 4, trailing: 0, child: back))
+            left.insert(.buttonContent(id: buttonID, enabled: enabled, plain: true, accessibilityLabel: leading.label,
+                                       child: navigationFrame(width: 44, height: 44, child: glyph)), at: 0)
+            if balancesBack { right.append(navigationFrame(width: 44, height: 44, child: row([]))) }
         }
-        if largeTitle, let title = bar.title {
+
+        func row(_ children: [Element]) -> Element {
+            .stack(axis: "horizontal", alignment: "center", spacing: 6, children: children)
+        }
+        let strip = row([row(left), navigationFrame(child: row(center)), row(right)])
+        var header = navigationFrame(height: 44, child: .padding(top: 0, bottom: 0, leading: 4, trailing: 4, child: strip))
+        if largeTitle, let title {
             let titleID = id(for: ViewIdentity(path: path.appending(.child(2)), type: Text.self))
             let text = Element.text(id: titleID, label: title, font: FontSpec(size: 34, name: nil, weight: 700))
             let padded = Element.padding(top: 0, bottom: 0, leading: 16, trailing: 16, child: text)

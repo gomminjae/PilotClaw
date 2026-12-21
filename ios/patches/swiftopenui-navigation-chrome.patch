@@ -1,0 +1,90 @@
+--- a/Sources/SwiftOpenUI/Views/NavigationSplitView.swift
++++ b/Sources/SwiftOpenUI/Views/NavigationSplitView.swift
+@@ -1,3 +1,7 @@
++public enum NavigationSplitViewColumn: Hashable, Sendable {
++    case sidebar, content, detail
++}
++
+ /// A two- or three-column navigation layout with sidebar and detail panes.
+ ///
+ /// Two-column:
+@@ -27,6 +31,7 @@
+     public let detail: Detail
+     public let sidebarWidth: Int
+     public let columnVisibility: Binding<NavigationSplitViewVisibility>?
++    public let preferredCompactColumn: Binding<NavigationSplitViewColumn>?
+
+     /// True when the content column is present (three-column mode).
+     public var hasContentColumn: Bool { Content.self != EmptyView.self }
+@@ -39,6 +44,7 @@
+ extension NavigationSplitView where Content == EmptyView {
+     /// Two-column layout with configurable sidebar width.
+     public init(sidebarWidth: Int = 250,
++                preferredCompactColumn: Binding<NavigationSplitViewColumn>? = nil,
+                 @ViewBuilder sidebar: () -> Sidebar,
+                 @ViewBuilder detail: () -> Detail) {
+         self.sidebarWidth = sidebarWidth
+@@ -46,10 +52,12 @@
+         self.content = EmptyView()
+         self.detail = detail()
+         self.columnVisibility = nil
++        self.preferredCompactColumn = preferredCompactColumn
+     }
+
+     /// Two-column layout with column visibility control.
+     public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
++                preferredCompactColumn: Binding<NavigationSplitViewColumn>? = nil,
+                 @ViewBuilder sidebar: () -> Sidebar,
+                 @ViewBuilder detail: () -> Detail) {
+         self.sidebarWidth = 250
+@@ -57,6 +65,7 @@
+         self.content = EmptyView()
+         self.detail = detail()
+         self.columnVisibility = columnVisibility
++        self.preferredCompactColumn = preferredCompactColumn
+     }
+ }
+
+@@ -64,7 +73,8 @@
+
+ extension NavigationSplitView {
+     /// Three-column layout.
+-    public init(@ViewBuilder sidebar: () -> Sidebar,
++    public init(preferredCompactColumn: Binding<NavigationSplitViewColumn>? = nil,
++                @ViewBuilder sidebar: () -> Sidebar,
+                 @ViewBuilder content: () -> Content,
+                 @ViewBuilder detail: () -> Detail) {
+         self.sidebarWidth = 200
+@@ -72,10 +82,12 @@
+         self.content = content()
+         self.detail = detail()
+         self.columnVisibility = nil
++        self.preferredCompactColumn = preferredCompactColumn
+     }
+
+     /// Three-column layout with column visibility control.
+     public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
++                preferredCompactColumn: Binding<NavigationSplitViewColumn>? = nil,
+                 @ViewBuilder sidebar: () -> Sidebar,
+                 @ViewBuilder content: () -> Content,
+                 @ViewBuilder detail: () -> Detail) {
+@@ -84,5 +96,6 @@
+         self.content = content()
+         self.detail = detail()
+         self.columnVisibility = columnVisibility
++        self.preferredCompactColumn = preferredCompactColumn
+     }
+ }
+--- a/Sources/SwiftOpenUI/Modifiers/ToolbarModifier.swift
++++ b/Sources/SwiftOpenUI/Modifiers/ToolbarModifier.swift
+@@ -3,6 +3,10 @@
+     case leading
+     case trailing
+     case primaryAction
++#if os(WASI)
++    case principal
++    case bottomBar
++#endif
+ }
+
+ /// Visibility state for a toolbar container.

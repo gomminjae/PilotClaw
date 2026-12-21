@@ -165,6 +165,7 @@ struct NavigationBar {
     var displayMode: NavigationBarItem.TitleDisplayMode = .large
     var backHidden = false
     var hidden = false
+    var chrome: [NavigationChrome] = []
 }
 
 struct NavigationRoute: Hashable {
@@ -220,6 +221,7 @@ final class NavigationContext {
     private let path: Binding<NavigationPath>
     private let state: NavigationStackState
     let values: [NavigationRoute]
+    let advanceColumn: (@MainActor () -> Void)?
     var bar = NavigationBar()
     var destinations: [ObjectIdentifier: (AnyHashable) -> (any View)?] = [:]
     var page: UInt32 = 0
@@ -228,8 +230,10 @@ final class NavigationContext {
     private var available: [NavigationPresentation] = []
     private var displayed: [NavigationPresentation] = []
 
-    init(binding: Binding<NavigationPath>?, state: NavigationStackState) {
+    init(binding: Binding<NavigationPath>?, state: NavigationStackState,
+         advanceColumn: (@MainActor () -> Void)?) {
         self.state = state
+        self.advanceColumn = advanceColumn
         path = binding ?? state.localPath
         values = path.wrappedValue.elements.map(NavigationRoute.init)
         previous = ArraySlice(state.presentations.map(\.id))
@@ -239,6 +243,14 @@ final class NavigationContext {
 
     func register(_ presentation: NavigationPresentation) {
         available.append(presentation)
+    }
+
+    func selectionAction(_ action: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let advance = advanceColumn
+        return pageAction { _, _ in
+            action()
+            advance?()
+        }
     }
 
     func linkAction(source: UInt32, value: AnyHashable?, makeView: @escaping @MainActor () -> any View)
