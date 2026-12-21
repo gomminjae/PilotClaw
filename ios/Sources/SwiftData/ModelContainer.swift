@@ -91,6 +91,18 @@ public final class ModelContainer: Equatable, @unchecked Sendable {
     private let store: PreviewStore?
     private var rows: [PersistentIdentifier: StoredModel]
 
+    #if os(WASI)
+    static let emptyPreviewContainer = ModelContainer()
+
+    private init() {
+        schema = Schema([])
+        configurations = [ModelConfiguration(isStoredInMemoryOnly: true)]
+        allowsSave = false
+        store = nil
+        rows = [:]
+    }
+    #endif
+
     public convenience init(
         for types: any PersistentModel.Type...,
         configurations: ModelConfiguration...
