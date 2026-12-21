@@ -14,6 +14,7 @@ use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
     PaintEvent, PaintGroup, PaintShape, PlacedGeometry, ProgressIndicator, Role, Scene, ShapeSpec,
     SliderRange, StrokeSpec, UIViewProposal,
+    canvas::CanvasCommand,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
 };
@@ -111,6 +112,12 @@ enum Element {
         vertical: Alignment,
         child: Box<Element>,
         decoration: Box<Element>,
+    },
+    Canvas {
+        id: u32,
+        width: f64,
+        height: f64,
+        commands: Vec<CanvasCommand>,
     },
     Color {
         id: u32,
@@ -776,6 +783,20 @@ impl Element {
                     width,
                     height,
                     content: Content::Group(layers),
+                }
+            }
+            Self::Canvas {
+                id,
+                width,
+                height,
+                commands,
+            } => {
+                let mut node = Node::new(id, String::new(), Role::Decoration, false);
+                node.canvas = Some(commands);
+                Layout {
+                    width,
+                    height,
+                    content: Content::Leaf(node),
                 }
             }
             Self::Color { id, rgba } => Layout {
@@ -1583,6 +1604,10 @@ impl Alignment {
 impl Element {
     fn limits(&self, axis: Axis, proposal: Proposal<'_>) -> Limits {
         match self {
+            Self::Canvas { width, height, .. } => Limits::fixed(match axis {
+                Axis::Horizontal => *width,
+                Axis::Vertical => *height,
+            }),
             Self::Color { .. }
             | Self::Shape { .. }
             | Self::Image {

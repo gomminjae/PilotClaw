@@ -22,6 +22,7 @@ package indirect enum Element: Encodable {
     case opacity(id: UInt32, value: Double, child: Element)
     case animationScope(id: UInt32, revision: UInt32?, animation: AnimationSpec?, child: Element)
     case layer(front: Bool, horizontal: String, vertical: String, child: Element, decoration: Element)
+    case canvas(id: UInt32, width: Double, height: Double, commands: [CanvasCommand])
     case color(id: UInt32, rgba: [UInt8])
     case foreground(rgba: [UInt8], child: Element)
     case background(id: UInt32, rgba: [UInt8], child: Element)

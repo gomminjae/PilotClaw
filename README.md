@@ -193,6 +193,8 @@ SwiftUI `.onReceive` subscribes to Combine publishers with `Failure == Never`. A
 
 SwiftUI previews honor foreground and solid color background modifiers, including opacity. Nested foreground colors take precedence and backgrounds follow the modified view bounds. See [the color preview](examples/ios-colors/ColorsApp.swift).
 
+Use `Canvas` with solid `GraphicsContext` fills and strokes to draw vector paths. The renderer supports rectangles, ellipses, lines, cubic curves, and arcs from `Path`. Drawing follows the context transform and opacity and is clipped to the canvas. [Canvas preview](examples/ios-canvas/CanvasApp.swift)
+
 `Rectangle`, `RoundedRectangle`, and `Circle` support solid fills, strokes, inset borders, and clipping. Use `background` and `overlay` to layer shapes around a view. Use `clipShape`, `clipped`, or `cornerRadius` at the point where the clip should take effect. See [the shapes preview](examples/ios-shapes/ShapesApp.swift).
 
 Use `.offset(x:y:)` or `.offset(CGSize)` to move drawn content and its controls while keeping its original size and position in the parent layout. [Apple offset documentation](https://developer.apple.com/documentation/swiftui/view/offset%28x%3Ay%3A%29)

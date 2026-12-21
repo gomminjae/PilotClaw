@@ -648,7 +648,7 @@ extension Button: PreviewButton {
     fileprivate func performPreviewAction() { action() }
 }
 
-private extension Color {
+extension Color {
     var previewRGBA: [UInt8] {
         [red, green, blue, alpha].map { component in
             guard component.isFinite else { return 0 }
@@ -801,6 +801,9 @@ private struct Render {
             let child = try render(modifier.animationContent, at: childPath, enabled: enabled, typography: typography)
             return .animationScope(id: id(for: identity), revision: nil,
                                    animation: modifier.animation?.previewSpec, child: child)
+        case let drawing as CanvasDrawing:
+            return .canvas(id: id(for: identity), width: Double(drawing.size.width), height: Double(drawing.size.height),
+                           commands: drawing.commands())
         case let color as Color:
             return .color(id: id(for: identity), rgba: color.previewRGBA)
         case let image as any PreviewAsyncImage:

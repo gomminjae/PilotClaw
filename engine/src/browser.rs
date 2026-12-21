@@ -11,18 +11,20 @@ use pilotclaw_layout::text::{FontResources, LabelFont, ShapedLabel};
 use vello_gpu::{
     Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources,
     Scene as DrawScene, TextureBindings, TextureId, TextureRegion,
-    kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke},
-    peniko::{BlendMode, Blob, Color, Compose, FontData, ImageSampler, Mix},
+    kurbo::{Affine, Arc as PathArc, BezPath, Cap, Ellipse, Join, PathEl, Rect, Shape, Stroke},
+    peniko::{BlendMode, Blob, Color, Compose, Fill, FontData, ImageSampler, Mix},
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::canvas::{CanvasCommand, CanvasPathElement};
 use crate::layout::ButtonChrome;
 use crate::motion::{AnimationSpec, Departure, SceneMotion};
 use crate::shape::shape_path;
 use crate::{
     AccessibilityTraits, Bounds, Node, PaintEvent, PaintGroup, PaintShape, ProgressIndicator, Role,
-    SafeAreaRegions, Scene, ScrollOffset, StrokeCap, StrokeJoin, raster, viewport_offset,
+    SafeAreaRegions, Scene, ScrollOffset, StrokeCap, StrokeJoin, StrokeSpec, raster,
+    viewport_offset,
 };
 
 #[derive(serde::Serialize)]
@@ -658,14 +660,18 @@ impl BrowserEngine {
         (0.0..f64::from(self.width)).contains(&x) && (0.0..f64::from(self.height)).contains(&y)
     }
 
+    fn surface_transform(&self) -> Affine {
+        Affine::scale_non_uniform(
+            f64::from(self.surface_config.width) / f64::from(self.width),
+            f64::from(self.surface_config.height) / f64::from(self.height),
+        )
+    }
+
     fn draw(&mut self, scene: &Scene, departures: &[Departure]) -> Result<(), JsValue> {
         let pixel_width = self.surface_config.width as u16;
         let pixel_height = self.surface_config.height as u16;
         let mut drawing = DrawScene::new(pixel_width, pixel_height);
-        drawing.set_transform(Affine::scale_non_uniform(
-            f64::from(pixel_width) / f64::from(self.width),
-            f64::from(pixel_height) / f64::from(self.height),
-        ));
+        drawing.set_transform(self.surface_transform());
         let offsets = scene.scroll_offsets();
         let mut at_group_end = BTreeMap::<usize, Vec<_>>::new();
         let mut after_scene = Vec::new();
@@ -910,6 +916,10 @@ impl BrowserEngine {
 
         let clip = rect.intersect(viewport);
         if clip.is_zero_area() {
+            return Ok(());
+        }
+        if let Some(commands) = &node.canvas {
+            draw_canvas(drawing, rect, clip, commands, self.surface_transform());
             return Ok(());
         }
         if let Some(indicator) = &node.progress_indicator {
@@ -1163,6 +1173,11 @@ fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {
     if 2.0 * inset >= bounds.width().min(bounds.height()) {
         return;
     }
+    drawing.set_stroke(renderer_stroke(stroke));
+    drawing.stroke_path(&shape_path(bounds, shape.spec, inset));
+}
+
+fn renderer_stroke(stroke: &StrokeSpec) -> Stroke {
     let cap = match stroke.cap {
         StrokeCap::Butt => Cap::Butt,
         StrokeCap::Round => Cap::Round,
@@ -1173,13 +1188,99 @@ fn draw_shape(drawing: &mut DrawScene, bounds: Rect, shape: &PaintShape) {
         StrokeJoin::Round => Join::Round,
         StrokeJoin::Bevel => Join::Bevel,
     };
-    drawing.set_stroke(
-        Stroke::new(stroke.width)
-            .with_caps(cap)
-            .with_join(join)
-            .with_dashes(stroke.phase, stroke.dash.iter().copied()),
-    );
-    drawing.stroke_path(&shape_path(bounds, shape.spec, inset));
+    Stroke::new(stroke.width)
+        .with_caps(cap)
+        .with_join(join)
+        .with_dashes(stroke.phase, stroke.dash.iter().copied())
+}
+
+fn draw_canvas(
+    drawing: &mut DrawScene,
+    rect: Rect,
+    clip: Rect,
+    commands: &[CanvasCommand],
+    base_transform: Affine,
+) {
+    let base = base_transform * Affine::translate((rect.x0, rect.y0));
+    drawing.push_clip_layer(&clip.to_path(0.1));
+    for command in commands {
+        let path = canvas_path(&command.path);
+        let [r, g, b, a] = command.rgba;
+        drawing.set_transform(base * Affine::new(command.transform));
+        drawing.set_paint(Color::from_rgba8(r, g, b, a));
+        if let Some(stroke) = &command.stroke {
+            drawing.set_stroke(renderer_stroke(stroke));
+            drawing.stroke_path(&path);
+        } else {
+            let fill = if command.even_odd {
+                Fill::EvenOdd
+            } else {
+                Fill::NonZero
+            };
+            drawing.set_fill_rule(fill);
+            drawing.fill_path(&path);
+        }
+    }
+    drawing.set_transform(base_transform);
+    drawing.set_fill_rule(Fill::NonZero);
+    drawing.pop_layer();
+}
+
+fn canvas_path(elements: &[CanvasPathElement]) -> BezPath {
+    let mut path = BezPath::new();
+    for element in elements {
+        match *element {
+            CanvasPathElement::Move { x, y } => path.move_to((x, y)),
+            CanvasPathElement::Line { x, y } => path.line_to((x, y)),
+            CanvasPathElement::Curve {
+                x,
+                y,
+                cx1,
+                cy1,
+                cx2,
+                cy2,
+            } => {
+                path.curve_to((cx1, cy1), (cx2, cy2), (x, y));
+            }
+            CanvasPathElement::Ellipse {
+                x,
+                y,
+                radius_x,
+                radius_y,
+            } => {
+                path.extend(Ellipse::new((x, y), (radius_x, radius_y), 0.0).path_elements(0.1));
+            }
+            CanvasPathElement::Arc {
+                x,
+                y,
+                radius,
+                start,
+                end,
+                clockwise,
+            } => {
+                let direction = if clockwise { -1.0 } else { 1.0 };
+                let delta = (end - start) * direction;
+                let turn = std::f64::consts::TAU;
+                let sweep = if delta.abs() >= turn {
+                    turn
+                } else {
+                    delta.rem_euclid(turn)
+                };
+                let arc = PathArc::new((x, y), (radius, radius), start, sweep * direction, 0.0);
+                for element in arc.path_elements(0.1) {
+                    if let PathEl::MoveTo(point) = element
+                        && !path.elements().is_empty()
+                    {
+                        path.line_to(point);
+                    } else {
+                        path.push(element);
+                    }
+                }
+            }
+            CanvasPathElement::Close { .. } => path.close_path(),
+        }
+    }
+    path
 }
 
 fn js_error(error: impl Display) -> JsValue {
