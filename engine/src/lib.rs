@@ -117,6 +117,16 @@ enum GestureSpec {
     Swipe {
         directions: u8,
     },
+    RowSwipe {
+        #[serde(rename = "scrollID")]
+        scroll_id: u32,
+        left: bool,
+        right: bool,
+    },
+    PullToRefresh {
+        #[serde(rename = "scrollID")]
+        scroll_id: u32,
+    },
     LongPress {
         minimum_duration: f64,
         maximum_distance: f64,
@@ -197,12 +207,20 @@ struct ScrollViewport {
     #[serde(skip_serializing_if = "is_false")]
     hit_testing_disabled: bool,
     scroll_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    list_gestures: Option<ListGestures>,
     #[serde(skip)]
     hosted_layout: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<ScrollPosition>,
     #[serde(skip)]
     offset: ScrollOffset,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct ListGestures {
+    swipe: bool,
+    refresh: bool,
 }
 
 impl ScrollViewport {
