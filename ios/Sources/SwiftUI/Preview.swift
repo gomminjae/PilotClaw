@@ -1331,7 +1331,10 @@ private struct Render {
         // Keep the state and navigation identity of inactive tabs without evaluating their bodies.
         for (identity, value) in previousStorage where isInactive(identity) { storage[identity] = value }
         for (identity, value) in previousIDs where isInactive(identity) { ids[identity] = value }
-        for (identity, value) in previousNavigationPaths where isInactive(identity) { localNavigationPaths[identity] = value }
+        for (identity, stack) in previousNavigationStacks where isInactive(identity) {
+            navigationStacks[identity] = stack
+            if !measuring { stack.activePage = nil }
+        }
         let inactivePages = previousIDs.compactMap { identity, value in
             let isPage = identity.type == ObjectIdentifier(PreviewTabPage.self)
                 || identity.type == ObjectIdentifier(NavigationContext.self)

@@ -21,7 +21,7 @@ private struct NotesWorkspace: View {
                 DraftPane()
                     .tabItem { Label("Draft", systemImage: "square.and.pencil") }
                     .tag(WorkspaceTab.draft)
-                OrganizerPane()
+                NavigationStack { OrganizerPane() }
                     .tabItem { Text("Organizer") }
                     .tag(WorkspaceTab.organizer)
             }
@@ -69,11 +69,24 @@ private struct OrganizerPane: View {
             }
             .pickerStyle(.segmented)
             Text(order == 0 ? "By date" : "By title")
+            NavigationLink("Open note detail") { NoteDetail() }
             TabView {
                 Tab("Pinned", systemImage: "pin") { Text("Pinned notes") }
                 Tab("Archive", systemImage: "archivebox") { Text("Archived notes") }
             }
             .frame(height: 100)
         }
+    }
+}
+
+private struct NoteDetail: View {
+    @State private var marks = 0
+
+    var body: some View {
+        VStack {
+            Text("Marks: \(marks)")
+            Button("Add mark") { marks += 1 }
+        }
+        .navigationTitle("Note detail")
     }
 }

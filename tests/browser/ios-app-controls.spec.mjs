@@ -41,3 +41,22 @@ test("edits multiple lines and retains each tab's state while changing selection
   await expect(title).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Archived notes", { exact: true })).toBeVisible();
 });
+
+test("keeps a pushed destination and its state when switching tabs", async ({ page }, info) => {
+  const path = info.project.name.endsWith("-export") ? "/" : "/?app=ios";
+  const draft = page.getByRole("textbox", { name: "Draft text" });
+  const organizer = page.getByRole("button", { name: "Organizer", exact: true });
+  await openPreview(page, draft, path);
+
+  await organizer.click();
+  await page.getByRole("button", { name: "Open note detail" }).click();
+  await page.getByRole("button", { name: "Add mark" }).click();
+  await expect(page.getByText("Marks: 1", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await expect(draft).toBeVisible();
+  await organizer.click();
+  await expect(page.getByText("Marks: 1", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("button", { name: "Open note detail" })).toBeVisible();
+});
