@@ -182,12 +182,14 @@ enum Element {
         label_frame: Option<FrameSpec>,
         font: Option<LabelStyle>,
         plain: Option<bool>,
+        chrome: Option<ButtonChrome>,
     },
     ButtonContent {
         id: u32,
         enabled: bool,
         plain: bool,
         accessibility_label: Option<String>,
+        chrome: Option<ButtonChrome>,
         child: Box<Element>,
     },
     Grid {
@@ -280,6 +282,27 @@ enum Element {
         id: u32,
         document: serde_json::Value,
     },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ButtonChrome {
+    Bordered,
+    BorderedProminent,
+}
+
+impl ButtonChrome {
+    fn apply(self, node: &mut Node) -> [u8; 4] {
+        let (fill, ink) = match (self, node.enabled) {
+            (Self::Bordered, true) => ([228, 238, 255], [22, 65, 133, 255]),
+            (Self::Bordered, false) => ([212, 220, 232], [72, 85, 106, 255]),
+            (Self::BorderedProminent, true) => ([24, 83, 181], [255, 255, 255, 255]),
+            (Self::BorderedProminent, false) => ([78, 90, 111], [235, 239, 248, 255]),
+        };
+        node.rgb = fill;
+        node.button_chrome = Some(self);
+        ink
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -888,10 +911,12 @@ impl Element {
                 label_frame,
                 font,
                 plain,
+                chrome,
             } => {
                 let mut node = Node::new(id, label, Role::Button, enabled);
                 node.accessibility_label = accessibility_label;
-                node.foreground = proposal.foreground;
+                let ink = chrome.map(|chrome| chrome.apply(&mut node));
+                node.foreground = proposal.foreground.or(ink);
                 if plain == Some(true) {
                     node.alpha = Some(0);
                 }
@@ -925,12 +950,18 @@ impl Element {
                 enabled,
                 plain,
                 accessibility_label,
+                chrome,
                 child,
             } => {
-                let padding = if plain { 0.0 } else { 12.0 };
-                let child = child.measure(proposal.inset(2.0 * padding, 0.0))?;
                 let mut node = Node::new(id, String::new(), Role::Button, enabled);
                 node.accessibility_label = accessibility_label;
+                let ink = chrome.map(|chrome| chrome.apply(&mut node));
+                let proposal = Proposal {
+                    foreground: proposal.foreground.or(ink),
+                    ..proposal
+                };
+                let padding = if plain { 0.0 } else { 12.0 };
+                let child = child.measure(proposal.inset(2.0 * padding, 0.0))?;
                 if plain {
                     node.alpha = Some(0);
                 }

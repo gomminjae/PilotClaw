@@ -331,6 +331,8 @@ pub struct Node {
     #[serde(skip)]
     label_bounds: Option<Bounds>,
     #[serde(skip)]
+    button_chrome: Option<layout::ButtonChrome>,
+    #[serde(skip)]
     divider_axis: Option<layout::Axis>,
     #[serde(skip)]
     scope: Option<usize>,
@@ -783,6 +785,7 @@ impl Node {
             image_tint: None,
             bounds: Bounds::default(),
             label_bounds: None,
+            button_chrome: None,
             divider_axis: None,
             scope: None,
             opacity_group: None,

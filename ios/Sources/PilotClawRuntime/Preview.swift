@@ -28,8 +28,10 @@ package indirect enum Element: Encodable {
     case text(id: UInt32, label: String, ink: [UInt8]? = nil, font: FontSpec? = nil, layout: TextLayoutSpec? = nil, spans: [TextSpan]? = nil)
     case progress(id: UInt32, fraction: Double?, child: Element)
     case progressIndicator(id: UInt32, diameter: Double?, fraction: Double?, rgba: [UInt8])
-    case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil, labelFrame: FrameSpec? = nil, font: FontSpec? = nil, plain: Bool? = nil)
-    case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil, child: Element)
+    case button(id: UInt32, label: String, enabled: Bool, accessibilityLabel: String? = nil, labelFrame: FrameSpec? = nil,
+                font: FontSpec? = nil, plain: Bool? = nil, chrome: ButtonChrome? = nil)
+    case buttonContent(id: UInt32, enabled: Bool, plain: Bool, accessibilityLabel: String? = nil,
+                       chrome: ButtonChrome? = nil, child: Element)
     case grid(columns: [GridColumn], alignment: String, spacing: Double, children: [Element])
     case frame(spec: FrameSpec, child: Element)
     case geometryReader(id: UInt32, children: [Element])
@@ -49,6 +51,10 @@ package indirect enum Element: Encodable {
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
     case webView(id: UInt32, document: WebDocument)
+}
+
+package enum ButtonChrome: String, Encodable {
+    case bordered, borderedProminent
 }
 
 package enum AccessibilityModifier: Encodable, Sendable {
