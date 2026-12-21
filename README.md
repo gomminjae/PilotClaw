@@ -167,6 +167,12 @@ Use `NavigationStack(path:)` with a typed collection or a `NavigationPath`. Regi
 cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation 8034
 ```
 
+`NavigationSplitView` displays two or three columns in regular widths and one column at a time in compact widths. Bind a single selection with `List(selection:)` and use value links or tagged rows to update the next column. Use `columnVisibility` to control the regular layout and `preferredCompactColumn` to choose the active compact column. `ToolbarItem` and `ToolbarItemGroup` place actions in the active page's navigation or bottom bar. Use `.searchable(text:placement:prompt:)` for an editable search field backed by your Swift binding. Try the [navigation chrome example](examples/ios-navigation-chrome/NavigationChromeApp.swift) at widths of 390 and 1024 points.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation-chrome 8949
+```
+
 Use `TabView(selection:)` with tagged `.tabItem` views or use `Tab` in a `TabView`. The browser tab bar shows text labels, and each tab keeps its Swift state when you switch away. `Picker` supports tagged choices, menu selection and segmented buttons. `TextEditor(text:)` uses a multiline browser text input and supports an explicit accessibility label. Try the [field notes example](examples/ios-app-controls/AppControls.swift) to switch tabs, change the priority, and edit a draft.
 
 Swift `Task` jobs run on the browser event loop and can update the preview after an action returns. Suspended jobs can resume after a Swift clock delay, and cancellation is handled by the Swift runtime. The CLI’s first-screen check validates the synchronous mount. [Swift WebAssembly concurrency](https://docs.swift.org/latest/documentation/wasmguide/)

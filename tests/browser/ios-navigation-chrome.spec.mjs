@@ -1,0 +1,131 @@
+import { expect, test } from "@playwright/test";
+import { openPreview } from "./preview.mjs";
+
+const preview = (width) => `/?app=ios&width=${width}&height=740`;
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const label = (page, text) => page.getByText(text, { exact: true });
+
+test("compact columns retain selection and query as the user opens details and goes back", async ({ page }) => {
+  const search = page.getByRole("searchbox", { name: "Find a book" });
+  const back = button(page, "Back");
+  const botany = button(page, "Botany");
+  await openPreview(page, search, preview(390));
+  await expect(label(page, "Choose a book")).toHaveCount(0);
+  await expect(button(page, "Hide Sidebar")).toHaveCount(0);
+
+  await button(page, "Descending").click();
+  await expect(button(page, "Ascending")).toBeVisible();
+  await search.click();
+  await search.pressSequentially("bot");
+  await expect(search).toHaveValue("bot");
+  await expect(search).toBeFocused();
+  await expect(button(page, "Atlas")).toHaveCount(0);
+  const scale = (await page.locator("#preview").boundingBox()).width / 390;
+  expect(Math.round((await botany.boundingBox()).height / scale)).toBeGreaterThanOrEqual(44);
+  await botany.click();
+  await expect(search).toHaveCount(0);
+  await expect(label(page, "Selected book: Botany")).toBeVisible();
+  await expect(label(page, "Book actions")).toBeVisible();
+  await button(page, "Save book").click();
+  await expect(label(page, "Saved books: 1")).toBeVisible();
+
+  await button(page, "Open notes").click();
+  await expect(label(page, "Book notes")).toBeVisible();
+  await expect(button(page, "Save book")).toHaveCount(0);
+  await back.click();
+  await expect(label(page, "Saved books: 1")).toBeVisible();
+  await back.focus();
+  await page.keyboard.press("Enter");
+  await expect(botany).toBeFocused();
+  await expect(search).toHaveValue("bot");
+  await search.fill("");
+  await expect(button(page, "Atlas")).toBeVisible();
+  await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
+});
+
+test("wide two- and three-column layouts coordinate selection, visibility, and toolbar actions", async ({ page }) => {
+  const search = page.getByRole("searchbox", { name: "Find a book" });
+  const save = button(page, "Save book");
+  const hide = button(page, "Hide Sidebar");
+  const show = button(page, "Show Sidebar");
+  await openPreview(page, search, preview(1024));
+  await expect(label(page, "Choose a book")).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect((await search.boundingBox()).x).toBeLessThan((await save.boundingBox()).x);
+  await search.fill("tid");
+  await expect(search).toBeFocused();
+  await button(page, "Tides").click();
+  await expect(button(page, "Tides")).toHaveAttribute("aria-pressed", "true");
+  await expect(label(page, "Selected book: Tides")).toBeVisible();
+  await save.click();
+  await expect(label(page, "Saved books: 1")).toBeVisible();
+  await button(page, "Reset saved").click();
+  await expect(label(page, "Saved books: 0")).toBeVisible();
+  await hide.click();
+  await expect(search).toHaveCount(0);
+  await expect(label(page, "Selected book: Tides")).toBeVisible();
+  await show.click();
+  await expect(search).toHaveValue("tid");
+
+  await button(page, "Workspace").click();
+  const folders = button(page, "Projects");
+  const outline = button(page, "Outline");
+  const visits = button(page, "Visits: 0");
+  await expect(folders).toBeVisible();
+  await expect(outline).toBeVisible();
+  await expect(visits).toBeVisible();
+  const bounds = await Promise.all([folders.boundingBox(), outline.boundingBox(), visits.boundingBox()]);
+  expect(bounds[0].x).toBeLessThan(bounds[1].x);
+  expect(bounds[1].x).toBeLessThan(bounds[2].x);
+  await folders.click();
+  await outline.click();
+  await expect(label(page, "Document: Outline")).toBeVisible();
+  await visits.click();
+  await expect(button(page, "Visits: 1")).toBeVisible();
+  await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
+});
+
+test("three compact columns update their preferred-column binding in both directions", async ({ page }) => {
+  await openPreview(page, button(page, "Workspace"), preview(390));
+  await button(page, "Workspace").click();
+  const archive = button(page, "Archive");
+  const index = button(page, "Index");
+  const back = button(page, "Back");
+  await expect(archive).toBeVisible();
+  await expect(index).toHaveCount(0);
+  await archive.click();
+  await expect(index).toBeVisible();
+  await expect(archive).toHaveCount(0);
+  await index.click();
+  await expect(label(page, "Document: Index")).toBeVisible();
+  await back.click();
+  await expect(index).toBeFocused();
+  await back.click();
+  await expect(archive).toBeFocused();
+  await archive.click();
+  await index.click();
+  await button(page, "Visits: 0").click();
+  await button(page, "Show folders").click();
+  await expect(archive).toBeVisible();
+  await expect(back).toHaveCount(0);
+});
+
+test("a standalone stack scopes search and toolbar actions to the active page", async ({ page }) => {
+  await openPreview(page, button(page, "Reading"), preview(390));
+  await button(page, "Reading").click();
+  const search = page.getByRole("searchbox", { name: "Find reading" });
+  const notes = button(page, "Reading notes");
+  await search.fill("maps");
+  await expect(search).toBeFocused();
+  await expect(label(page, "Reading query: maps")).toBeVisible();
+  await button(page, "Read count: 0").click();
+  await notes.click();
+  await expect(search).toHaveCount(0);
+  await expect(button(page, "Read count: 1")).toHaveCount(0);
+  await button(page, "Mark read").click();
+  await button(page, "Back").click();
+  await expect(notes).toBeFocused();
+  await expect(search).toHaveValue("maps");
+  await expect(button(page, "Read count: 2")).toBeVisible();
+  await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
+});
