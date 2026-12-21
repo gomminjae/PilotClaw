@@ -7,8 +7,8 @@ package indirect enum Element: Encodable {
     case safeAreaRoot(child: Element)
     case ignoresSafeArea(container: Bool, keyboard: Bool, edges: [String], child: Element)
     case safeAreaInset(edge: String, alignment: String, spacing: Double, child: Element, inset: Element)
-    case image(id: UInt32, path: String, resizable: Bool, aspectRatio: Double?, contentMode: String?, templateForeground: [UInt8]? = nil,
-               accessibilityLabel: String? = nil)
+    case image(id: UInt32, path: String, resizable: Bool, pointSize: [Double]? = nil, aspectRatio: Double?,
+               contentMode: String?, templateForeground: [UInt8]? = nil, accessibilityLabel: String? = nil)
     case shape(id: UInt32, spec: ShapeSpec, rgba: [UInt8]?, stroke: StrokeSpec?)
     case aspectRatio(ratio: Double?, contentMode: String, child: Element)
     case clip(id: UInt32? = nil, spec: ShapeSpec, affectsHitTesting: Bool = true, child: Element)
@@ -125,7 +125,7 @@ package struct GridColumn: Encodable {
 }
 
 package struct FontSpec: Encodable {
-    let size: Double
+    package let size: Double
     let name: String?
     let weight: UInt16?
     let cascade: [String?]?
@@ -483,8 +483,9 @@ package enum PreviewAssets {
         let bundles: [String: Catalog]
         let templateImages: Set<String>?
         let fontNames: Set<String>?
+        let systemSymbolSizes: [String: [Double]]?
 
-        private enum CodingKeys: String, CodingKey { case bundles, fontNames, templateImages }
+        private enum CodingKeys: String, CodingKey { case bundles, fontNames, templateImages, systemSymbolSizes }
 
         init(from decoder: any Decoder) throws {
             app = try Catalog(from: decoder)
@@ -492,6 +493,7 @@ package enum PreviewAssets {
             bundles = try container.decodeIfPresent([String: Catalog].self, forKey: .bundles) ?? [:]
             fontNames = try container.decodeIfPresent(Set<String>.self, forKey: .fontNames)
             templateImages = try container.decodeIfPresent(Set<String>.self, forKey: .templateImages)
+            systemSymbolSizes = try container.decodeIfPresent([String: [Double]].self, forKey: .systemSymbolSizes)
         }
 
         func catalog(in directory: String) -> Catalog? {
@@ -545,7 +547,7 @@ package enum PreviewAssets {
         let scale = PreviewPreferences.displayScale
         return decoded.withLock { index in
             guard let index else { return [:] }
-            var sizes: [String: [Double]] = [:]
+            var sizes = index.systemSymbolSizes ?? [:]
             func add(_ catalog: Catalog, prefix: String) {
                 for (name, image) in catalog.names {
                     let selected = image.variant(for: scale) ?? image

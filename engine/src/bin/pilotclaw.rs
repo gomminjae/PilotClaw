@@ -219,6 +219,7 @@ finally:
     struct ImageIndex<'a> {
         preview_storage_id: String,
         files: &'a [PublishedImage],
+        system_symbol_sizes: BTreeMap<&'a str, (f64, f64)>,
         #[serde(skip_serializing_if = "BTreeSet::is_empty")]
         template_images: &'a BTreeSet<String>,
         #[serde(flatten)]
@@ -379,6 +380,13 @@ finally:
             let app = build_guest(&workspace, &scratch.0, &sources, static_kingfisher)?;
             phase = "first-screen";
             let mut images = stage_assets(&sources, &scratch.0)?;
+            let symbols = Path::new("SystemSymbols");
+            stage_image_files(
+                &workspace.join("engine/assets"),
+                symbols,
+                &scratch.0,
+                &mut images,
+            )?;
             let fonts = stage_fonts(&sources, &scratch.0)?;
             let privacy_manifests = stage_privacy_manifests(&sources, &scratch.0)?;
             let bundle = scratch.0.join(APP_BUNDLE);
@@ -391,6 +399,18 @@ finally:
                 serde_json::to_vec(&ImageIndex {
                     preview_storage_id: preview_storage_id(&input, sources.target_name.as_deref()),
                     files: &images.manifest,
+                    system_symbol_sizes: images
+                        .resources
+                        .iter()
+                        .filter_map(|(path, image)| match image {
+                            raster::ImageResource::Raster(image)
+                                if Path::new(path).starts_with(symbols) =>
+                            {
+                                Some((path.as_str(), image.logical_size()))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
                     template_images: &images.template_images,
                     app: images.index(Path::new("")),
                     bundles: images
@@ -1348,23 +1368,33 @@ let package = Package(
         if !fs::symlink_metadata(&resources)?.is_dir() {
             return Err("Resources must be a directory inside the selected app.".into());
         }
+        stage_image_files(&sources.root, Path::new("Resources"), scratch, &mut images)?;
+        Ok(images)
+    }
+
+    fn stage_image_files(
+        root: &Path,
+        directory: &Path,
+        scratch: &Path,
+        images: &mut StagedAssets,
+    ) -> Result<()> {
         let mut paths = Vec::new();
         collect_resources(
-            &sources.root,
-            &resources,
+            root,
+            &root.join(directory),
             |path| raster::format(path).is_some(),
             &mut paths,
         )?;
         paths.sort();
         for path in paths {
             let name = image_name(&path)?;
-            let raster = stage_raster(&sources.root.join(&path), &scratch.join(path), None)?;
+            let raster = stage_raster(&root.join(&path), &scratch.join(path), None)?;
             images
                 .resources
                 .insert(name.clone(), raster::ImageResource::Raster(raster));
             images.manifest.push(PublishedImage::File(name));
         }
-        Ok(images)
+        Ok(())
     }
 
     fn stage_fonts(sources: &Sources, scratch: &Path) -> Result<StagedFonts> {

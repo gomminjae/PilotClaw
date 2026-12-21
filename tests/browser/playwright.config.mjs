@@ -162,6 +162,8 @@ export default defineConfig({
     previewProject("ios-transparent-stack", 8769, { exported: true }),
     previewProject("ios-divider", 8770, { exported: true }),
     previewProject("ios-template-images", 8771, { exported: true }),
+    previewProject("ios-system-symbols", 8783),
+    previewProject("ios-system-symbols", 8784, { exported: true }),
     previewProject("uikit-slider", 8772),
     previewProject("uikit-slider", 8773, { exported: true }),
     previewProject("ios-slider", 8774),

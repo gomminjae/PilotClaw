@@ -200,7 +200,7 @@ export async function loadIOSApp(width, height, engine) {
   });
 
   const index = readImageIndex();
-  const [instance, loadImages, { names, fontNames, colors, bundles, templateImages }] = await Promise.all([
+  const [instance, loadImages, { names, fontNames, colors, bundles, templateImages, systemSymbolSizes }] = await Promise.all([
     loadGuest(directory, "App.wasm", "PILOTCLAW_FRAME ", {
       pilotclaw_tasks: tasks.imports,
       pilotclaw_http: { acknowledge: httpRequests.acknowledge },
@@ -276,7 +276,7 @@ export async function loadIOSApp(width, height, engine) {
   syncPreferences();
   syncConnectivity();
   if (names) {
-    const length = guest.sendInput(JSON.stringify({ names, fontNames, colors, bundles, templateImages }));
+    const length = guest.sendInput(JSON.stringify({ names, fontNames, colors, bundles, templateImages, systemSymbolSizes }));
     const configured = guest.run("pilotclaw_app_set_images", length);
     if (configured.status !== 0) {
       throw new Error(JSON.parse(configured.frame ?? "{}").error ?? "Could not configure bundled images.");
