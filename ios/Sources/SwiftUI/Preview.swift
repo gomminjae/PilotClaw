@@ -800,7 +800,7 @@ private struct Render {
             asyncImageAnimation = asyncImageAnimation ?? animation?.previewSpec
             return try render(content, at: childPath, enabled: enabled, typography: typography)
         case let image as Image:
-            return try renderImage(image, id: id(for: identity), font: typography.font)
+            return try renderImage(image, id: id(for: identity), fontSize: typography.spec.size)
         case let label as Label:
             guard let name = label.systemImage else { throw UnsupportedView(name: "Label with a named image") }
             return try render(HStack(spacing: 8) {
@@ -1523,7 +1523,7 @@ private struct Render {
                                       horizontalAlignment: horizontal, verticalAlignment: "center"), child: child)
     }
 
-    private func renderImage(_ image: Image, id: UInt32, font: Font) throws -> Element {
+    private func renderImage(_ image: Image, id: UInt32, fontSize: Double) throws -> Element {
         let resource: String
         let pointSize: [Double]?
         let defaultTemplate: Bool
@@ -1531,7 +1531,8 @@ private struct Render {
         case .systemName(let name):
             let symbol = PreviewSystemSymbol(rawValue: name) ?? .unknown
             resource = "SystemSymbols/\(symbol.rawValue).png"
-            let size = Double(font.pointSize / Font.body.pointSize) * Double(image.scale.pointSize)
+            let defaultBodySize = 17.0
+            let size = fontSize / defaultBodySize * Double(image.scale.pointSize)
             pointSize = [size, size]
             defaultTemplate = true
         case .filePath(let path):

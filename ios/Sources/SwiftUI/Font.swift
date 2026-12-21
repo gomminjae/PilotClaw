@@ -100,11 +100,10 @@ public struct Font: Equatable, Sendable {
         }
     }
 
-    var pointSize: CGFloat { size.isFinite && size > 0 ? size : TextStyle.body.size }
-
     func renderSpec(weight: Weight?) -> FontSpec {
-        FontSpec(size: pointSize, name: name, weight: weight?.previewNumber ?? weightValue,
-                 cascade: cascade)
+        let size = size.isFinite && size > 0 ? size : TextStyle.body.size
+        return FontSpec(size: size, name: name, weight: weight?.previewNumber ?? weightValue,
+                        cascade: cascade)
     }
 }
 

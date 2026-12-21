@@ -125,7 +125,7 @@ package struct GridColumn: Encodable {
 }
 
 package struct FontSpec: Encodable {
-    let size: Double
+    package let size: Double
     let name: String?
     let weight: UInt16?
     let cascade: [String?]?
