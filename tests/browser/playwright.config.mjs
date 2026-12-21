@@ -196,6 +196,8 @@ export default defineConfig({
     previewProject("ios-button-styles", 8926, { exported: true }),
     previewProject("ios-scroll-position", 8943),
     previewProject("ios-scroll-position", 8944, { exported: true }),
+    previewProject("ios-dialogs-menus", 8945),
+    previewProject("ios-dialogs-menus", 8946, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 

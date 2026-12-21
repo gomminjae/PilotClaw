@@ -211,6 +211,7 @@ export async function loadIOSApp(width, height, engine) {
   guest = instance;
   let activeBitmaps = new Set();
   let currentPage;
+  let currentOverlay;
   const emptyFeedback = '{"uiViews":[],"geometry":[],"hostedViews":[]}';
   let lastFeedback = emptyFeedback;
   const sendLayoutFeedback = (feedback) => {
@@ -238,8 +239,9 @@ export async function loadIOSApp(width, height, engine) {
         engine.registerBitmap(id, bytes, scale);
         previousBitmaps.add(id);
       }
+      const retainScroll = currentPage === frame.navigationPages?.at(-1) || Boolean(frame.presentationOverlay || currentOverlay);
       const feedback = frame.needsLayoutFeedback
-        ? engine.measureLayout(JSON.stringify(frame.root), currentPage === frame.navigationPages?.at(-1))
+        ? engine.measureLayout(JSON.stringify(frame.root), retainScroll)
         : emptyFeedback;
       if (feedback === lastFeedback) break;
       if (pass >= 4) throw new Error("View layout feedback did not settle.");
@@ -255,9 +257,11 @@ export async function loadIOSApp(width, height, engine) {
       tree: frame.root,
       message: frame.title || "iOS app ready",
       navigationPages: frame.navigationPages,
+      presentationOverlay: frame.presentationOverlay,
       animation,
       didRender: () => {
         currentPage = frame.navigationPages?.at(-1);
+        currentOverlay = frame.presentationOverlay;
         for (const url of openURLs) {
           const parsed = new URL(url);
           if (["http:", "https:", "mailto:", "tel:"].includes(parsed.protocol)) {

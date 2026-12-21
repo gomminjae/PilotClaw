@@ -402,6 +402,10 @@ pub struct Node {
         skip_serializing_if = "is_false"
     )]
     blocks_touch_scroll: bool,
+    #[serde(rename = "contextMenu", default, skip_serializing_if = "is_false")]
+    context_menu: bool,
+    #[serde(rename = "menuTrigger", default, skip_serializing_if = "is_false")]
+    menu_trigger: bool,
     #[serde(skip)]
     hit_regions: Option<Vec<HitRegion>>,
     #[serde(skip)]
@@ -782,6 +786,8 @@ impl Node {
             accessibility_hidden: false,
             hit_testing_disabled: false,
             blocks_touch_scroll: false,
+            context_menu: false,
+            menu_trigger: false,
             hit_regions: None,
             gesture_parent: None,
             gesture: None,

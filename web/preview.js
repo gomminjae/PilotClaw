@@ -124,6 +124,20 @@ async function start(loadApp, embedded) {
   };
   const pageState = new Map();
   let currentPage;
+  let overlay;
+  const presentation = document.createElement("div");
+  presentation.className = "presentation-accessibility";
+  presentation.tabIndex = -1;
+  presentation.hidden = true;
+  controls.append(presentation);
+  const overlayFocusTargets = () => inspected.map((node) => activeControls.get(node.id)).filter((entry) =>
+    entry && !entry.accessibilityHidden && !entry.input.disabled &&
+    (overlay?.role === "menu" ? entry.input.getAttribute("role") === "menuitem"
+      : entry.input.matches("button, input, textarea, select")));
+  const cancelOverlay = () => {
+    const id = overlay.id;
+    act(() => overlay?.id === id ? app.tap(overlay.cancel) : undefined);
+  };
   let pending = Promise.resolve();
   const fixed = { element: controlLayer, left: 0, top: 0, width, height };
   let frameRequest;
@@ -170,7 +184,7 @@ async function start(loadApp, embedded) {
       }
     });
   };
-  const render = ({ scene, tree, message, navigationPages = [], animation, didRender }) => {
+  const render = ({ scene, tree, message, navigationPages = [], presentationOverlay, animation, didRender }) => {
     if (tree) {
       const nextPage = navigationPages.at(-1);
       const pageChanged = currentPage !== nextPage;
@@ -179,6 +193,7 @@ async function start(loadApp, embedded) {
       const focusedControl = pageChanged
         ? [...activeControls].find(([, entry]) => entry.input === focusedElement)?.[0]
         : undefined;
+      const hadPreviewFocus = focusedControl !== undefined || focusedElement === presentation;
       let positions;
       if (pageChanged) {
         const offsets = readScroll(scale);
@@ -193,7 +208,9 @@ async function start(loadApp, embedded) {
       device.toggleAttribute("data-multitouch-gestures", engine.hasMultitouchRegions());
       scrolling = syncScrollViewports(JSON.parse(engine.scrollViewports()), viewports, fixed, controls);
       inspected = JSON.parse(engine.inspect());
-      syncControls(inspected.filter((node) => !node.webView), activeControls, app, act, layerFor);
+      overlay = presentationOverlay;
+      syncControls(inspected.filter((node) => !node.webView), activeControls, app, act, layerFor, overlay);
+      syncPresentation(presentation, overlay, inspected, activeControls);
       syncWebViews(inspected, layerFor);
       if (pageChanged) {
         const saved = pageState.get(nextPage);
@@ -211,10 +228,13 @@ async function start(loadApp, embedded) {
           entry.animating = false;
         }
         const savedControl = activeControls.get(saved?.focus);
-        const hadPreviewFocus = focusedControl !== undefined;
         if (savedControl && !savedControl.accessibilityHidden && !savedControl.input.disabled &&
             (hadPreviewFocus || focusedElement === document.body)) {
           savedControl.input.focus({ preventScroll: true });
+        } else if (overlay && (hadPreviewFocus || focusedElement === document.body)) {
+          const first = overlayFocusTargets()[0]?.input;
+          const preferred = activeControls.get(overlay.preferredFocus)?.input;
+          (preferred ?? first ?? presentation).focus({ preventScroll: true });
         } else if (hadPreviewFocus) {
           const target = [...activeControls.values()].find((entry) =>
             entry.role === "button" && !entry.accessibilityHidden && !entry.input.disabled);
@@ -258,7 +278,16 @@ async function start(loadApp, embedded) {
         scroll();
         return JSON.parse(engine.gestureRegions(x, y));
       },
-      (id, value) => act(() => app.gesture(id, value)),
+      (id, value) => {
+        const target = activeControls.get(id);
+        if (target?.input.hasAttribute("data-context-menu")) {
+          if (target.accessibilityHidden || target.input.disabled) return;
+          target.input.focus({ preventScroll: true });
+          act(() => app.gesture(id, value), id);
+        } else {
+          act(() => app.gesture(id, value));
+        }
+      },
       controlAt);
   }
   app.onUpdate?.(act);
@@ -313,7 +342,16 @@ async function start(loadApp, embedded) {
     }, true);
     device.addEventListener("click", (event) => {
       if (event.detail === 0 || event.target.closest(".web-view")) return;
-      const target = controlAt(...eventPoint(event));
+      const [x, y] = eventPoint(event);
+      const outside = overlay?.outside;
+      if (outside && (x < outside.left || x > outside.right || y < outside.top || y > outside.bottom)) {
+        pressedControl = undefined;
+        event.preventDefault();
+        event.stopPropagation();
+        cancelOverlay();
+        return;
+      }
+      const target = controlAt(x, y);
       const active = target === pressedControl ? target : undefined;
       pressedControl = undefined;
       if (active === event.target) return;
@@ -322,6 +360,31 @@ async function start(loadApp, embedded) {
       if (active && !active.hasAttribute("aria-hidden")) active.focus({ preventScroll: true });
       if (active?.tagName === "BUTTON") active.click();
     }, true);
+    document.addEventListener("keydown", (event) => {
+      if (!overlay || event.defaultPrevented || !(device.contains(event.target) || event.target === document.body)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!event.repeat) cancelOverlay();
+        return;
+      }
+      const targets = overlayFocusTargets().map(({ input }) => input);
+      const index = targets.indexOf(event.target);
+      if (event.key === "Tab" && overlay.role === "menu") {
+        event.preventDefault();
+        cancelOverlay();
+      } else if (event.key === "Tab") {
+        if (index === -1 || index === (event.shiftKey ? 0 : targets.length - 1)) {
+          event.preventDefault();
+          (targets.at(event.shiftKey ? -1 : 0) ?? presentation).focus();
+        }
+      } else if (overlay.role === "menu" && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        if (!targets.length) return;
+        const next = event.key === "Home" ? 0 : event.key === "End" ? targets.length - 1
+          : (index + targets.length + (event.key === "ArrowUp" ? -1 : 1)) % targets.length;
+        targets[next].focus();
+      }
+    });
     canvas.setAttribute("aria-hidden", "true");
     controls.hidden = false;
     const updateScroll = (event) => {
@@ -424,7 +487,20 @@ function syncScrollViewports(specs, active, fixed, controls) {
   return ordered;
 }
 
-function syncControls(nodes, active, app, act, layerFor) {
+function syncPresentation(element, overlay, nodes, active) {
+  element.hidden = !overlay;
+  if (!overlay) return;
+  element.setAttribute("role", overlay.role);
+  element.setAttribute("aria-label", overlay.label);
+  if (overlay.role === "menu") element.removeAttribute("aria-modal");
+  else element.setAttribute("aria-modal", "true");
+  const children = nodes.filter((node) => active.has(node.id) && !node.accessibilityHidden &&
+    !node.accessibilitySuppressed && node.accessibilityParent == null &&
+    (overlay.role !== "menu" || node.role === "button"));
+  element.setAttribute("aria-owns", children.map((node) => accessibilityDOMId(node.id)).join(" "));
+}
+
+function syncControls(nodes, active, app, act, layerFor, overlay) {
   const present = new Set(nodes.map((node) => node.id));
   for (const [id, entry] of active) {
     if (present.has(id)) continue;
@@ -497,7 +573,12 @@ function syncControls(nodes, active, app, act, layerFor) {
         input.addEventListener("mousedown", (event) => {
           if (entry.accessibilityHidden) event.preventDefault();
         });
-        input.addEventListener("click", () => act(() => app.tap(node.id), node.id));
+        input.addEventListener("click", () => {
+          if (!node.contextMenu) act(() => app.tap(node.id), node.id);
+        });
+        if (node.contextMenu) {
+          input.dataset.contextMenu = node.id;
+        }
       }
       entry = { role: node.role, input, usesNativeInput: field || picker };
       input.id = accessibilityDOMId(node.id);
@@ -514,7 +595,7 @@ function syncControls(nodes, active, app, act, layerFor) {
       if (input.parentElement !== layer.element) layer.element.append(input);
       continue;
     }
-    syncAccessibility(input, node, owned.get(node.id)?.join(" "));
+    syncAccessibility(input, node, owned.get(node.id)?.join(" "), overlay);
     const hidden = node.accessibilityHidden === true;
     if (hidden && !entry.accessibilityHidden && input === document.activeElement) input.blur();
     entry.accessibilityHidden = hidden;
@@ -528,8 +609,8 @@ function syncControls(nodes, active, app, act, layerFor) {
     } else if (!passive) {
       input.disabled = !node.enabled;
       input.inert = hidden && node.hitTestingDisabled === true;
-      input.style.pointerEvents = node.hitTestingDisabled || !node.enabled ? "none" : "";
-      if (entry.accessibilityHidden) input.tabIndex = -1;
+      input.style.pointerEvents = node.hitTestingDisabled || !node.enabled || node.contextMenu ? "none" : "";
+      if (entry.accessibilityHidden || input.getAttribute("role") === "menuitem") input.tabIndex = -1;
       else input.removeAttribute("tabindex");
     }
     if (field || picker) {
@@ -578,8 +659,9 @@ function syncAccessibilityVisibility({ input, accessibilityHidden, accessibility
   }
 }
 
-function syncAccessibility(input, node, owns) {
-  const role = node.accessibilityRole;
+function syncAccessibility(input, node, owns, overlay) {
+  const role = node.contextMenu ? "button" :
+    overlay?.role === "menu" && node.role === "button" && !node.accessibilityHidden ? "menuitem" : node.accessibilityRole;
   const name = node.accessibilityLabel ?? node.label;
   const nameFromAttribute = node.accessibilityGroup || ["textField", "textEditor", "picker"].includes(node.role) ||
     role === "img" || role === "group" || role === "progressbar";
@@ -587,6 +669,7 @@ function syncAccessibility(input, node, owns) {
   const attributes = {
     role,
     "aria-label": node.role === "slider" ? name ?? "Slider" :
+      node.contextMenu ? `Context actions for ${name ?? "view"}` :
       nameFromAttribute ? name : role ? node.accessibilityLabel : null,
     "aria-level": role === "heading" ? "2" : null,
     "aria-valuenow": role === "progressbar" && node.progressFraction != null ? String(node.progressFraction * 100) : null,
@@ -594,6 +677,7 @@ function syncAccessibility(input, node, owns) {
     "aria-pressed": pressed ? "true" : null,
     "aria-current": node.accessibilitySelected && !pressed ? "true" : null,
     "aria-disabled": node.accessibilityAction != null && !node.enabled ? "true" : null,
+    "aria-haspopup": node.contextMenu || node.menuTrigger ? "menu" : null,
     "aria-owns": owns,
     // Keep the latest name or value readable without requesting live announcements.
     "aria-live": node.updatesFrequently ? "off" : null,
