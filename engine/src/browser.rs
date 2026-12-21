@@ -504,7 +504,11 @@ impl BrowserEngine {
             })
             .map(|node| {
                 let opacity = if node.web_view.is_some()
-                    || matches!(node.role, Role::TextField | Role::TextEditor | Role::Picker)
+                    || matches!(
+                        node.role,
+                        Role::TextField | Role::TextEditor | Role::Picker | Role::PickerInput
+                    )
+                    || node.native
                 {
                     self.scene.overlay_opacity(node.opacity_group)
                 } else {

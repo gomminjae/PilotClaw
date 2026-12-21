@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
-    PaintEvent, PaintGroup, PaintShape, PlacedGeometry, ProgressIndicator, Role, Scene, ShapeSpec,
-    SliderRange, StrokeSpec, TextInputOptions, UIViewProposal,
+    PaintEvent, PaintGroup, PaintShape, PickerInput, PlacedGeometry, ProgressIndicator, Role,
+    Scene, ShapeSpec, SliderRange, StrokeSpec, TextInputOptions, UIViewProposal,
     canvas::CanvasCommand,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
@@ -249,6 +249,14 @@ enum Element {
         range: SliderRange,
         enabled: bool,
         accessibility_label: Option<String>,
+        native: Option<bool>,
+        tint: Option<[u8; 4]>,
+    },
+    PickerInput {
+        id: u32,
+        label: String,
+        picker: PickerInput,
+        enabled: bool,
     },
     Stack {
         axis: Axis,
@@ -1245,14 +1253,42 @@ impl Element {
                 range,
                 enabled,
                 accessibility_label,
+                native,
+                tint,
             } => {
                 let mut node = Node::new(id, String::new(), Role::Slider, enabled);
                 node.range = Some(range);
                 node.accessibility_label = accessibility_label;
                 node.alpha = Some(0);
+                node.native = native.unwrap_or(false);
+                node.foreground = tint;
+                let (width, height) = if node.native {
+                    (proposal.width.unwrap_or(120.0), 44.0)
+                } else {
+                    (
+                        proposal.width.unwrap_or(0.0),
+                        proposal.height.unwrap_or(0.0),
+                    )
+                };
                 Layout {
-                    width: proposal.width.unwrap_or(0.0),
-                    height: proposal.height.unwrap_or(0.0),
+                    width,
+                    height,
+                    content: Content::Leaf(node),
+                }
+            }
+            Self::PickerInput {
+                id,
+                label,
+                picker,
+                enabled,
+            } => {
+                let width = picker.width();
+                let mut node = Node::new(id, label, Role::PickerInput, enabled);
+                node.picker = Some(picker);
+                node.alpha = Some(0);
+                Layout {
+                    width: width.min(proposal.width.unwrap_or(width)),
+                    height: 44.0,
                     content: Content::Leaf(node),
                 }
             }
@@ -1355,6 +1391,17 @@ fn decoration(id: u32, [r, g, b, alpha]: [u8; 4]) -> Node {
     node
 }
 
+impl PickerInput {
+    fn width(&self) -> f64 {
+        match self.kind {
+            crate::PickerInputKind::Date => 136.0,
+            crate::PickerInputKind::Time => 116.0,
+            crate::PickerInputKind::DateTime => 208.0,
+            crate::PickerInputKind::Color => 52.0,
+        }
+    }
+}
+
 fn leaf<'a>(mut node: Node, proposal: Proposal<'a>, font: Option<&LabelStyle>) -> Layout<'a> {
     node.shape_label(font, Some(proposal.fonts));
     measured_leaf(node, proposal.width)
@@ -1369,9 +1416,12 @@ fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
             (advance + 24.0).max(44.0),
             node.shaped_label.height.max(44.0),
         ),
-        Role::Decoration | Role::Image | Role::Slider | Role::Picker | Role::TextEditor => {
-            (44.0, 44.0)
-        }
+        Role::Decoration
+        | Role::Image
+        | Role::Slider
+        | Role::Picker
+        | Role::TextEditor
+        | Role::PickerInput => (44.0, 44.0),
         Role::Progress => (0.0, 0.0),
     };
     Layout {
@@ -1780,6 +1830,14 @@ impl Element {
             | Self::TextField { .. }
             | Self::Picker { .. }
             | Self::Fill { .. } => Limits::fixed(44.0),
+            Self::Slider {
+                native: Some(true), ..
+            } if axis == Axis::Vertical => Limits::fixed(44.0),
+            Self::PickerInput { picker, .. } if axis == Axis::Horizontal => Limits {
+                min: 0.0,
+                max: picker.width(),
+            },
+            Self::PickerInput { .. } => Limits::fixed(44.0),
             Self::Frame { spec, child } => spec.along(axis).limits(child.limits(axis, proposal)),
             Self::AspectRatio {
                 ratio,

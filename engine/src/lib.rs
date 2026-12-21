@@ -25,6 +25,7 @@ pub enum Role {
     TextEditor,
     Picker,
     Slider,
+    PickerInput,
     Progress,
 }
 
@@ -33,6 +34,28 @@ struct SliderRange {
     minimum: f64,
     maximum: f64,
     value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<f64>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum PickerInputKind {
+    Date,
+    Time,
+    #[serde(rename = "datetime-local")]
+    DateTime,
+    Color,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PickerInput {
+    kind: PickerInputKind,
+    value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -432,6 +455,10 @@ pub struct Node {
     options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range: Option<SliderRange>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    native: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picker: Option<PickerInput>,
     #[serde(rename = "progressFraction", skip_serializing_if = "Option::is_none")]
     progress_fraction: Option<f64>,
     #[serde(rename = "webView", default, skip_serializing_if = "Option::is_none")]
@@ -812,6 +839,8 @@ impl Node {
             text_input: None,
             options: None,
             range: None,
+            native: false,
+            picker: None,
             progress_fraction: None,
             web_view: None,
             image: None,

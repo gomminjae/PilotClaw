@@ -520,13 +520,14 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
     const field = node.role === "textField" || multiline;
     const picker = node.role === "picker";
     const slider = node.role === "slider";
+    const pickerInput = node.picker;
     const progress = node.role === "progress";
     const passive = progress || node.role === "text" || node.role === "image" || node.accessibilityOnly === true;
     const surface = node.role === "decoration" && node.blocksTouchScroll === true;
     let entry = active.get(node.id);
     if (!entry) {
       const tag = surface ? "div" : picker ? "select" : multiline ? "textarea" :
-        field || slider ? "input" : passive ? "span" : "button";
+        field || slider || pickerInput ? "input" : passive ? "span" : "button";
       const input = document.createElement(tag);
       if (surface) {
         input.className = "gesture-surface";
@@ -559,8 +560,17 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
         }
       } else if (slider) {
         input.type = "range";
-        input.step = "any";
-        installSliderInput(input, (event) => act(() => app.slider(node.id, event), node.id));
+        input.toggleAttribute("data-native-slider", node.native === true);
+        const send = (event) => act(() => app.slider(node.id, event), node.id);
+        if (node.native) installNativeSliderInput(input, send);
+        else installSliderInput(input, send);
+      } else if (pickerInput) {
+        input.type = pickerInput.kind;
+        input.className = "picker-input";
+        input.addEventListener(pickerInput.kind === "color" ? "input" : "change", () => {
+          const value = input.validity.valid ? input.value : "";
+          act(() => app.edit(node.id, value), node.id);
+        });
       } else if (progress) {
         input.className = "progress";
       } else if (passive) {
@@ -589,7 +599,7 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
           input.dataset.contextMenu = node.id;
         }
       }
-      entry = { role: node.role, input, usesNativeInput: field || picker };
+      entry = { role: node.role, input, usesNativeInput: field || picker || pickerInput != null || node.native === true };
       input.id = accessibilityDOMId(node.id);
       if (!passive) {
         input.addEventListener("focus", () => syncAccessibilityVisibility(entry));
@@ -622,6 +632,7 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
       if (entry.accessibilityHidden || input.getAttribute("role") === "menuitem") input.tabIndex = -1;
       else input.removeAttribute("tabindex");
     }
+    if (entry.usesNativeInput) input.style.opacity = node.overlayOpacity ?? "";
     if (field || picker) {
       if (node.role === "textField") {
         const type = node.secure ? "password" : "text";
@@ -633,7 +644,6 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
         else input.removeAttribute("enterkeyhint");
         entry.submitAction = submitAction;
       }
-      input.style.opacity = node.overlayOpacity ?? "";
       if (picker) {
         const options = node.options ?? [];
         if (entry.options?.length !== options.length || options.some((option, index) => option !== entry.options[index])) {
@@ -648,10 +658,18 @@ function syncControls(nodes, active, app, act, layerFor, overlay) {
       entry.value = node.value;
       if (input.value !== node.value) input.value = node.value;
     } else if (slider) {
-      const { minimum, maximum, value } = node.range;
+      const { minimum, maximum, value, step = "any" } = node.range;
       input.min = minimum;
       input.max = maximum;
-      input.value = value;
+      input.step = step;
+      if (input.valueAsNumber !== value) input.value = value;
+      const tint = node.foreground;
+      input.style.accentColor = tint ? `rgb(${tint[0]} ${tint[1]} ${tint[2]} / ${tint[3] / 255})` : "";
+    } else if (pickerInput) {
+      if (input.type !== pickerInput.kind) input.type = pickerInput.kind;
+      input.min = pickerInput.minimum ?? "";
+      input.max = pickerInput.maximum ?? "";
+      if (input.value !== pickerInput.value) input.value = pickerInput.value;
     } else if (!progress && !node.accessibilityGroup) {
       const text = (passive ? node.accessibilityLabel ?? node.label : node.label) ?? "";
       if (input.textContent !== text) input.textContent = text;
@@ -680,7 +698,8 @@ function syncAccessibility(input, node, owns, overlay) {
   const role = node.contextMenu ? "button" :
     overlay?.role === "menu" && node.role === "button" && !node.accessibilityHidden ? "menuitem" : node.accessibilityRole;
   const name = node.accessibilityLabel ?? node.label;
-  const nameFromAttribute = node.accessibilityGroup || ["textField", "textEditor", "picker"].includes(node.role) ||
+  const nameFromAttribute = node.accessibilityGroup ||
+    ["textField", "textEditor", "picker", "pickerInput"].includes(node.role) ||
     role === "img" || role === "group" || role === "progressbar";
   const pressed = node.accessibilitySelected && role === "button";
   const attributes = {
@@ -711,6 +730,25 @@ const sliderKeys = new Map([
   ["ArrowRight", "increment"], ["ArrowUp", "increment"],
   ["Home", "minimum"], ["End", "maximum"],
 ]);
+
+function installNativeSliderInput(input, send) {
+  let pointer;
+  input.addEventListener("pointerdown", (event) => {
+    if (input.disabled || pointer !== undefined || !event.isPrimary || event.button !== 0) return;
+    pointer = event.pointerId;
+    input.setPointerCapture(pointer);
+    send({ kind: "begin" });
+  });
+  const finish = (event, kind) => {
+    if (event.pointerId !== pointer) return;
+    pointer = undefined;
+    send({ kind });
+  };
+  input.addEventListener("pointerup", (event) => finish(event, "end"));
+  input.addEventListener("pointercancel", (event) => finish(event, "cancel"));
+  input.addEventListener("lostpointercapture", (event) => finish(event, "cancel"));
+  input.addEventListener("input", () => send({ kind: "set", position: input.valueAsNumber, resync: true }));
+}
 
 function installSliderInput(input, send) {
   let pointer;
