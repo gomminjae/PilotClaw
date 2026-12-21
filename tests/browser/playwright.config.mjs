@@ -88,6 +88,8 @@ export default defineConfig({
     previewProject("ios-async", 8035),
     previewProject("ios-async", 8036, { exported: true }),
     previewProject("ios-task-lifecycle", 8037),
+    previewProject("ios-timeline-view", 8961),
+    previewProject("ios-timeline-view", 8962, { exported: true }),
     previewProject("ios-task-lifecycle", 8038, { exported: true }),
     previewProject("ios-fonts", 8028, process.platform === "darwin" ? { target: "FontPreview" } : {}),
     previewProject("ios-fonts", 8029, { exported: true }),

@@ -171,6 +171,8 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run exam
 
 SwiftUI `.onAppear` and `.onDisappear` follow mounted views, including pages covered by navigation. A view's `.task` starts on appearance and is cancelled on disappearance. Use `.task(id:)` to cancel and restart it when an `Equatable` request changes. [Apple SwiftUI task](https://developer.apple.com/documentation/swiftui/view/task%28id%3Aname%3Apriority%3Afile%3Aline%3A_%3A%29)
 
+`TimelineView` supports periodic, explicit, every-minute, and pausable animation schedules. The preview updates from scheduled dates while the view is mounted and visible. [Timeline preview](examples/ios-timeline-view/TimelineApp.swift)
+
 SwiftUI previews recognize `TapGesture`, `SpatialTapGesture`, `LongPressGesture`, and `DragGesture`, including tap counts, press duration and movement tolerance, and local or global gesture positions. Use `MagnifyGesture` and `RotateGesture` with two touch points. The corresponding legacy magnification and rotation gestures also work. `.simultaneousGesture` can observe a gesture alongside a view action, and `.highPriorityGesture` can consume a pointer interaction before the underlying button. `@GestureState` with `.updating` resets temporary values when the gesture ends or is cancelled. [Gestures preview](examples/ios-gestures/GesturesApp.swift)
 
 Drag a view with `.gesture(DragGesture())` to receive positions and translation through `.onChanged` and `.onEnded`. Touch users can still scroll vertically. The preview gives the drag value a browser-derived velocity and position estimate. `.onChange(of:)` observes value changes while a view is mounted, and changing a view's `.id` resets its state. [Drag preview](examples/ios-drag/DragApp.swift)
