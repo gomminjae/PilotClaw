@@ -861,6 +861,12 @@ private struct Render {
         case let shape as any PreviewShape:
             return .shape(id: id(for: identity), spec: shape.previewShape,
                           rgba: shape.previewFill?.previewRGBA, stroke: shape.previewStroke)
+        case let surface as any PreviewSurface:
+            let child = try render(surface.surfaceContent, at: childPath, enabled: enabled, typography: typography)
+            guard let style = surface.surfaceStyle else { return child }
+            let shape = (surface.surfaceShape as? any PreviewPrimitiveShape)?.previewShape ?? ShapeSpec()
+            return .surface(id: id(for: identity), shape: shape, style: style,
+                            edges: surface.surfaceEdges.previewEdgeNames, child: child)
         case let modifier as any PreviewContentShape:
             guard let spec = modifier.interactionShape else {
                 throw UnsupportedView(name: "contentShape requires Rectangle, Circle, or RoundedRectangle")

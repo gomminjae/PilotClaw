@@ -27,6 +27,7 @@ package indirect enum Element: Encodable {
     case color(id: UInt32, rgba: [UInt8])
     case foreground(rgba: [UInt8], child: Element)
     case background(id: UInt32, rgba: [UInt8], child: Element)
+    case surface(id: UInt32, shape: ShapeSpec, style: SurfaceStyle, edges: [String], child: Element)
     case text(id: UInt32, label: String, ink: [UInt8]? = nil, font: FontSpec? = nil, layout: TextLayoutSpec? = nil, spans: [TextSpan]? = nil)
     case progress(id: UInt32, fraction: Double?, child: Element)
     case progressIndicator(id: UInt32, diameter: Double?, fraction: Double?, rgba: [UInt8])
@@ -59,6 +60,11 @@ package indirect enum Element: Encodable {
     case positioned(width: Double, height: Double, children: [PositionedElement])
     case uiView(id: UInt32, width: Double, height: Double, flexible: Bool, child: Element)
     case webView(id: UInt32, document: WebDocument)
+}
+
+package enum SurfaceStyle: Encodable {
+    case material(rgba: [UInt8])
+    case glass(dark: Bool, clear: Bool, tint: [UInt8]?)
 }
 
 package enum ButtonChrome: String, Encodable {

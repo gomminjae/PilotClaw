@@ -12,8 +12,9 @@ use serde::Deserialize;
 
 use crate::{
     AccessibilityGrouping, AccessibilityTraits, Bounds, HitRegion, HostedViewLayout, Node,
-    PaintEvent, PaintGroup, PaintShape, PickerInput, PlacedGeometry, ProgressIndicator, Role,
-    Scene, ShapeSpec, SliderRange, StrokeSpec, TextInputOptions, UIViewProposal,
+    PaintEvent, PaintGroup, PaintShape, PaintSurface, PickerInput, PlacedGeometry,
+    ProgressIndicator, Role, Scene, ShapeSpec, SliderRange, StrokeSpec, SurfaceStyle,
+    TextInputOptions, UIViewProposal,
     canvas::CanvasCommand,
     motion::{AnimationScope, AnimationSpec, OpacityGroup, TransitionGroup, TransitionSpec},
     raster::ImageResources,
@@ -136,6 +137,13 @@ enum Element {
     Background {
         id: u32,
         rgba: [u8; 4],
+        child: Box<Element>,
+    },
+    Surface {
+        id: u32,
+        shape: ShapeSpec,
+        style: SurfaceStyle,
+        edges: Vec<Edge>,
         child: Box<Element>,
     },
     Frame {
@@ -436,6 +444,11 @@ enum Content<'a> {
     },
     PresentationAnchor(u32, Box<Layout<'a>>),
     Group(Vec<(f64, f64, Layout<'a>)>),
+    Surface {
+        node: Node,
+        edges: Vec<Edge>,
+        child: Box<Layout<'a>>,
+    },
     IgnoresSafeArea {
         container: bool,
         keyboard: bool,
@@ -556,6 +569,7 @@ impl Element {
             Self::Divider { .. } => true,
             Self::Foreground { child, .. }
             | Self::Background { child, .. }
+            | Self::Surface { child, .. }
             | Self::Clip { child, .. }
             | Self::Accessibility { child, .. }
             | Self::ContentShape { child, .. }
@@ -853,6 +867,27 @@ impl Element {
                     width,
                     height,
                     content: Content::Group(vec![(0.0, 0.0, background), (0.0, 0.0, child)]),
+                }
+            }
+            Self::Surface {
+                id,
+                shape,
+                style,
+                edges,
+                child,
+            } => {
+                let mut node = decoration(id, [0; 4]);
+                node.surface = Some(PaintSurface { shape, style });
+                node.hit_testing_disabled = true;
+                let child = child.measure(proposal)?;
+                Layout {
+                    width: child.width,
+                    height: child.height,
+                    content: Content::Surface {
+                        node,
+                        edges,
+                        child: Box::new(child),
+                    },
                 }
             }
             Self::Frame { spec, child } => {
@@ -1746,6 +1781,7 @@ impl Element {
             }
             Self::Foreground { child, .. }
             | Self::Background { child, .. }
+            | Self::Surface { child, .. }
             | Self::Clip { child, .. }
             | Self::AccessibilityLabel { child, .. }
             | Self::Accessibility { child, .. }
@@ -2053,6 +2089,7 @@ fn stack_gaps(children: &[Element], spacing: Option<f64>) -> impl Iterator<Item 
             while let Element::Offset { child: content, .. }
             | Element::Transition { child: content, .. }
             | Element::Opacity { child: content, .. }
+            | Element::Surface { child: content, .. }
             | Element::AnimationScope { child: content, .. }
             | Element::AccessibilityLabel { child: content, .. }
             | Element::Accessibility { child: content, .. }
@@ -2311,6 +2348,7 @@ impl Layout<'_> {
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
             | Content::PresentationAnchor(_, child)
+            | Content::Surface { child, .. }
             | Content::Clip { child, .. }
             | Content::Gesture { child, .. } => child.collect_hit_regions(left, top, regions),
             Content::Button {
@@ -2342,6 +2380,7 @@ impl Layout<'_> {
             | Content::AnimationScope(_, child)
             | Content::Opacity(_, _, child)
             | Content::PresentationAnchor(_, child)
+            | Content::Surface { child, .. }
             | Content::Clip { child, .. }
             | Content::Gesture { child, .. } => child.hit_testing_disabled(),
             Content::Group(children) if children.len() == 1 => children[0].2.hit_testing_disabled(),
@@ -2373,6 +2412,26 @@ impl Layout<'_> {
                     label.bottom += top;
                 }
                 scene.nodes.push(node);
+            }
+            Content::Surface {
+                mut node,
+                edges,
+                child,
+            } => {
+                if has_area {
+                    let (_, expansion) = safe_area.ignoring(bounds, &edges, true, true);
+                    node.bounds = Bounds {
+                        left: bounds.left - expansion.leading,
+                        top: bounds.top - expansion.top,
+                        right: bounds.right + expansion.trailing,
+                        bottom: bounds.bottom + expansion.bottom,
+                    };
+                    node.scroll_index = scroll_index;
+                    node.scope = placement.scope;
+                    node.opacity_group = placement.opacity;
+                    scene.nodes.push(node);
+                }
+                child.place(left, top, scene, placement)?;
             }
             Content::Gesture { mut node, child } if has_area => {
                 let id = node.id;

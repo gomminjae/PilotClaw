@@ -7,6 +7,15 @@ extension View {
     }
 }
 
+extension Edge.Set {
+    var previewEdgeNames: [String] {
+        let names: [(Edge.Set, String)] = [
+            (.top, "top"), (.leading, "leading"), (.bottom, "bottom"), (.trailing, "trailing"),
+        ]
+        return names.compactMap { contains($0.0) ? $0.1 : nil }
+    }
+}
+
 @MainActor
 protocol PreviewIgnoresSafeArea {
     var previewContent: any View { get }
@@ -17,12 +26,7 @@ protocol PreviewIgnoresSafeArea {
 extension IgnoresSafeAreaView: PreviewIgnoresSafeArea {
     var previewContent: any View { content }
     var previewRegions: SafeAreaRegions { regions }
-    var previewEdges: [String] {
-        let names: [(Edge.Set, String)] = [
-            (.top, "top"), (.leading, "leading"), (.bottom, "bottom"), (.trailing, "trailing"),
-        ]
-        return names.compactMap { edges.contains($0.0) ? $0.1 : nil }
-    }
+    var previewEdges: [String] { edges.previewEdgeNames }
 }
 
 @MainActor
