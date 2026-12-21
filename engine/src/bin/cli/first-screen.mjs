@@ -74,7 +74,7 @@ function stdioImports(native, getMemory) {
 }
 
 const { createTaskScheduler } = await import(pathToFileURL(process.argv[2]));
-const { ephemeralStoreImports } = await import(pathToFileURL(process.argv[4]));
+const { ephemeralPreferenceImports, ephemeralStoreImports } = await import(pathToFileURL(process.argv[4]));
 const scheduler = createTaskScheduler(() => {});
 // The host sends a length, followed by exactly that many bytes for the guest
 // to consume from WASI stdin. EOF (or zero length) ends the layout exchange.
@@ -100,6 +100,7 @@ try {
         pilotclaw_tasks: scheduler.imports,
         pilotclaw_http: { acknowledge() { throw new Error('HTTP streams need the browser preview.'); } },
         pilotclaw_store: ephemeralStoreImports(() => app.exports.memory),
+        pilotclaw_preferences: ephemeralPreferenceImports(() => app.exports.memory),
     });
     wasi.initialize(app);
     app.exports.pilotclaw_app_install_executors();

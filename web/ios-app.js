@@ -314,6 +314,11 @@ export async function loadIOSApp(width, height, engine) {
       document.addEventListener("visibilitychange", requestRefresh);
       window.addEventListener("focus", requestRefresh);
       window.addEventListener("blur", requestRefresh);
+      if (guest.observesPreferences) {
+        window.addEventListener("storage", (event) => {
+          if (guest.observesPreferences(event)) requestRefresh();
+        });
+      }
       window.addEventListener("online", syncConnectivity);
       window.addEventListener("offline", syncConnectivity);
       syncConnectivity();
