@@ -42,8 +42,9 @@ package indirect enum Element: Encodable {
     case spacer(minLength: Int?)
     case divider(id: UInt32, thickness: Double, rgba: [UInt8])
     case toggle(id: UInt32, label: String, checked: Bool, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil)
-    case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil, font: FontSpec? = nil, secure: Bool? = nil, input: TextInputOptions? = nil)
-    case textEditor(id: UInt32, value: String, enabled: Bool)
+    case textField(id: UInt32, label: String, value: String, enabled: Bool, accessibilityLabel: String? = nil,
+                   font: FontSpec? = nil, secure: Bool? = nil, input: TextInputOptions? = nil, inputFocus: InputFocus? = nil)
+    case textEditor(id: UInt32, value: String, enabled: Bool, inputFocus: InputFocus? = nil)
     case picker(id: UInt32, label: String, options: [String], selected: Int, enabled: Bool)
     case slider(id: UInt32, range: SliderRange, enabled: Bool, accessibilityLabel: String?, native: Bool? = nil,
                 tint: [UInt8]? = nil)
@@ -281,10 +282,21 @@ package struct PositionedElement: Encodable {
 package enum Control {
     case tap(@MainActor () -> Void)
     case edit(@MainActor (String) -> Void)
+    case focus(@MainActor (Bool) -> Void)
     case slider(@MainActor (SliderEvent) -> Void)
     case scroll(@MainActor (UInt32, CGPoint, Bool) -> Bool)
     case gesture(@MainActor (GestureEvent) -> Void)
     case web(@MainActor (WebEvent) -> Void)
+}
+
+package struct InputFocus: Encodable {
+    let id: UInt32
+    let focused: Bool
+
+    package init(id: UInt32, focused: Bool) {
+        self.id = id
+        self.focused = focused
+    }
 }
 
 package struct SliderRange: Encodable {
@@ -757,6 +769,7 @@ package enum Preview {
     private static var render: (@MainActor (CGSize) throws -> Screen)?
     fileprivate static var viewport = CGSize.zero
     fileprivate static var controls: [UInt32: Control] = [:]
+    fileprivate static var focusedInput: (id: UInt32, update: @MainActor (Bool) -> Void)?
     private static var lastPublished: Data?
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -769,6 +782,7 @@ package enum Preview {
         embedded = [:]
         self.render = render
         controls = [:]
+        focusedInput = nil
         uiViewProposals = [:]
         geometry = [:]
         hostedViewLayouts = []
@@ -1023,6 +1037,28 @@ public func editApp(_ id: UInt32, _ length: Int32) -> Int32 {
         }
     }
 }
+
+@c(pilotclaw_app_focus_input)
+public func focusInputApp(_ id: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        if Preview.focusedInput?.id == id { return 0 }
+        if let previous = Preview.focusedInput {
+            // The field can disappear from the new tree before the browser reports its blur.
+            if case .focus(let update) = Preview.controls[previous.id] {
+                update(false)
+            } else {
+                previous.update(false)
+            }
+        }
+        Preview.focusedInput = nil
+        if case .focus(let update) = Preview.controls[id] {
+            update(true)
+            Preview.focusedInput = (id, update)
+        }
+        return Preview.publish(onlyIfChanged: true)
+    }
+}
+
 func readInput(length: Int) throws -> Data? {
     var bytes = Data()
     while bytes.count < length {

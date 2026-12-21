@@ -1107,6 +1107,8 @@ let package = Package(
                 "-Xlinker",
                 "--export=pilotclaw_app_edit",
                 "-Xlinker",
+                "--export=pilotclaw_app_focus_input",
+                "-Xlinker",
                 "--export=pilotclaw_app_slider",
                 "-Xlinker",
                 "--export=pilotclaw_app_gesture",

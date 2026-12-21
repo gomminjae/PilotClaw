@@ -20,6 +20,7 @@ PATCHES = tuple(IOS / "patches" / name for name in (
     "swiftopenui-image-rendering-mode.patch",
     "swiftopenui-button-role.patch",
     "swiftopenui-navigation-chrome.patch",
+    "swiftopenui-focus-state.patch",
 ))
 
 

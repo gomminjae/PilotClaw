@@ -469,6 +469,8 @@ pub struct Node {
     secure: bool,
     #[serde(rename = "textInput", default, skip_serializing_if = "Option::is_none")]
     text_input: Option<TextInputOptions>,
+    #[serde(rename = "inputFocus", skip_serializing_if = "Option::is_none")]
+    input_focus: Option<InputFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -493,6 +495,12 @@ pub struct Node {
     shape: Option<PaintShape>,
     #[serde(skip)]
     progress_indicator: Option<ProgressIndicator>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct InputFocus {
+    id: u32,
+    focused: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -855,6 +863,7 @@ impl Node {
             value: None,
             secure: false,
             text_input: None,
+            input_focus: None,
             options: None,
             range: None,
             native: false,
