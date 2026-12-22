@@ -60,6 +60,21 @@ def github_raw_url(link):
     return "https://raw.githubusercontent.com/" + "/".join(quote(part, safe="") for part in parts)
 
 
+def github_repo_url(link):
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        url = None
+    if url and url.scheme == "https" and url.netloc.lower() == "github.com":
+        match = re.fullmatch(r"/([a-zA-Z0-9-]+)/([a-zA-Z0-9_.-]+)/?", url.path)
+        if match:
+            owner, repo = match.groups()
+            repo = repo.removesuffix(".git")
+            if repo not in ("", ".", ".."):
+                return f"https://github.com/{owner}/{repo}.git"
+    raise PreviewError("Enter an HTTPS URL for a public GitHub repository, such as https://github.com/owner/repo.")
+
+
 def swift_source(value):
     source = value.strip()
     if source.startswith(("https://", "http://")):
@@ -140,12 +155,12 @@ def expo_project(value):
     raise PreviewError("Enter the path to a local Expo project folder containing package.json.")
 
 
-def run_expo(project, arguments, timeout):
+def run_project_command(command, project, timeout, description, env):
     try:
         result = subprocess.run(
-            ["node", str(EXPO_CLI), *arguments],
+            command,
             cwd=project,
-            env={**os.environ, "CI": "1", "NODE_ENV": "production"},
+            env={**os.environ, **env},
             capture_output=True,
             text=True,
             errors="replace",
@@ -153,13 +168,22 @@ def run_expo(project, arguments, timeout):
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise PreviewError("The Expo build timed out. Try building again.") from None
+        raise PreviewError(f"{description} timed out. Try building again.") from None
     except FileNotFoundError:
-        raise PreviewError("Install Node.js and make sure node is on the studio's PATH.") from None
+        program = command[0]
+        requirement = "Node.js" if program in ("node", "npm") else program
+        raise PreviewError(f"Install {requirement} and make sure {program} is on the studio's PATH.") from None
     if result.returncode:
         logs = (result.stdout + result.stderr).strip()
-        raise PreviewError(logs[-10000:] or "Expo could not build this project for the web.")
+        raise PreviewError(f"{description} failed.\n{logs[-10000:]}".strip())
     return result.stdout
+
+
+def run_expo(project, arguments, timeout):
+    return run_project_command(
+        ["node", str(EXPO_CLI), *arguments], project, timeout, "Expo",
+        {"CI": "1", "NODE_ENV": "production"},
+    )
 
 
 def configure_expo(project, base_path):
@@ -181,21 +205,10 @@ def configure_expo(project, base_path):
     (project / "app.config.json").write_text(json.dumps({"expo": config}), encoding="utf-8")
 
 
-def export_expo(project, destination, base_path):
+def publish_expo(staged_project, destination, base_path):
     try:
-        with tempfile.TemporaryDirectory(prefix="inlay-expo-project-") as scratch, \
-                tempfile.TemporaryDirectory(prefix=".inlay-expo-", dir=destination.parent) as staging:
-            scratch = Path(scratch).resolve()
-            staged_project = scratch / project.name
+        with tempfile.TemporaryDirectory(prefix=".inlay-expo-", dir=destination.parent) as staging:
             staged_export = Path(staging).resolve() / "web"
-            excluded = {scratch, staged_export.parent, destination.parent} - {project}
-
-            def ignore(directory, names):
-                return {".git", ".expo"}.intersection(names) | {
-                    path.name for path in excluded if path.parent == Path(directory)
-                }
-
-            shutil.copytree(project, staged_project, symlinks=True, ignore=ignore)
             configure_expo(staged_project, base_path)
             run_expo(
                 staged_project,
@@ -208,6 +221,56 @@ def export_expo(project, destination, base_path):
             staged_export.rename(destination)
     except OSError as error:
         raise PreviewError(f"Could not stage the Expo preview. {error}") from error
+
+
+def export_expo(project, destination, base_path):
+    try:
+        with tempfile.TemporaryDirectory(prefix="inlay-expo-project-") as scratch:
+            scratch = Path(scratch).resolve()
+            staged_project = scratch / project.name
+            excluded = {scratch, destination.parent} - {project}
+
+            def ignore(directory, names):
+                return {".git", ".expo"}.intersection(names) | {
+                    path.name for path in excluded if path.parent == Path(directory)
+                }
+
+            shutil.copytree(project, staged_project, symlinks=True, ignore=ignore)
+            publish_expo(staged_project, destination, base_path)
+    except OSError as error:
+        raise PreviewError(f"Could not copy the Expo project. {error}") from error
+
+
+def export_github_expo(link, destination, base_path):
+    url = github_repo_url(link)
+    with tempfile.TemporaryDirectory(prefix="inlay-expo-github-") as scratch:
+        root = Path(scratch)
+        project = root / "app"
+        run_project_command(
+            [
+                "git", "-c", "credential.helper=", "-c", f"core.hooksPath={os.devnull}",
+                "clone", "--depth", "1", "--no-tags", "--template=", "--", url, str(project),
+            ],
+            root,
+            120,
+            "GitHub checkout",
+            {
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_ASKPASS": "",
+                "SSH_ASKPASS": "",
+            },
+        )
+        if not (project / "package.json").is_file() or not any(
+            (project / lockfile).is_file() for lockfile in ("package-lock.json", "npm-shrinkwrap.json")
+        ):
+            raise PreviewError("Use an Expo repository with package.json and an npm lockfile at its root.")
+        run_project_command(
+            ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+            project, 300, "Expo dependency installation", {"CI": "1"},
+        )
+        publish_expo(expo_project(str(project)), destination, base_path)
 
 
 class PreviewFiles(SimpleHTTPRequestHandler):
@@ -295,7 +358,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             if kind not in ("swift", "expo") or not isinstance(value, str):
                 raise ValueError()
         except ValueError:
-            self.reply(400, error="Enter Swift source under 256 KB, a public GitHub .swift link, or a local Expo project folder.")
+            self.reply(400, error="Enter Swift source under 256 KB, a GitHub link, or an Expo project folder.")
             return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="A preview is building. Try again when it finishes.")
@@ -307,7 +370,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 path = f"{preview_id}/"
                 base_path = self.mount_path + preview_id
                 preview_url = self.preview_origin + base_path[1:] + "/"
-                export_expo(expo_project(value), destination, base_path)
+                value = value.strip()
+                if value.startswith(("http://", "https://")):
+                    export_github_expo(value, destination, base_path)
+                else:
+                    export_expo(expo_project(value), destination, base_path)
             else:
                 path = f"{preview_id}/index.html"
                 preview_url = self.preview_origin + path
