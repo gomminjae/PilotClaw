@@ -32,7 +32,7 @@ extension UITableViewDelegate {
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {}
 }
 
-open class UITableViewCell: UIView {
+open class UITableViewCell: UIView, PreviewSelectableCell {
     public enum CellStyle: Int { case `default`, subtitle = 3 }
     public enum SelectionStyle: Int { case none, `default` = 3 }
     public enum SeparatorStyle: Int { case none, singleLine }
@@ -120,7 +120,15 @@ open class UITableViewCell: UIView {
         return (table, displayedIndexPath)
     }
 
-    var previewRowLabel: String? {
+    func previewTap() -> (label: String, action: @MainActor () -> Void)? {
+        guard let (table, indexPath) = previewSelection else { return nil }
+        return (previewRowLabel ?? "Row \(indexPath.row + 1)", { [weak self, weak table] in
+            guard let self else { return }
+            table?.selectPreviewCell(self, at: indexPath)
+        })
+    }
+
+    private var previewRowLabel: String? {
         let title = [textLabel?.text, detailTextLabel?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return accessibilityLabel ?? (title.isEmpty ? nil : title)
     }
@@ -287,13 +295,7 @@ open class UITableView: UIScrollView {
         tableDelegate?.tableView(self, didSelectRowAt: selection)
     }
 
-    @discardableResult
-    override package func recordScrollOffset(_ offset: CGPoint, revision: UInt32,
-                                             programmatic: Bool, finished: Bool) -> Bool {
-        let previous = contentOffset
-        let notified = super.recordScrollOffset(offset, revision: revision, programmatic: programmatic, finished: finished)
-        return notified || previous != contentOffset
-    }
+    override var updatesPreviewOnScroll: Bool { true }
 
     open override func layoutSubviews() {
         super.layoutSubviews()

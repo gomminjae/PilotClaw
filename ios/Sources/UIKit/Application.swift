@@ -279,6 +279,11 @@ package protocol PreviewEmbeddedView: AnyObject {
     func previewContent(size: CGSize, enabled: Bool) throws -> (Element, [UInt32: Control])
 }
 
+@MainActor
+protocol PreviewSelectableCell: AnyObject {
+    func previewTap() -> (label: String, action: @MainActor () -> Void)?
+}
+
 extension UIView {
     package func previewTree(
         size: CGSize, enabled: Bool, origin: CGPoint = .zero, excluding: Set<ObjectIdentifier> = []
@@ -342,14 +347,10 @@ private struct WindowSnapshot {
                     : Element.fill(id: id, rgba: color.rgba)
                 elements.append(PositionedElement(frame: frame, element: fill))
             }
-            if enabled, let cell = view as? UITableViewCell, let (table, indexPath) = cell.previewSelection {
-                let id = Self.id(for: &cell.previewContentID)
-                controls[id] = .tap { [weak table, weak cell] in
-                    guard let cell else { return }
-                    table?.selectPreviewCell(cell, at: indexPath)
-                }
-                let hitArea = Element.button(id: id, label: "", enabled: true,
-                                             accessibilityLabel: cell.previewRowLabel ?? "Row \(indexPath.row + 1)", plain: true)
+            if enabled, let cell = view as? any PreviewSelectableCell, let tap = cell.previewTap() {
+                let id = Self.id(for: &view.previewContentID)
+                controls[id] = .tap(tap.action)
+                let hitArea = Element.button(id: id, label: "", enabled: true, accessibilityLabel: tap.label, plain: true)
                 elements.append(PositionedElement(frame: frame, element: hitArea))
             }
             if let hosted = view as? any PreviewEmbeddedView {

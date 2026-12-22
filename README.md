@@ -390,6 +390,8 @@ Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The bro
 
 Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. The preview requests and reuses cells as rows enter the viewport. Use `UITableViewDelegate` to handle selection and `reloadData()` after replacing the data. It also supports `scrollToRow(at:at:animated:)`. Run `pilotclaw run examples/uikit-table-view` to try [the table preview](examples/uikit-table-view/TableApp.swift).
 
+Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horizontal or vertical scrolling. `UICollectionView` requests and reuses visible items through its data source, supports item selection, and can scroll to an index path. Run `pilotclaw run examples/uikit-collection-view` to try [the grid example](examples/uikit-collection-view/CollectionApp.swift).
+
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
 ```sh
