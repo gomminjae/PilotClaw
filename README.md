@@ -1,18 +1,26 @@
 # Inlay
 
-Inlay compiles SwiftUI and UIKit app source to WebAssembly and previews it in a browser. Rust lays out the view tree, renders it with WebGPU, and maps pointer coordinates to Swift controls.
+**Interactive SwiftUI and UIKit previews for the web.**
+
+Paste Swift code or a public GitHub Swift file URL, try the app in your browser, and embed it in a blog post or documentation page.
+
+![Inlay studio with Swift source on the left and a running trail card on the right](docs/images/inlay-studio.png)
+
+[Start the studio](#build-an-interactive-preview) · [Embed a preview](#embed-a-uikit-preview) · [Check app compatibility](#check-app-compatibility)
 
 ## Build an interactive preview
 
-Run the preview studio from your checkout with the [preview toolchain](#prerequisites) on your PATH. GitHub file import uses `curl`.
+With the [preview toolchain](#prerequisites) installed, clone Inlay and start the studio.
 
 ```sh
+git clone https://github.com/gomminjae/inlay.git
+cd inlay
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio
 ```
 
-Open the example, paste a SwiftUI `ContentView` or a Swift file with an app entry point, or paste the URL of a public GitHub `.swift` file. Build the preview, try it on the right, then copy the iframe code. The studio exports each build into its own directory beneath `dist/previews`. The authoring server and its interactive previews bind to separate local ports.
-
-To publish on a static host, build with the HTTPS URL at which you'll serve the entire output directory. Then upload that directory to the configured host. The studio generates embed code using that URL.
+1. **Paste** a SwiftUI `ContentView`, a Swift file with an app entry point, or a public GitHub `.swift` file URL. The included example is ready to build. GitHub imports use `curl`.
+2. **Build preview** and try the running app. The studio writes each standalone build to its own folder in `dist/previews` and serves previews on a separate local port from the editor.
+3. **Copy embed code** to insert the preview in an HTML page. For a public embed, set the HTTPS URL where you will host the exports, then upload the entire output directory.
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
@@ -502,6 +510,10 @@ Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view
 The importer handles one initial `UIViewController` with `UIView` and single-line `UILabel` subviews, explicit frames, sRGB colors, system font sizes and weights, and positional and size constraints. It supports safe-area anchors, priorities, and numeric dimension multipliers. Unsupported features such as custom classes, outlets, actions, and segues stop preparation with a diagnostic naming the storyboard element or connection.
 
 ## Embed a UIKit preview
+
+An exported preview stays interactive inside its host page. This screenshot shows a SwiftUI trail card in a sample article after clicking **Save trail**.
+
+![A sample article with a live Inlay trail card embedded next to the route description](docs/images/inlay-embed.png)
 
 With the same toolchain as `run`, export the guest list to a new or empty directory of your choice.
 
