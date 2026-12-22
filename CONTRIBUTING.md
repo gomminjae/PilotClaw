@@ -1,4 +1,4 @@
-# Contributing to PilotClaw
+# Contributing to Inlay
 
 ## Commit and PR titles
 

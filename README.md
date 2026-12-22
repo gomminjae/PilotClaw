@@ -1,6 +1,25 @@
-# PilotClaw
+# Inlay
 
-PilotClaw compiles SwiftUI and UIKit app source to WebAssembly and previews it in a browser. Rust lays out the view tree, renders it with WebGPU, and maps pointer coordinates to Swift controls.
+Inlay compiles SwiftUI and UIKit app source to WebAssembly and previews it in a browser. Rust lays out the view tree, renders it with WebGPU, and maps pointer coordinates to Swift controls.
+
+## Build an interactive preview
+
+Run the preview studio from your checkout with the [preview toolchain](#prerequisites) on your PATH. GitHub file import uses `curl`.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio
+```
+
+Open the example, paste a SwiftUI `ContentView` or a Swift file with an app entry point, or paste the URL of a public GitHub `.swift` file. Build the preview, try it on the right, then copy the iframe code. The studio exports each build into its own directory beneath `dist/previews`. The authoring server and its interactive previews bind to separate local ports.
+
+To publish on a static host, build with the HTTPS URL at which you'll serve the entire output directory. Then upload that directory to the configured host. The studio generates embed code using that URL.
+
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
+  studio --output ./dist/previews --base-url https://previews.example.com/apps/
+```
+
+See the [static hosting requirements](#embed-a-uikit-preview) for WebAssembly serving and iframe settings.
 
 ## UIKit guest list quickstart
 
@@ -28,44 +47,47 @@ cargo install --locked wasm-bindgen-cli --version 0.2.130
 Run this command from the root of your checkout.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-guests
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/uikit-guests
 ```
 
 Leave the command running and open <http://127.0.0.1:8000/?app=ios>. Enter **Ada** in **Guest name**, turn on **Confirmed**, and click **Add guest**. The counter changes from **Guests: 0** to **Guests: 1**, and the name and confirmation fields reset. Press Ctrl+C in the terminal to stop the server.
 
 ## Run an iOS preview
 
+The `pilotclaw` command is also available for existing scripts.
+
 | Command | When to use it |
 | --- | --- |
 | `run <source> [port]` | Build and serve an interactive preview on `127.0.0.1`. |
 | `compat <source> --json` | Compile for Wasm, mount the first screen, and check its layout. See [Check app compatibility](#check-app-compatibility). |
+| `studio` | Paste Swift code or a GitHub file URL and build a preview with copyable embed code. |
 | `export <source> <output-directory>` | Package a static preview for hosting and embedding in a blog. See [Embed a UIKit preview](#embed-a-uikit-preview). |
 
 Each `run` serves its own build from a temporary directory. It defaults to port `8000`. Pass a different port after the source path to run another preview. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.
 
-Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. PilotClaw stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
+Pass a Swift file, a directory containing the app's Swift sources, or a SwiftPM package with one executable target and no target dependencies or resources. Inlay stages the sources for the Wasm build and resolves `import SwiftUI` and `import UIKit` using the compatibility modules in `ios/`.
 
-On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when the Xcode selected by `xcode-select` or `DEVELOPER_DIR` provides `FoundationMacros` and `swift-plugin-server`. Try the [filtering example](examples/ios-foundation-macros/FoundationMacrosApp.swift) with `pilotclaw run examples/ios-foundation-macros`. Ordinary Wasm previews can run without Xcode.
+On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when the Xcode selected by `xcode-select` or `DEVELOPER_DIR` provides `FoundationMacros` and `swift-plugin-server`. Try the [filtering example](examples/ios-foundation-macros/FoundationMacrosApp.swift) with `inlay run examples/ios-foundation-macros`. Ordinary Wasm previews can run without Xcode.
 
 ### Xcode projects
 
 On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   run examples/xcode-preview/TargetPreview.xcodeproj 8012 --target TargetPreview
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   compat examples/xcode-preview/TargetPreview.xcodeproj --target TargetPreview --json
 ```
 
 Open <http://127.0.0.1:8012/?app=ios> to see **Xcode target preview**. Both app targets share the same source folder. Each preview uses the Swift files in its target's Compile Sources phase.
 
-Use an application target with a programmatic first screen. PilotClaw reads explicit Compile Sources entries and automatically discovers Swift files in the target's synchronized folders. Local Swift framework and library targets build under their Xcode module names. PilotClaw follows Target Dependencies, explicit Xcode product references, and linked products from the projects in the selected workspace. Workspace project and source paths must stay inside the directory containing the workspace. Compatibility diagnostics identify unsupported scripts, binary frameworks, unresolved targets, and Swift package products. Copy Bundle Resources supports asset catalogs and OpenType fonts on the application target.
+Use an application target with a programmatic first screen. Inlay reads explicit Compile Sources entries and automatically discovers Swift files in the target's synchronized folders. Local Swift framework and library targets build under their Xcode module names. Inlay follows Target Dependencies, explicit Xcode product references, and linked products from the projects in the selected workspace. Workspace project and source paths must stay inside the directory containing the workspace. Compatibility diagnostics identify unsupported scripts, binary frameworks, unresolved targets, and Swift package products. Copy Bundle Resources supports asset catalogs and OpenType fonts on the application target.
 
-Xcode synchronized folders support nested Swift files, app asset catalogs and fonts, and target membership exclusions. Use explicit build phases for other supported resources. PilotClaw reports unsupported entries, build-phase exceptions, and file-specific settings during source discovery.
+Xcode synchronized folders support nested Swift files, app asset catalogs and fonts, and target membership exclusions. Use explicit build phases for other supported resources. Inlay reports unsupported entries, build-phase exceptions, and file-specific settings during source discovery.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   run examples/xcode-synchronized/SynchronizedPreview.xcodeproj 8025 --target SynchronizedPreview
 ```
 
@@ -74,29 +96,29 @@ Open <http://127.0.0.1:8025/?app=ios> and click **Tap** to increment the counter
 The [dependency preview](examples/xcode-dependencies/DependencyPreview.xcodeproj/project.pbxproj) builds a SwiftUI app through two local Swift frameworks.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   run examples/xcode-dependencies/DependencyPreview.xcodeproj 8026 --target DependencyPreview
 ```
 
 The workspace example uses the same dependencies from a separate application project.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   run examples/xcode-dependencies/DependencyPreview.xcworkspace 8027 --target WorkspacePreview
 ```
 
-Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. PilotClaw honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
+Use `Image("PreviewArt/Badge")` to load a PNG, JPEG, or single-page PDF image set from an asset catalog in the selected target's Copy Bundle Resources phase. Inlay honors group namespaces and selects iPhone Any Appearance assets, falling back to Universal. Both `run` and `export` include the available 1x, 2x, and 3x variants for that idiom. The preview selects the smallest available scale that meets the display density, or uses the highest available scale, and loads it when a view references it. Single-page PDFs render to 3x textures with their original point size and transparency. SVG and appearance-specific variants require further support. [Apple image set format](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/ImageSetType.html) · [Apple asset groups](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/GroupType.html)
 
-PilotClaw reports native iOS SDK frameworks and libraries from Link Binary With Libraries on stderr and omits those declarations from the Wasm link. The guest Swift compiler and linker still check the imports and symbols used by the staged source. `compat --json` keeps its report on stdout.
+Inlay reports native iOS SDK frameworks and libraries from Link Binary With Libraries on stderr and omits those declarations from the Wasm link. The guest Swift compiler and linker still check the imports and symbols used by the staged source. `compat --json` keeps its report on stdout.
 
-Project Swift macros use a macOS tool target with `SDKROOT = macosx` and a declared dependency reachable from the consumer. Add `-load-plugin-executable $(BUILT_PRODUCTS_DIR)/Tool#Module` to that consumer's `OTHER_SWIFT_FLAGS`. PilotClaw stages Swift sources for the tool and its Swift-only macOS library dependencies, builds them with the selected Swift toolchain and the Xcode macOS SDK, and passes the executable to the WASI compiler for that consumer. It recognizes Tuist's generated macro copy phase when its commands and paths match the declared tool. A prebuilt macOS executable can also be declared with an absolute path or a `$(SRCROOT)/...` path inside the Xcode input directory. This is useful for tools that depend on mixed-language libraries or build steps outside the source importer.
+Project Swift macros use a macOS tool target with `SDKROOT = macosx` and a declared dependency reachable from the consumer. Add `-load-plugin-executable $(BUILT_PRODUCTS_DIR)/Tool#Module` to that consumer's `OTHER_SWIFT_FLAGS`. Inlay stages Swift sources for the tool and its Swift-only macOS library dependencies, builds them with the selected Swift toolchain and the Xcode macOS SDK, and passes the executable to the WASI compiler for that consumer. It recognizes Tuist's generated macro copy phase when its commands and paths match the declared tool. A prebuilt macOS executable can also be declared with an absolute path or a `$(SRCROOT)/...` path inside the Xcode input directory. This is useful for tools that depend on mixed-language libraries or build steps outside the source importer.
 
 ### SwiftUI
 
 On macOS with an Xcode installation that ships `PreviewsMacros`, ordinary WASI app builds expand named and unnamed SwiftUI `#Preview` declarations using the selected Xcode's host plug-in. Each generated registry factory returns a main-actor preview whose name and view are available through `name` and `makeView()`. The browser starts the app's normal `@main` entry point. [SwiftUI preview macro example](examples/ios-preview-macro/PreviewMacroApp.swift)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-checklist
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-checklist
 ```
 
 Open <http://127.0.0.1:8000/?app=ios>. The checklist demonstrates text input, toggling, conditional views with retained state, and a scrollable packing list.
@@ -112,7 +134,7 @@ Use `.keyboardType(_:)` and `.submitLabel(_:)` to provide browser keyboard hints
 SwiftUI previews support fixed and flexible frames, stack alignment and `Spacer`. Put a frame inside a button label to size the visible control. For an interactive preview at a different logical size, append `width` and `height` to the preview URL, for example `/?app=ios&width=560&height=240`.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-layout 8017
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-layout 8017
 ```
 
 In a `GeometryReader` builder, `proxy.size` is the reader's laid-out size in points. The reader takes the proposed length on each finite axis and uses a 10-point ideal length on an unspecified axis, such as the scrolling axis inside a `ScrollView`. Its content starts at the top-leading corner. `frame(in: .local)` uses a zero origin. `frame(in: .global)` uses the preview's origin and includes ancestor placement and scroll offsets.
@@ -124,13 +146,13 @@ Use `.ignoresSafeArea` or `.edgesIgnoringSafeArea` to extend content into select
 For a standalone preview, place PNG and JPEG files under `Resources/` in the app source directory. Use `Image("cover")` for an unambiguous asset name or `Image(resource: "cover.png")` to name a file explicitly. Images use their intrinsic dimensions and preserve transparency. Use `.resizable().frame(width:height:)` when the image should fill a fixed size. Use `.scaledToFit()` to preserve its proportions inside a different-sized frame. The image resources ship with both `run` and `export`.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-images 8014
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-images 8014
 ```
 
 Scroll views can be nested or placed beside each other. Each viewport maintains its own scroll position, clips its content, and keeps browser controls aligned with the rendered views. Navigation restores the active page's scroll positions and focus. Run the nested scroll example and swipe a carousel or scroll the feed.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-scroll 8120
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-scroll 8120
 ```
 
 Open <http://127.0.0.1:8120/?app=ios>. [Nested SwiftUI scroll example](examples/ios-scroll/ScrollApp.swift)
@@ -140,7 +162,7 @@ Each SwiftUI `ScrollView` has a retained UIKit `UIScrollView` in the preview hie
 Use `List { ... }` for a vertically scrolling collection of static and `ForEach` rows. The preview lays out all rows upfront, aligns them to the leading edge, and keeps row state as you scroll. Click a row to increment its counter in the [List preview](examples/ios-list/ListApp.swift).
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-list 8118
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-list 8118
 ```
 
 Open <http://127.0.0.1:8118/?app=ios>.
@@ -154,25 +176,25 @@ Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid m
 The browser skips drawing rows wholly outside the scroll clip while retaining the layout and state of the list or grid.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-grid 8032
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-grid 8032
 ```
 
 Use `AnyLayout` with `HStackLayout` and `VStackLayout` to change axes while retaining child state and focus. The preview reports a compact horizontal size class below 600 logical points and a regular size class at 600 points and above. Set the logical viewport with `?app=ios&width=800&height=560` or override the size class for a subtree with `.environment(\.horizontalSizeClass, ...)`. [Apple AnyLayout](https://developer.apple.com/documentation/swiftui/anylayout)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-adaptive-layout 8046
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-adaptive-layout 8046
 ```
 
 Use `NavigationStack(path:)` with a typed collection or a `NavigationPath`. Register a destination inside the stack with `.navigationDestination(for:)`, then append values in a Swift action or use `NavigationLink(value:)`. Returning to a page keeps its Swift state and its scroll position. Titles, inline and large title modes, the Back button, and the `dismiss` environment action work in the preview. [Apple navigation stack](https://developer.apple.com/documentation/swiftui/understanding-the-navigation-stack)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation 8034
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-navigation 8034
 ```
 
 `NavigationSplitView` displays two or three columns in regular widths and one column at a time in compact widths. Bind a single selection with `List(selection:)` and use value links or tagged rows to update the next column. Use `columnVisibility` to control the regular layout and `preferredCompactColumn` to choose the active compact column. `ToolbarItem` and `ToolbarItemGroup` place actions in the active page's navigation or bottom bar. Use `.searchable(text:placement:prompt:)` for an editable search field backed by your Swift binding. Try the [navigation chrome example](examples/ios-navigation-chrome/NavigationChromeApp.swift) at widths of 390 and 1024 points.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-navigation-chrome 8949
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-navigation-chrome 8949
 ```
 
 Use `TabView(selection:)` with tagged `.tabItem` views or use `Tab` in a `TabView`. The browser tab bar shows text labels, and each tab keeps its Swift state when you switch away. `Picker` supports tagged choices, menu selection and segmented buttons. `TextEditor(text:)` uses a multiline browser text input and supports an explicit accessibility label. Try the [field notes example](examples/ios-app-controls/AppControls.swift) to switch tabs, change the priority, and edit a draft.
@@ -180,7 +202,7 @@ Use `TabView(selection:)` with tagged `.tabItem` views or use `Tab` in a `TabVie
 Swift `Task` jobs run on the browser event loop and can update the preview after an action returns. Suspended jobs can resume after a Swift clock delay, and cancellation is handled by the Swift runtime. The CLI’s first-screen check validates the synchronous mount. [Swift WebAssembly concurrency](https://docs.swift.org/latest/documentation/wasmguide/)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-async 8035
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-async 8035
 ```
 
 SwiftUI `.onAppear` and `.onDisappear` follow mounted views, including pages covered by navigation. A view's `.task` starts on appearance and is cancelled on disappearance. Use `.task(id:)` to cancel and restart it when an `Equatable` request changes. [Apple SwiftUI task](https://developer.apple.com/documentation/swiftui/view/task%28id%3Aname%3Apriority%3Afile%3Aline%3A_%3A%29)
@@ -192,7 +214,7 @@ SwiftUI previews recognize `TapGesture`, `SpatialTapGesture`, `LongPressGesture`
 Drag a view with `.gesture(DragGesture())` to receive positions and translation through `.onChanged` and `.onEnded`. Touch users can still scroll vertically. The preview gives the drag value a browser-derived velocity and position estimate. `.onChange(of:)` observes value changes while a view is mounted, and changing a view's `.id` resets its state. [Drag preview](examples/ios-drag/DragApp.swift)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-task-lifecycle 8037
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-task-lifecycle 8037
 ```
 
 The Wasm preview supports Combine's core publishers through OpenCombine. A SwiftUI `@StateObject` is initialized on first use and retained for the view's identity. `@ObservedObject` and `@EnvironmentObject` can share that model, and its `@Published` properties expose publishers. [Observable model preview](examples/ios-observable/ObservableApp.swift)
@@ -214,7 +236,7 @@ For iOS 26 and later source, `.glassEffect()` draws regular glass in a capsule. 
 Backdrop blur, refraction, and vibrancy are outside the browser renderer's scope. `GlassEffectContainer`, `.glassEffectID`, `.glassEffectUnion`, and `.glassEffectTransition` let the same source compile in the browser, where surfaces render independently without merging or morphing. `.interactive()` keeps the browser surface static. The wrapped view provides hit testing, keyboard focus, and accessibility.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   run examples/ios-material-effects 8955
 ```
 
@@ -227,27 +249,27 @@ Use `Canvas` with solid `GraphicsContext` fills and strokes to draw vector paths
 Use `.offset(x:y:)` or `.offset(CGSize)` to move drawn content and its controls while keeping its original size and position in the parent layout. [Apple offset documentation](https://developer.apple.com/documentation/swiftui/view/offset%28x%3Ay%3A%29)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-offsets 8039
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-offsets 8039
 ```
 
 Use `withAnimation` with a linear, ease-in, ease-out, or ease-in-out curve to animate the geometry of existing views. The canvas, view clip bounds, and input regions advance together. An interrupted movement can animate from the current on-screen position to a new target. [Apple withAnimation documentation](https://developer.apple.com/documentation/swiftui/withanimation%28_%3A_%3A%29)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-animation 8041
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-animation 8041
 ```
 
-Use `.opacity(_:)` to fade a view. PilotClaw composites canvas content in the modified subtree as a layer, and nested layers multiply. Use `withAnimation` or an enclosing `.animation(_:value:)` to interpolate changes. A fully transparent view keeps its layout and accessibility elements and lets pointer events pass through. [Apple opacity documentation](https://developer.apple.com/documentation/swiftui/view/opacity%28_%3A%29)
+Use `.opacity(_:)` to fade a view. Inlay composites canvas content in the modified subtree as a layer, and nested layers multiply. Use `withAnimation` or an enclosing `.animation(_:value:)` to interpolate changes. A fully transparent view keeps its layout and accessibility elements and lets pointer events pass through. [Apple opacity documentation](https://developer.apple.com/documentation/swiftui/view/opacity%28_%3A%29)
 
 SwiftUI browser previews animate insertion and removal with `.transition(.opacity)` and `.transition(.move(edge:))`. Combine them with `.combined(with:)`. Use `withAnimation` or attach `.animation(_:value:)` to a container that remains present when its children change. Removed views leave hit testing and accessibility immediately, while the renderer finishes drawing their transition. [Apple SwiftUI transitions](https://developer.apple.com/documentation/swiftui/anytransition)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-transitions 8134
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-transitions 8134
 ```
 
 An animated update can also change the solid `.fill(Color)` of a retained SwiftUI shape. The preview interpolates the fill and alpha together in Oklab. A new target starts from the onscreen color if the fill is already animating. The same animation scopes and timing curves apply to the fill and the shape's geometry.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-paint-animation 8160
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-paint-animation 8160
 ```
 
 Read the browser's motion preference through `@Environment(\.accessibilityReduceMotion)`. SwiftUI updates when the preference changes, so views can adjust their own movement. Use `.accessibilityHidden(true)` to omit a view from accessibility and keyboard navigation while keeping its drawing and pointer interactions. [Apple accessibility modifiers](https://developer.apple.com/documentation/swiftui/view-accessibility)
@@ -256,14 +278,14 @@ Read the browser's motion preference through `@Environment(\.accessibilityReduce
 
 Xcode previews preserve `PrivacyInfo.xcprivacy` from the selected app, Swift frameworks, and resource-only bundle targets. Preview builds keep each manifest under its original product name in the exported resources. The importer loads these bundle targets as resources and classifies DocC catalogs as documentation inputs.
 
-Add CSS, JavaScript, JSON, property lists, text, XML, and localized `.strings` variant groups to the target's Copy Bundle Resources phase to read them through Foundation in a preview. PilotClaw copies JavaScript as data and retains each strings table's `.lproj` directory. Application files are available through `Bundle.main.url(forResource:withExtension:)`. Framework and resource-bundle files retain their product directory inside the guest app bundle.
+Add CSS, JavaScript, JSON, property lists, text, XML, and localized `.strings` variant groups to the target's Copy Bundle Resources phase to read them through Foundation in a preview. Inlay copies JavaScript as data and retains each strings table's `.lproj` directory. Application files are available through `Bundle.main.url(forResource:withExtension:)`. Framework and resource-bundle files retain their product directory inside the guest app bundle.
 
-Use `UIColor(named:)` or `Color("PreviewArt/Background")` with a color set in the app's Xcode asset catalog. PilotClaw honors group namespaces and light and dark variants. It converts Display P3 components to sRGB for the canvas. UIKit named colors resolve against the active appearance at draw time. Construct a SwiftUI color in the view body to resolve it again after an appearance change. [Apple named color assets](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/Named_Color.html)
+Use `UIColor(named:)` or `Color("PreviewArt/Background")` with a color set in the app's Xcode asset catalog. Inlay honors group namespaces and light and dark variants. It converts Display P3 components to sRGB for the canvas. UIKit named colors resolve against the active appearance at draw time. Construct a SwiftUI color in the view body to resolve it again after an appearance change. [Apple named color assets](https://developer.apple.com/library/archive/documentation/Xcode/Reference/xcode_ref-Asset_Catalog_Format/Named_Color.html)
 
-PilotClaw uses the Swift language mode configured for each imported Xcode target or inherited from its project. [Xcode build settings](https://developer.apple.com/documentation/xcode/build-settings-reference)
+Inlay uses the Swift language mode configured for each imported Xcode target or inherited from its project. [Xcode build settings](https://developer.apple.com/documentation/xcode/build-settings-reference)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-accessibility 8043
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-accessibility 8043
 ```
 
 SwiftUI text and text-labelled controls use font sizes and weights for both layout and drawing. Use `.font` on a view or a container, and `.fontWeight` or `.bold()` for weight. For a named font, add a licensed TTF or OTF file under `Resources/` or to the Xcode app target's Copy Bundle Resources phase. Use the font's PostScript name with `Font.custom` or `Font(UIFont(...))`. For native iOS, register the font in `UIAppFonts`. The preview uses an open-source system face and a Hangul fallback for faces without Korean glyphs. [Apple custom fonts](https://developer.apple.com/documentation/swiftui/applying-custom-fonts-to-text)
@@ -271,7 +293,7 @@ SwiftUI text and text-labelled controls use font sizes and weights for both layo
 SwiftUI text styles, relative custom fonts, and `@ScaledMetric` follow the Dynamic Type size. Use `@Environment(\.dynamicTypeSize)` to read it and `.dynamicTypeSize(_:)` to set or constrain it in a subtree. The preview starts at `.large`. Add `dynamicTypeSize=accessibility2` to a live or exported preview URL to try a larger size. Numeric system fonts and `Font.custom(_:fixedSize:)` keep their point sizes. [Dynamic Type preview](examples/ios-dynamic-type/DynamicTypeApp.swift)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-fonts 8028
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-fonts 8028
 ```
 
 SwiftUI previews wrap text at Unicode line breaks and honor scoped `.lineLimit` and ideal-size proposals from `.fixedSize`. Concatenated text preserves the font of each segment and uses one accessible label. See [the text layout preview](examples/ios-text-layout/TextLayoutApp.swift).
@@ -282,7 +304,7 @@ Use `UIViewRepresentable` to embed a supported UIKit view hierarchy in SwiftUI. 
 
 Use `UIViewControllerRepresentable` to host a programmatic controller whose view uses the supported UIKit APIs. The controller and its coordinator persist across updates. The preview applies the SwiftUI frame, calls the controller's layout callbacks, and calls `dismantleUIViewController` when the controller leaves the hierarchy. See [the controller preview](examples/ios-controller-representable/ControllerApp.swift).
 
-A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document JavaScript disabled. PilotClaw renders the document in a sandboxed iframe and supports app-provided document-end scripts, script messages, and link delegate callbacks. The app can use a script message to size the web view inside a SwiftUI scroll view. See [the WebKit preview](examples/ios-webkit/WebKitApp.swift).
+A `UIViewRepresentable` can also host `WKWebView.loadHTMLString` with document JavaScript disabled. Inlay renders the document in a sandboxed iframe and supports app-provided document-end scripts, script messages, and link delegate callbacks. The app can use a script message to size the web view inside a SwiftUI scroll view. See [the WebKit preview](examples/ios-webkit/WebKitApp.swift).
 
 `UIScrollView` and `WKWebView.scrollView` report effective `contentOffset` changes through `scrollViewDidScroll`. Use `setContentOffset(_:animated:)` to move the preview, including back to the top of a WebKit document. WebKit clamps requests to the document bounds and reports the offset after the iframe applies the request. [Scrollable WebKit example](examples/ios-webkit-scroll/WebScrollApp.swift)
 
@@ -292,7 +314,7 @@ Wasm previews support `Network.NWPathMonitor` with an initial `NWPath.status` up
 
 SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage(data:scale:)` or with an ImageIO thumbnail and `UIImage(cgImage:scale:orientation:)`. The bitmap keeps its logical point size and display orientation when drawn with `Image(uiImage:)` or `UIImageView`. See [the ImageIO preview](examples/ios-imageio/ImageIOApp.swift).
 
-Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. PilotClaw supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
+Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. Inlay supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
 ### Foundation HTTP requests
 
@@ -330,10 +352,10 @@ On Apple platforms, Swift bridges the caller's `[String: Any]` query to Core Fou
 
 Each browser preview keeps its items in the current Wasm instance's memory. Reloading or opening another preview starts with an empty store. Live and exported previews use the same lifetime. The store has no browser storage, file, or host keychain integration. Use fixture data for browser previews. `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` is accepted as item metadata. Device lock state, access control, access groups, synchronization, and hardware-backed policies are outside this subset. Unsupported query options and invalid types return `errSecParam`.
 
-The fixture uses the same Swift source on the iOS SDK and in PilotClaw. [Keychain fixture](examples/ios-security/KeychainApp.swift)
+The fixture uses the same Swift source on the iOS SDK and in Inlay. [Keychain fixture](examples/ios-security/KeychainApp.swift)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/ios-security
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/ios-security
 ```
 
 Open <http://127.0.0.1:8000/?app=ios> to try it.
@@ -357,11 +379,11 @@ Use `import Dispatch` in app and library sources. The WASI preview runs queue ca
 
 Host timer resolution, browser throttling, and work already running can delay callbacks. WASI previews do not implement wall-clock deadlines, Dispatch sources, I/O, dispatch data, queue suspension, or Objective-C autorelease pools. `URLSessionTask`, `CachedURLResponse`, and `OperationQueue` are outside the Dispatch module's scope.
 
-The same [Dispatch fixture](examples/ios-dispatch/DispatchApp.swift) type-checks with the Apple iOS SDK and runs in PilotClaw's live and exported previews.
+The same [Dispatch fixture](examples/ios-dispatch/DispatchApp.swift) type-checks with the Apple iOS SDK and runs in Inlay's live and exported previews.
 
 ### SwiftData
 
-On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. PilotClaw uses the plugins and host server from the same selected Xcode. Run `pilotclaw run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
+On macOS, use an Xcode that supplies `SwiftDataMacros` and `FoundationMacros` to compile `@Model` and `#Predicate` for WASI. Inlay uses the plugins and host server from the same selected Xcode. Run `inlay run examples/ios-swiftdata` to try the [inventory preview](examples/ios-swiftdata/Inventory.swift).
 
 Define final `@Model` classes with scalar fields, optional scalar fields, and `@Transient` properties. The store supports Boolean and numeric values, strings, dates, UUIDs, URLs, and data. Create a `ModelContainer` for your model types or a `Schema`, and use `ModelContext(container)` for inserts, property changes, deletes, and fetches with Foundation predicates and sort descriptors. The default configuration saves rows and their identifiers across browser reloads. Pass `ModelConfiguration(isStoredInMemoryOnly: true)` for an isolated store that starts empty in each container and disappears on reload. The [persistence example](examples/ios-swiftdata-persistence/PersistenceApp.swift) uses both the default and named browser stores.
 
@@ -371,7 +393,7 @@ Browser stores use `localStorage` in the current browser profile and origin (sch
 
 Each store holds up to 1 MiB of UTF-8 snapshot data, subject to the browser's shared origin quota. Encoded store keys are limited to 4 KiB. Browser storage requires a secure context with Web Locks and access to `localStorage`. The first open preview holds the app's write lock. Other tabs can fetch committed rows, and must reopen after the writer closes to save. The CLI's `compat` check uses a fresh process-local store each time. [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) · [Web Storage](https://html.spec.whatwg.org/multipage/webstorage.html)
 
-The preview supports one configuration per container and requires stored entity names, property names, and property types to match the saved schema. Unavailable storage, corruption, schema or format version changes, writer conflicts, and quota failures surface as errors. The browser format is specific to PilotClaw and has no migration or native SwiftData store interchange. Relationships, collections, schema annotations such as `@Attribute` and `@Relationship`, inheritance, CloudKit, and autosave are outside this preview API. Observation tracks direct model property access and writes. Fetch and rollback refresh model values without publishing changes.
+The preview supports one configuration per container and requires stored entity names, property names, and property types to match the saved schema. Unavailable storage, corruption, schema or format version changes, writer conflicts, and quota failures surface as errors. The browser format is specific to Inlay and has no migration or native SwiftData store interchange. Relationships, collections, schema annotations such as `@Attribute` and `@Relationship`, inheritance, CloudKit, and autosave are outside this preview API. Observation tracks direct model property access and writes. Fetch and rollback refresh model values without publishing changes.
 
 Use `.modelContainer(_:)` or `.modelContainer(for:inMemory:)` on a SwiftUI view or window group to share a model context. `@Environment(\.modelContext)` exposes that context, and `@Query` supports fetch descriptors, predicates, and sorting. The query reflects inserted, edited, and deleted models as the preview refreshes. Call `save()` explicitly to persist changes. [SwiftData query preview](examples/ios-swiftdata-query/QueryApp.swift)
 
@@ -381,14 +403,14 @@ Use `.modelContainer(_:)` or `.modelContainer(for:inMemory:)` on a SwiftUI view 
 
 In the [guest list quickstart](#uikit-guest-list-quickstart), click **Use compact width** to change the width constraint on **Add guest**. The sample uses `UILabel`, `UITextField`, `UISwitch`, and `UIButton` with Auto Layout and `UIAction` handlers. Its source type-checks against the Apple iOS SDK with an iOS 14 deployment target.
 
-Use a Swift `@main UIApplicationDelegate`. The delegate can show a window directly or supply a `UIWindowSceneDelegate` through `UISceneConfiguration.delegateClass`. The window has one root `UIViewController`. PilotClaw sends its view frames and controls to the same Rust renderer used by SwiftUI. [Apple UIKit scene delegate](https://developer.apple.com/documentation/uikit/uiwindowscenedelegate)
+Use a Swift `@main UIApplicationDelegate`. The delegate can show a window directly or supply a `UIWindowSceneDelegate` through `UISceneConfiguration.delegateClass`. The window has one root `UIViewController`. Inlay sends its view frames and controls to the same Rust renderer used by SwiftUI. [Apple UIKit scene delegate](https://developer.apple.com/documentation/uikit/uiwindowscenedelegate)
 
 
 Custom containers can use `addChild(_:)`, attach the child's view, and call `didMove(toParent:)`. The preview delivers appearance callbacks for window roots, their mounted children, and controllers hosted by `UIViewControllerRepresentable`. Present a full-screen controller or a sheet with `present(_:animated:completion:)` and close it with `dismiss(animated:completion:)`. The browser applies the transition on the next render and invokes completion after the appearance callbacks. The [lifecycle example](examples/uikit-controller-lifecycle/LifecycleApp.swift) exercises containment and both presentation styles.
 
-Use `UINavigationController(rootViewController:)` to push and pop programmatic UIKit screens. The preview preserves stack entries, forwards appearance callbacks, and draws the navigation title and back button. Run `pilotclaw run examples/uikit-navigation-controller` to try [the navigation example](examples/uikit-navigation-controller/NavigationApp.swift).
+Use `UINavigationController(rootViewController:)` to push and pop programmatic UIKit screens. The preview preserves stack entries, forwards appearance callbacks, and draws the navigation title and back button. Run `inlay run examples/uikit-navigation-controller` to try [the navigation example](examples/uikit-navigation-controller/NavigationApp.swift).
 
-Assign a `UISearchController` to `navigationItem.searchController`. Pass `nil` to filter the current table or collection in place, or pass a `UIViewController` to supply a separate results screen. Set `searchBar.placeholder`, assign a `UISearchResultsUpdating` object, and read `searchBar.text` in `updateSearchResults(for:)`. The preview calls the updater on focus and text changes, including programmatic edits. It also calls the updater on programmatic activation of a separate results screen. Run `pilotclaw run examples/uikit-search-controller` and select **Open separate search** to try both paths in [the same-source iOS and browser example](examples/uikit-search-controller/SearchApp.swift).
+Assign a `UISearchController` to `navigationItem.searchController`. Pass `nil` to filter the current table or collection in place, or pass a `UIViewController` to supply a separate results screen. Set `searchBar.placeholder`, assign a `UISearchResultsUpdating` object, and read `searchBar.text` in `updateSearchResults(for:)`. The preview calls the updater on focus and text changes, including programmatic edits. It also calls the updater on programmatic activation of a separate results screen. Run `inlay run examples/uikit-search-controller` and select **Open separate search** to try both paths in [the same-source iOS and browser example](examples/uikit-search-controller/SearchApp.swift).
 
 Focusing the field or setting `isActive = true` activates separate search. Programmatic activation leaves browser keyboard focus where it is. Set `searchBar.isEnabled` to control user editing. The search controller contains the results controller and forwards appearance callbacks while its presentation is mounted. With `automaticallyShowsSearchResultsController` enabled, a nonempty query shows the results during active search. Disabling automatic visibility preserves its current value, and assigning `showsSearchResultsController` switches to manual visibility. A visibility change during active search hides or reveals the same mounted controller without another appearance transition.
 
@@ -396,35 +418,35 @@ Visible results occupy the navigation content area and receive its pointer and k
 
 The browser pins the field below the active navigation title regardless of `hidesSearchBarWhenScrolling`. Search presentation uses that navigation controller's content bounds. The preview uses browser text editing and an immediate transition. Native presentation contexts, navigation bar transitions, scope bars, and search suggestion menus are outside this preview's search support. The preview updater protocol is class-bound, and native UIKit also requires `NSObjectProtocol`.
 
-Use `UITabBarController` and titled `UITabBarItem` values to switch between UIKit controllers. The preview draws a text tab bar and keeps each controller and its state across selection changes. Run `pilotclaw run examples/uikit-tab-bar-controller` to try [the tab example](examples/uikit-tab-bar-controller/TabsApp.swift).
+Use `UITabBarController` and titled `UITabBarItem` values to switch between UIKit controllers. The preview draws a text tab bar and keeps each controller and its state across selection changes. Run `inlay run examples/uikit-tab-bar-controller` to try [the tab example](examples/uikit-tab-bar-controller/TabsApp.swift).
 
 Import SwiftUI and use `UIHostingController(rootView:)` for a UIKit child, a presented controller, or the window's root controller. Assign `rootView` to update the hosted content in place and use `sizeThatFits(in:)` to measure it before setting the UIKit frame. Hosted SwiftUI controls use the preview's pointer, keyboard, and accessibility support. See the [UIKit hosting example](examples/uikit-hosting-controller/README.md).
 
 Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The browser reports offsets through `contentOffset`, and `setContentOffset(_:animated:)` applies the requested position immediately. [Nested UIKit scroll example](examples/uikit-scroll/ScrollApp.swift)
 
-Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. The preview requests and reuses cells as rows enter the viewport. Use `UITableViewDelegate` to handle selection and `reloadData()` after replacing the data. It also supports `scrollToRow(at:at:animated:)`. Run `pilotclaw run examples/uikit-table-view` to try [the table preview](examples/uikit-table-view/TableApp.swift).
+Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. The preview requests and reuses cells as rows enter the viewport. Use `UITableViewDelegate` to handle selection and `reloadData()` after replacing the data. It also supports `scrollToRow(at:at:animated:)`. Run `inlay run examples/uikit-table-view` to try [the table preview](examples/uikit-table-view/TableApp.swift).
 
-Use `tableHeaderView` and `tableFooterView` for content before and after the rows. A plain table supports section titles from its data source, custom section views from its delegate, and the reusable `UITableViewHeaderFooterView` class. Section headers and footers stay visible while their section scrolls. Run `pilotclaw run examples/uikit-table-sections` to try the example.
+Use `tableHeaderView` and `tableFooterView` for content before and after the rows. A plain table supports section titles from its data source, custom section views from its delegate, and the reusable `UITableViewHeaderFooterView` class. Section headers and footers stay visible while their section scrolls. Run `inlay run examples/uikit-table-sections` to try the example.
 
-Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horizontal or vertical scrolling. `UICollectionView` requests and reuses visible items through its data source, supports item selection, and can scroll to an index path. Run `pilotclaw run examples/uikit-collection-view` to try [the grid example](examples/uikit-collection-view/CollectionApp.swift).
+Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horizontal or vertical scrolling. `UICollectionView` requests and reuses visible items through its data source, supports item selection, and can scroll to an index path. Run `inlay run examples/uikit-collection-view` to try [the grid example](examples/uikit-collection-view/CollectionApp.swift).
 
-Use `UICollectionViewCompositionalLayout` with a section or section provider, nested horizontal and vertical groups, fractional or absolute dimensions, insets, and spacing. Items use the same on-demand reuse and index-path scrolling as flow layout. Run `pilotclaw run examples/uikit-compositional-layout` to try [the adaptive collection example](examples/uikit-compositional-layout/LayoutApp.swift).
+Use `UICollectionViewCompositionalLayout` with a section or section provider, nested horizontal and vertical groups, fractional or absolute dimensions, insets, and spacing. Items use the same on-demand reuse and index-path scrolling as flow layout. Run `inlay run examples/uikit-compositional-layout` to try [the adaptive collection example](examples/uikit-compositional-layout/LayoutApp.swift).
 
 Use `UICollectionViewCompositionalLayout.list(using:)` for a vertical collection of lists, or `NSCollectionLayoutSection.list(using:layoutEnvironment:)` to mix list styles with other sections. `UICollectionLayoutListConfiguration` supports `.plain`, `.grouped`, and `.insetGrouped` with estimated rows that fit their content at a minimum height of 44 points. Grouped sections have vertical spacing, and inset-grouped sections add horizontal insets and rounded row backgrounds. Set `backgroundColor`, toggle separators between list cells with `showsSeparators`, or supply supplementary headers and footers through the collection data source. Plain supplementary headers pin while their section scrolls. `headerTopPadding` adjusts spacing above a supplementary header.
 
-Assign `.disclosureIndicator()` and `.checkmark()` to `UICollectionViewListCell.accessories`. Both support tint, hidden state, reserved layout width, and visibility based on `UICollectionView.isEditing`. Visible accessories take space from the content view during fitting and layout. Their trailing area responds to the same selection tap as the rest of the row. Run `pilotclaw run examples/uikit-collection-list-accessories 9017` to try the shared UIKit fixture.
+Assign `.disclosureIndicator()` and `.checkmark()` to `UICollectionViewListCell.accessories`. Both support tint, hidden state, reserved layout width, and visibility based on `UICollectionView.isEditing`. Visible accessories take space from the content view during fitting and layout. Their trailing area responds to the same selection tap as the rest of the row. Run `inlay run examples/uikit-collection-list-accessories 9017` to try the shared UIKit fixture.
 
 The list preview uses left-to-right placement and approximate system metrics and glyphs. It supports separator visibility at the section level. Sidebar appearances, first-item headers, custom separator configurations and handlers, content-hugging headers, collection list swipe actions, and other accessory types are outside this subset.
 
-Use section `boundarySupplementaryItems` in a compositional layout for reusable headers and footers. They support alignment at the leading or trailing end of the scroll axis, offsets, and pinning to the viewport. Flow layouts support header and footer reference sizes, including delegate overrides, and pinning. Supply views through the collection data source or a diffable `supplementaryViewProvider`. Run `pilotclaw run examples/uikit-collection-sections` to try both layouts.
+Use section `boundarySupplementaryItems` in a compositional layout for reusable headers and footers. They support alignment at the leading or trailing end of the scroll axis, offsets, and pinning to the viewport. Flow layouts support header and footer reference sizes, including delegate overrides, and pinning. Supply views through the collection data source or a diffable `supplementaryViewProvider`. Run `inlay run examples/uikit-collection-sections` to try both layouts.
 
-Use `UICollectionViewCompositionalLayoutConfiguration.boundarySupplementaryItems` for views at the ends of the entire collection. Estimated section and collection boundaries can fit Auto Layout constraints, `sizeThatFits`, or a view's `preferredLayoutAttributesFitting` override. The preview measures registered views in the viewport and reflows the surrounding items. Run `pilotclaw run examples/uikit-global-collection-boundaries` to expand a global header, narrow a multiline section header, and scroll to the fitted footer.
+Use `UICollectionViewCompositionalLayoutConfiguration.boundarySupplementaryItems` for views at the ends of the entire collection. Estimated section and collection boundaries can fit Auto Layout constraints, `sizeThatFits`, or a view's `preferredLayoutAttributesFitting` override. The preview measures registered views in the viewport and reflows the surrounding items. Run `inlay run examples/uikit-global-collection-boundaries` to expand a global header, narrow a multiline section header, and scroll to the fitted footer.
 
-Set a compositional section's `orthogonalScrollingBehavior` to scroll it across the main scroll axis. The preview keeps each section's offset as it enters or leaves the viewport. It supports continuous scrolling, stopping at group boundaries, paging by viewport or group, and centered group paging. Paging settles at the nearest stop after the browser scroll ends. Run `pilotclaw run examples/uikit-orthogonal-sections` to try independent horizontal sections in a vertical collection.
+Set a compositional section's `orthogonalScrollingBehavior` to scroll it across the main scroll axis. The preview keeps each section's offset as it enters or leaves the viewport. It supports continuous scrolling, stopping at group boundaries, paging by viewport or group, and centered group paging. Paging settles at the nearest stop after the browser scroll ends. Run `inlay run examples/uikit-orthogonal-sections` to try independent horizontal sections in a vertical collection.
 
-Set a table's `rowHeight` to `UITableView.automaticDimension` and supply an `estimatedRowHeight` for offscreen rows. The preview measures visible content, including multiline list labels, Auto Layout constraints inside the cell's content view, and hosted SwiftUI content. A vertically scrolling compositional layout can also use estimated heights on an item and its group. This includes horizontal groups of cells and single-item vertical groups. Group estimates remain the fallback for other arrangements. Run `pilotclaw run examples/uikit-self-sizing` to expand hosted content, change the available width, and scroll to a measured card.
+Set a table's `rowHeight` to `UITableView.automaticDimension` and supply an `estimatedRowHeight` for offscreen rows. The preview measures visible content, including multiline list labels, Auto Layout constraints inside the cell's content view, and hosted SwiftUI content. A vertically scrolling compositional layout can also use estimated heights on an item and its group. This includes horizontal groups of cells and single-item vertical groups. Group estimates remain the fallback for other arrangements. Run `inlay run examples/uikit-self-sizing` to expand hosted content, change the available width, and scroll to a measured card.
 
-Attach reusable badges to individual compositional layout items with `NSCollectionLayoutSupplementaryItem` and `NSCollectionLayoutAnchor`. Badges can use absolute or fractional anchor offsets, including offsets outside the cell. Run `pilotclaw run examples/uikit-collection-item-badges` to try the item-scrolling and offscreen-attribute example.
+Attach reusable badges to individual compositional layout items with `NSCollectionLayoutSupplementaryItem` and `NSCollectionLayoutAnchor`. Badges can use absolute or fractional anchor offsets, including offsets outside the cell. Run `inlay run examples/uikit-collection-item-badges` to try the item-scrolling and offscreen-attribute example.
 
 Use `performBatchUpdates(_:completion:)` on a table or collection view to group row, item, and section inserts, deletes, moves, and reloads. Change the backing data inside the update block. Deletes, reloads, and move sources use the original indices. Inserts and move destinations use the final indices. Tables also support nested `beginUpdates()` and `endUpdates()`. The preview keeps surviving visible cells and remaps selection. In a reloaded section, selection follows the original row or item number when that position still exists.
 
@@ -432,16 +454,16 @@ Use `NSDiffableDataSourceSnapshot` to update a table or collection by identifier
 
 The preview uses a shared fade for UIKit row animation styles. A table batch using only `.none` updates immediately. The browser’s reduced-motion setting also makes list updates immediate. Visible animated completions and async snapshot calls wait for the browser renderer to settle its current layout and transitions. Updates without visible motion complete on commit. A superseded animated batch reports `false` when the renderer next settles. Conflicting indices, count mismatches, and item edits in inserted, removed, or reloaded sections fall back to a data reload and report `false`. Reconfigure APIs, interactive drag and drop batches, and custom UIKit layout animations are outside this preview's support.
 
-Run `pilotclaw run examples/uikit-batch-diffable-animations 9019` and open <http://127.0.0.1:9019/?app=ios&width=480&height=610> to try the [batch and snapshot fixture](examples/uikit-batch-diffable-animations/ListUpdatesApp.swift). The [flat snapshot example](examples/uikit-diffable-data-source/DiffableApp.swift) and the [collection outline example](examples/uikit-diffable-section-snapshots/OutlineApp.swift) also demonstrate immediate updates.
+Run `inlay run examples/uikit-batch-diffable-animations 9019` and open <http://127.0.0.1:9019/?app=ios&width=480&height=610> to try the [batch and snapshot fixture](examples/uikit-batch-diffable-animations/ListUpdatesApp.swift). The [flat snapshot example](examples/uikit-diffable-data-source/DiffableApp.swift) and the [collection outline example](examples/uikit-diffable-section-snapshots/OutlineApp.swift) also demonstrate immediate updates.
 
 Set a table's `semanticContentAttribute` to `.forceRightToLeft` to mirror the physical edges for leading and trailing swipe actions. The preview's default direction is left to right. Try the direction toggle in the [table swipe example](examples/uikit-table-swipe-actions/TableSwipeApp.swift).
 
-Assign `UIListContentConfiguration` for text, secondary text, and images, or use `UIHostingConfiguration` for interactive SwiftUI content in a UIKit cell. The preview also supports collection cell registrations and configured dequeue. Run `pilotclaw run examples/uikit-cell-configuration` to try [the cell example](examples/uikit-cell-configuration/CellApp.swift).
+Assign `UIListContentConfiguration` for text, secondary text, and images, or use `UIHostingConfiguration` for interactive SwiftUI content in a UIKit cell. The preview also supports collection cell registrations and configured dequeue. Run `inlay run examples/uikit-cell-configuration` to try [the cell example](examples/uikit-cell-configuration/CellApp.swift).
 
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-stack 8003
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/uikit-stack 8003
 ```
 
 Open <http://127.0.0.1:8003/?app=ios>. **Add item** and **Remove item** change the arranged subviews. **Switch axis** is a button inside the stack that changes the layout between horizontal and vertical. `UIStackView` supports fixed spacing and `.fill` alignment and distribution. Use `removeArrangedSubview(_:)` to stop arranging a view, and `removeFromSuperview()` to remove it from the screen. [Apple UIStackView](https://developer.apple.com/documentation/uikit/uistackview)
@@ -458,7 +480,7 @@ The WASI SwiftUI renderer supports custom MainActor view modifiers, observable m
 
 Stacks preserve point spacing through transparent tuple and ForEach content. Dividers follow their stack axis and paint a single device pixel. Shape hit testing, accessibility grouping and template image tint use the same laid-out view tree as the browser renderer.
 
-`Image(systemName:)` and `Label(_:systemImage:)` use PilotClaw's bundled `chevron.right`, `heart`, and `heart.fill` icons. Symbols follow `.font` and `.imageScale`, and use `.foregroundStyle` or `.foregroundColor` for tint. Use `.resizable()` with a frame to set explicit dimensions. Unknown names display a circled question mark with the same sizing and tint rules. A `Label` keeps its title as its accessible name, including when the icon falls back. Both `pilotclaw run` and `pilotclaw export` bundle the assets. Try `pilotclaw run examples/ios-system-symbols` for the [trail guide preview](examples/ios-system-symbols/SystemSymbolsApp.swift).
+`Image(systemName:)` and `Label(_:systemImage:)` use Inlay's bundled `chevron.right`, `heart`, and `heart.fill` icons. Symbols follow `.font` and `.imageScale`, and use `.foregroundStyle` or `.foregroundColor` for tint. Use `.resizable()` with a frame to set explicit dimensions. Unknown names display a circled question mark with the same sizing and tint rules. A `Label` keeps its title as its accessible name, including when the icon falls back. Both `inlay run` and `inlay export` bundle the assets. Try `inlay run examples/ios-system-symbols` for the [trail guide preview](examples/ios-system-symbols/SystemSymbolsApp.swift).
 
 Xcode app, framework and resource bundle catalogs retain their image variants, colors and fonts. UIKit UIImage and SwiftUI Image select the matching variant for the browser display scale.
 
@@ -472,7 +494,7 @@ Generate a Swift app from the standalone storyboard, then pass that file to the 
 
 ```sh
 python3 scripts/prepare_storyboard.py examples/uikit-storyboard/Main.storyboard examples/uikit-storyboard/.build/StoryboardApp.swift
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- run examples/uikit-storyboard/.build/StoryboardApp.swift 8004
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- run examples/uikit-storyboard/.build/StoryboardApp.swift 8004
 ```
 
 Open <http://127.0.0.1:8004/?app=ios>. The heading sits above a blue nested view containing a 26-point semibold **Open studio** label and **Today at 10:00**. In the 320 × 420 preview, the blue view starts at (24, 72) and measures 272 × 104.
@@ -484,7 +506,7 @@ The importer handles one initial `UIViewController` with `UIView` and single-lin
 With the same toolchain as `run`, export the guest list to a new or empty directory of your choice.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- \
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
   export examples/uikit-guests ./dist/guest-list
 ```
 
@@ -505,16 +527,16 @@ Upload the entire export directory to your static host and point the blog's ifra
 
 ## Preview build storage
 
-Git worktrees of the same repository share the Rust Wasm build cache under `pilotclaw/wasm-target` in the Git common directory. When you switch worktrees, PilotClaw rebuilds its own crates and reuses compiled dependencies. With `CARGO_TARGET_DIR` set, PilotClaw uses its `pilotclaw-wasm` subdirectory instead.
+Git worktrees of the same repository share the Rust Wasm build cache under `pilotclaw/wasm-target` in the Git common directory. When you switch worktrees, Inlay rebuilds its own crates and reuses compiled dependencies. With `CARGO_TARGET_DIR` set, Inlay uses its `pilotclaw-wasm` subdirectory instead.
 
 The preview CLI prepares the pinned SwiftOpenUI dependency and applies the patches in `ios/patches` in filename order. It caches the result under `ios/.build`. For a direct SwiftPM build, set `PILOTCLAW_SWIFTOPENUI_PATH` to the path printed by `python3 scripts/prepare_swift_open_ui.py`.
 
-Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `pilotclaw run` keeps only the files served by the preview until the server stops. `pilotclaw export` keeps the requested standalone output.
+Local Rust builds keep source line information for stack traces and disable incremental artifacts. Swift compiler intermediates are removed after the app's Wasm is produced. `inlay run` keeps only the files served by the preview until the server stops. `inlay export` keeps the requested standalone output.
 
 ## Check app compatibility
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw -- compat examples/uikit-guests --json
+cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- compat examples/uikit-guests --json
 ```
 
 `compat` compiles the app for Wasm, mounts its first screen, and runs Rust layout on the resulting view tree. The first-screen check and the browser each allow up to four feedback passes to resolve geometry readers and UIKit view proposals. Compile diagnostics refer to the original source paths. `--json` reports the result and the stage (`source`, `swift-build`, or `first-screen`). A failed check exits with status 1. Views reached only through later interactions are checked when they render in the preview.
@@ -529,7 +551,7 @@ Run this command from the repository root with the preview toolchain on `PATH`, 
 npm --prefix tests/browser ci && npm --prefix tests/browser test
 ```
 
-The suite starts the SwiftUI checklist and UIKit guest list with `pilotclaw run` on ports 8010 and 8011, which must be free. It checks summary visibility and retained checklist state, guest form submission, and the Add guest button's width change. Startup failures, timeouts, and failed assertions exit nonzero and report the example and failing step.
+The suite starts the SwiftUI checklist and UIKit guest list with `inlay run` on ports 8010 and 8011, which must be free. It checks summary visibility and retained checklist state, guest form submission, and the Add guest button's width change. Startup failures, timeouts, and failed assertions exit nonzero and report the example and failing step.
 
 ## Engine fixtures
 
