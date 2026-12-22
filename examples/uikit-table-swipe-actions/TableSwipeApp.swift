@@ -82,6 +82,17 @@ private final class TableSwipeController: UIViewController, UITableViewDataSourc
         }, for: .valueChanged)
         table.refreshControl = refresh
         view.addSubview(table)
+
+        let direction = UIButton(type: .system)
+        direction.frame = CGRect(x: 194, y: 120, width: 178, height: 32)
+        direction.setTitle("Use right-to-left", for: .normal)
+        direction.addAction(UIAction { [weak self, weak direction] _ in
+            guard let self else { return }
+            let useRightToLeft = table.effectiveUserInterfaceLayoutDirection == .leftToRight
+            table.semanticContentAttribute = useRightToLeft ? .forceRightToLeft : .forceLeftToRight
+            direction?.setTitle(useRightToLeft ? "Use left-to-right" : "Use right-to-left", for: .normal)
+        }, for: .touchUpInside)
+        view.addSubview(direction)
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
