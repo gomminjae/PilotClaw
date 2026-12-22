@@ -342,6 +342,16 @@ private struct WindowSnapshot {
                     : Element.fill(id: id, rgba: color.rgba)
                 elements.append(PositionedElement(frame: frame, element: fill))
             }
+            if enabled, let cell = view as? UITableViewCell, let (table, indexPath) = cell.previewSelection {
+                let id = Self.id(for: &cell.previewContentID)
+                controls[id] = .tap { [weak table, weak cell] in
+                    guard let cell else { return }
+                    table?.selectPreviewCell(cell, at: indexPath)
+                }
+                let hitArea = Element.button(id: id, label: "", enabled: true,
+                                             accessibilityLabel: cell.previewRowLabel ?? "Row \(indexPath.row + 1)", plain: true)
+                elements.append(PositionedElement(frame: frame, element: hitArea))
+            }
             if let hosted = view as? any PreviewEmbeddedView {
                 let (element, actions) = try hosted.previewContent(size: frame.size, enabled: enabled)
                 controls.merge(actions) { _, latest in latest }
@@ -416,10 +426,15 @@ private struct WindowSnapshot {
     private mutating func content(of view: UIView, enabled: Bool) throws -> Element? {
         if let label = view as? UILabel {
             let id = Self.id(for: &view.previewContentID)
-            return .text(
+            let text = Element.text(
                 id: id, label: label.text ?? "", ink: Array(label.textColor.rgba.prefix(3)),
                 font: label.previewFont
             )
+            if enabled, let cell = label.superview?.superview as? UITableViewCell, cell.previewSelection != nil,
+               label === cell.textLabel || label === cell.detailTextLabel {
+                return .accessibilityHidden(child: text)
+            }
+            return text
         }
         guard let control = view as? UIControl else { return nil }
         let id = Self.id(for: &view.previewContentID)

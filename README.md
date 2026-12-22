@@ -388,6 +388,8 @@ Import SwiftUI and use `UIHostingController(rootView:)` for a UIKit child, a pre
 
 Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The browser reports offsets through `contentOffset`, and `setContentOffset(_:animated:)` applies the requested position immediately. [Nested UIKit scroll example](examples/uikit-scroll/ScrollApp.swift)
 
+Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. The preview requests and reuses cells as rows enter the viewport. Use `UITableViewDelegate` to handle selection and `reloadData()` after replacing the data. It also supports `scrollToRow(at:at:animated:)`. Run `pilotclaw run examples/uikit-table-view` to try [the table preview](examples/uikit-table-view/TableApp.swift).
+
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
 ```sh

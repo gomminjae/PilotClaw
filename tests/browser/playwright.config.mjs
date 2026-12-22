@@ -86,6 +86,8 @@ export default defineConfig({
     previewProject("ios-scroll", 8115, { exported: true }),
     previewProject("uikit-scroll", 8116),
     previewProject("uikit-scroll", 8117, { exported: true }),
+    previewProject("uikit-table-view", 8971),
+    previewProject("uikit-table-view", 8972, { exported: true }),
     previewProject("ios-fullscreen-cover", 8093),
     previewProject("ios-observable", 8081),
     previewProject("ios-publisher", 8082),
