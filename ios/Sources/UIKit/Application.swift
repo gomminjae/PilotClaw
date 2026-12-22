@@ -325,8 +325,10 @@ private struct WindowSnapshot {
             var content = Element.positioned(width: frame.width, height: frame.height, children: children)
             if let swipeRow, let cell = view as? UITableViewCell, let table = cell.superview as? UITableView,
                let scrollID = table.previewScrollID {
-                content = try table.previewRowSwipes.render(swipeRow, cell: cell, scrollID: scrollID,
-                                                          size: frame.size, content: content, controls: &controls)
+                content = try table.previewRowSwipes.render(
+                    swipeRow, cell: cell, scrollID: scrollID, size: frame.size,
+                    layoutDirection: table.effectiveUserInterfaceLayoutDirection, content: content, controls: &controls
+                )
             }
             for recognizer in recognizers.reversed() {
                 guard let spec = try recognizer.previewSpec() else { continue }

@@ -55,6 +55,46 @@ test("swipes use the correct row, edge, action order and full-swipe policy", asy
   await expect(item(page, 3)).toBeVisible();
 });
 
+test("the table's effective direction mirrors its swipe edges and disclosure", async ({ page }) => {
+  await openPreview(page, item(page, 1), previewPath);
+  const list = await viewport(page).boundingBox();
+  const midpoint = list.x + list.width / 2;
+  await button(page, "Use right-to-left").click();
+  await expect.poll(async () => (await button(page, "Show row actions").first().boundingBox()).x)
+    .toBeLessThan(midpoint);
+
+  await swipe(page, item(page, 1), -75);
+  const flag = button(page, "Flag 1");
+  await expect(flag).toBeVisible();
+  expect((await flag.boundingBox()).x).toBeGreaterThan(midpoint);
+  await expect(button(page, "Archive 1")).toHaveCount(0);
+  await flag.click();
+  await expect(page.getByText("Performed Flag 1 (1)")).toBeVisible();
+
+  await swipe(page, item(page, 1), 250);
+  const archive = button(page, "Archive 1");
+  const remove = button(page, "Delete 1");
+  await expect(archive).toBeVisible();
+  await expect(remove).toBeVisible();
+  expect((await archive.boundingBox()).x).toBeLessThan((await remove.boundingBox()).x);
+  expect((await remove.boundingBox()).x).toBeLessThan(midpoint);
+  expect((await button(page, "Hide row actions").boundingBox()).x).toBeGreaterThan((await remove.boundingBox()).x);
+  await archive.click();
+  await expect(page.getByText("Performed Archive 1 (2)")).toBeVisible();
+
+  await swipe(page, item(page, 2), 250);
+  await expect(page.getByText("Performed Delete 2 (3)")).toBeVisible();
+  await expect(item(page, 2)).toHaveCount(0);
+  await expect(page.getByText("Selected none (0)")).toBeVisible();
+
+  await button(page, "Use left-to-right").click();
+  await expect.poll(async () => (await button(page, "Show row actions").first().boundingBox()).x)
+    .toBeGreaterThan(midpoint);
+  await swipe(page, item(page, 1), 75);
+  await expect(flag).toBeVisible();
+  expect((await flag.boundingBox()).x).toBeLessThan(midpoint);
+});
+
 test("the row disclosure and revealed actions work with Tab, Enter and Space", async ({ page }) => {
   await openPreview(page, item(page, 1), previewPath);
   await page.keyboard.press("Tab");

@@ -124,8 +124,9 @@ final class TableRowSwipes {
 
     func render(
         _ row: TableSwipeRow, cell: UITableViewCell, scrollID: UInt32, size: CGSize,
-        content: Element, controls: inout [UInt32: Control]
+        layoutDirection: UIUserInterfaceLayoutDirection, content: Element, controls: inout [UInt32: Control]
     ) throws -> Element {
+        let isRightToLeft = layoutDirection == .rightToLeft
         let id = row.ids.gesture
         let reveal = openRow.flatMap { $0.rowID == id ? $0 : nil }
         let gesture = GestureSpec.rowSwipe(scrollID: scrollID, left: true, right: true)
@@ -136,7 +137,8 @@ final class TableRowSwipes {
             guard let self, let cell, cell.previewSwipeIDs?.gesture == id, event.phase == .ended else { return }
             let distance = event.x - event.startX
             guard abs(distance) >= 36, !(self.openRow?.rowID == id && self.openRow?.running == true) else { return }
-            let edge: TableSwipeEdge = distance < 0 ? .trailing : .leading
+            let movesTowardTrailing = (distance > 0) != isRightToLeft
+            let edge: TableSwipeEdge = movesTowardTrailing ? .leading : .trailing
             guard let group = edge == .leading ? row.leading : row.trailing else {
                 self.close(for: cell)
                 return
@@ -170,9 +172,10 @@ final class TableRowSwipes {
             for (edge, strip, width) in [(TableSwipeEdge.leading, reveal.leading, leadingWidth),
                                          (.trailing, reveal.trailing, trailingWidth)] where width > 0 {
                 let actionWidth = width / Double(strip.count)
+                let isLeftEdge = (edge == .leading) != isRightToLeft
                 for (index, action) in strip.enumerated() {
                     let offset = Double(index) * actionWidth
-                    let x = edge == .leading ? offset : size.width - offset - actionWidth
+                    let x = isLeftEdge ? offset : size.width - offset - actionWidth
                     let frame = CGRect(x: x, y: 0, width: actionWidth, height: size.height)
                     if !reveal.running {
                         controls[action.buttonID] = .tap { [weak self, weak cell, weak reveal] in
@@ -185,13 +188,15 @@ final class TableRowSwipes {
                 }
             }
         }
-        let disclosureFrame = CGRect(x: size.width - trailingWidth - disclosureWidth, y: 0,
-                                     width: disclosureWidth, height: size.height)
+        let disclosureX = isRightToLeft ? trailingWidth : size.width - trailingWidth - disclosureWidth
+        let disclosureFrame = CGRect(x: disclosureX, y: 0, width: disclosureWidth, height: size.height)
         let label = reveal == nil ? "Show row actions" : "Hide row actions"
         let disclosure = Element.button(id: row.ids.disclosure, label: "…", enabled: true,
                                         accessibilityLabel: label, plain: true)
-        let shifted = PositionedElement(frame: CGRect(x: leadingWidth - trailingWidth, y: 0, width: size.width,
-                                                       height: size.height), element: content)
+        let contentOffset = isRightToLeft ? trailingWidth - leadingWidth : leadingWidth - trailingWidth
+        let shifted = PositionedElement(
+            frame: CGRect(x: contentOffset, y: 0, width: size.width, height: size.height), element: content
+        )
         let rowContent = Element.positioned(width: size.width, height: size.height,
                                             children: [shifted, PositionedElement(frame: disclosureFrame,
                                                                                    element: disclosure)] + actions)
