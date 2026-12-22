@@ -64,6 +64,7 @@ open class UICollectionViewLayoutAttributes: NSObject {
     public let indexPath: IndexPath
     open private(set) var representedElementKind: String?
     open var zIndex = 0
+    var estimatedDimensions: CollectionFittingDimensions = []
     open var frame = CGRect.zero
     open var size: CGSize {
         get { frame.size }
@@ -111,6 +112,26 @@ open class UICollectionReusableView: UIView {
     public required convenience init() { self.init(frame: .zero) }
 
     open func prepareForReuse() {}
+
+    open func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
+        -> UICollectionViewLayoutAttributes {
+        let estimated = layoutAttributes.estimatedDimensions
+        guard !estimated.isEmpty else { return layoutAttributes }
+        let widthIsEstimated = estimated.contains(.width)
+        let heightIsEstimated = estimated.contains(.height)
+        let size = layoutAttributes.size
+        let target = CGSize(width: widthIsEstimated ? 0 : size.width, height: heightIsEstimated ? 0 : size.height)
+        let constrained = systemLayoutSizeFitting(
+            target, withHorizontalFittingPriority: widthIsEstimated ? .fittingSizeLevel : .required,
+            verticalFittingPriority: heightIsEstimated ? .fittingSizeLevel : .required
+        )
+        let proposal = CGSize(width: widthIsEstimated ? .infinity : size.width,
+                              height: heightIsEstimated ? .infinity : size.height)
+        let fitted = sizeThatFits(proposal)
+        if widthIsEstimated { layoutAttributes.size.width = constrained.width > 0 ? constrained.width : fitted.width }
+        if heightIsEstimated { layoutAttributes.size.height = constrained.height > 0 ? constrained.height : fitted.height }
+        return layoutAttributes
+    }
 }
 
 open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell {
@@ -138,7 +159,7 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
         return fitted.height > 0 ? fitted : super.sizeThatFits(size)
     }
 
-    open func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
+    open override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
         -> UICollectionViewLayoutAttributes {
         let size = sizeThatFits(CGSize(width: layoutAttributes.size.width, height: .infinity))
         if size.height.isFinite, size.height > 0 { layoutAttributes.size.height = size.height }
@@ -246,16 +267,18 @@ open class UICollectionView: UIScrollView {
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
     fileprivate var measuredItemHeights: [IndexPath: CGFloat] = [:]
+    private var measuredSupplementarySizes: [CollectionSupplementaryKey: CGSize] = [:]
     private var measuredViewport: CGSize?
 
     func invalidateMeasuredItems() {
         measuredItemHeights.removeAll()
+        measuredSupplementarySizes.removeAll()
         measuredViewport = nil
         setNeedsLayout()
     }
 
     override var remeasuresPreviewContent: Bool {
-        geometry?.hasEstimatedHeights == true
+        geometry?.remeasuresContents == true
     }
 
     private var sections: [Int] {
@@ -387,10 +410,7 @@ open class UICollectionView: UIScrollView {
         guard let geometry, let item = geometry.supplementary.first(where: {
             $0.key == CollectionSupplementaryKey(kind: elementKind, path: indexPath)
         }) else { return nil }
-        let attributes = UICollectionViewLayoutAttributes(forSupplementaryViewOfKind: elementKind, with: indexPath)
-        attributes.frame = item.frame(in: bounds, axis: geometry.axis)
-        attributes.zIndex = item.zIndex
-        return attributes
+        return item.attributes(for: item.frame(in: bounds, axis: geometry.axis))
     }
 
     open func cellForItem(at indexPath: IndexPath) -> UICollectionViewCell? { displayed[indexPath] }
@@ -461,6 +481,7 @@ open class UICollectionView: UIScrollView {
         let revision = reloadRevision
         if measuredViewport != bounds.size {
             measuredItemHeights.removeAll()
+            measuredSupplementarySizes.removeAll()
             measuredViewport = bounds.size
         }
         guard var geometry else {
@@ -471,14 +492,18 @@ open class UICollectionView: UIScrollView {
         }
         guard reloadRevision == revision else { return }
         var measured: Set<IndexPath> = []
+        var measuredSupplementary: Set<CollectionSupplementaryKey> = []
         let viewportOrigin = geometry.axis.primary(contentOffset)
-        let anchor = geometry.hasEstimatedHeights ? geometry.visibleItems(in: bounds).first : nil
+        let initialExtent = geometry.axis.primary(geometry.contentSize) - geometry.axis.primary(bounds.size)
+        let followsEnd = geometry.remeasuresContents && viewportOrigin > 0 && viewportOrigin >= initialExtent
+        let anchor = viewportOrigin > 0 && geometry.remeasuresContents ? geometry.visibleItems(in: bounds).first : nil
         for _ in 0..<8 {
             contentSize = geometry.contentSize
             let correction = anchor.flatMap { item in
                 geometry.frame(for: item.path).map { geometry.axis.primary($0.origin) - geometry.axis.primary(item.frame.origin) }
             } ?? 0
-            let offset = geometry.offset(at: viewportOrigin + correction, viewport: bounds.size)
+            let adjusted = followsEnd ? geometry.axis.primary(geometry.contentSize) : viewportOrigin + correction
+            let offset = geometry.offset(at: adjusted, viewport: bounds.size)
             if offset != contentOffset { contentOffset = offset }
             guard reloadRevision == revision else { return }
             let visible = geometry.visibleItems(in: bounds)
@@ -513,10 +538,11 @@ open class UICollectionView: UIScrollView {
                     }
                 }
             }
-            displaySupplementary(using: geometry, revision: revision)
+            let resizedSupplementary = displaySupplementary(using: geometry, revision: revision,
+                                                              measured: &measuredSupplementary)
             guard reloadRevision == revision else { return }
             if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
-            guard resized, let updated = self.geometry else { return }
+            guard resized || resizedSupplementary, let updated = self.geometry else { return }
             geometry = updated
         }
         setNeedsLayout()
@@ -525,24 +551,27 @@ open class UICollectionView: UIScrollView {
     private var geometry: (any CollectionLayoutGeometry)? {
         if let compositional = layout as? UICollectionViewCompositionalLayout {
             return compositional.geometry(counts: sections, viewport: bounds.size,
-                                          heights: measuredViewport == bounds.size ? measuredItemHeights : [:])
+                                          heights: measuredViewport == bounds.size ? measuredItemHeights : [:],
+                                          supplementarySizes: measuredViewport == bounds.size ? measuredSupplementarySizes : [:])
         }
         guard let flow = layout as? UICollectionViewFlowLayout else { return nil }
         return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size,
                                   collection: self, delegate: delegate as? any UICollectionViewDelegateFlowLayout)
     }
 
-    private func displaySupplementary(using geometry: any CollectionLayoutGeometry, revision: UInt) {
+    private func displaySupplementary(using geometry: any CollectionLayoutGeometry, revision: UInt,
+                                      measured: inout Set<CollectionSupplementaryKey>) -> Bool {
         let elements = geometry.visibleSupplementary(in: bounds)
         let paths = Set(elements.map { $0.item.key })
         for key in Array(displayedSupplementary.keys) where !paths.contains(key) {
             recycleSupplementary(at: key)
-            guard reloadRevision == revision else { return }
+            guard reloadRevision == revision else { return false }
         }
 
         let delegate = self.delegate as? any UICollectionViewDelegate
         var behind: [UICollectionReusableView] = []
         var inFront: [UICollectionReusableView] = []
+        var resized = false
         for (item, frame) in elements {
             let key = item.key
             let view: UICollectionReusableView
@@ -551,15 +580,27 @@ open class UICollectionView: UIScrollView {
                 view.frame = frame
             } else if let dataSource {
                 view = dataSource.collectionView(self, viewForSupplementaryElementOfKind: key.kind, at: key.path)
-                guard reloadRevision == revision else { return }
+                guard reloadRevision == revision else { return false }
                 precondition(view.superview == nil, "Provide a separate view for each visible supplementary element.")
                 view.frame = frame
                 displayedSupplementary[key] = view
                 addSubview(view)
                 delegate?.collectionView(self, willDisplaySupplementaryView: view, forElementKind: key.kind, at: key.path)
-                guard reloadRevision == revision else { return }
+                guard reloadRevision == revision else { return false }
             } else {
                 continue
+            }
+            if !item.estimatedDimensions.isEmpty, measured.insert(key).inserted {
+                let fitting = view.preferredLayoutAttributesFitting(item.attributes(for: frame))
+                guard reloadRevision == revision else { return false }
+                let previous = measuredSupplementarySizes[key] ?? .zero
+                let width = item.estimatedDimensions.contains(.width) ? fittedLength(fitting.size.width) ?? previous.width : 0
+                let height = item.estimatedDimensions.contains(.height) ? fittedLength(fitting.size.height) ?? previous.height : 0
+                let size = CGSize(width: width, height: height)
+                if size != previous {
+                    measuredSupplementarySizes[key] = size
+                    resized = resized || (width > 0 && width != frame.width) || (height > 0 && height != frame.height)
+                }
             }
             if item.zIndex < 0 { behind.append(view) } else { inFront.append(view) }
         }
@@ -577,6 +618,11 @@ open class UICollectionView: UIScrollView {
             let limit = max(supplementaryClasses[kind]?.count ?? 0, visibleCounts[kind] ?? 0)
             if count > limit { reusableSupplementary[kind]?.removeFirst(count - limit) }
         }
+        return resized
+    }
+
+    private func fittedLength(_ value: CGFloat) -> CGFloat? {
+        value.isFinite && value > 0 ? ceil(value) : nil
     }
 
     private func recycleSupplementary(at key: CollectionSupplementaryKey) {
@@ -611,6 +657,7 @@ protocol CollectionLayoutGeometry {
 
 extension CollectionLayoutGeometry {
     var supplementary: [CollectionSupplementaryLayout] { [] }
+    var remeasuresContents: Bool { hasEstimatedHeights || supplementary.contains { !$0.estimatedDimensions.isEmpty } }
 
     func visibleSupplementary(in bounds: CGRect) -> [(item: CollectionSupplementaryLayout, frame: CGRect)] {
         supplementary.enumerated().compactMap { offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in

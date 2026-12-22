@@ -95,6 +95,8 @@ export default defineConfig({
     previewProject("uikit-compositional-layout", 8981),
     previewProject("uikit-collection-sections", 8990),
     previewProject("uikit-collection-sections", 8991, { exported: true }),
+    previewProject("uikit-global-collection-boundaries", 8992),
+    previewProject("uikit-global-collection-boundaries", 8993, { exported: true }),
     previewProject("uikit-table-sections", 8988),
     previewProject("uikit-table-sections", 8989, { exported: true }),
     previewProject("uikit-self-sizing", 8984),

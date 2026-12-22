@@ -257,6 +257,7 @@ open class NSCollectionLayoutSection: NSObject {
 open class UICollectionViewCompositionalLayoutConfiguration: NSObject {
     open var scrollDirection: UICollectionViewFlowLayout.ScrollDirection = .vertical
     open var interSectionSpacing: CGFloat = 0
+    open var boundarySupplementaryItems: [NSCollectionLayoutBoundarySupplementaryItem] = []
 }
 
 open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
@@ -274,6 +275,8 @@ open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
         let axis: UICollectionViewFlowLayout.ScrollDirection
         let spacing: CGFloat
         let heights: [IndexPath: CGFloat]
+        let globalBoundaries: [CompositionalBoundary]
+        let supplementarySizes: [CollectionSupplementaryKey: CGSize]
     }
     private var cache: (Key, CompositionalGeometry)?
 
@@ -300,16 +303,22 @@ open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
         super.invalidateLayout()
     }
 
-    func geometry(counts: [Int], viewport: CGSize, heights: [IndexPath: CGFloat]) -> any CollectionLayoutGeometry {
+    func geometry(counts: [Int], viewport: CGSize, heights: [IndexPath: CGFloat],
+                  supplementarySizes: [CollectionSupplementaryKey: CGSize]) -> any CollectionLayoutGeometry {
         let traits = UITraitCollection(previewSize: viewport)
         let spacing = configuration.interSectionSpacing
+        let axis = configuration.scrollDirection
+        let path = IndexPath(item: 0, section: 0)
+        let global = CompositionalBoundary.make(configuration.boundarySupplementaryItems, path: path, axis: axis,
+                                               container: CGRect(origin: .zero, size: viewport), sizes: supplementarySizes)
         let key = Key(counts: counts, viewport: viewport, traits: traits,
-                      axis: configuration.scrollDirection, spacing: spacing.isFinite ? max(0, spacing) : 0,
-                      heights: heights)
+                      axis: axis, spacing: spacing.isFinite ? max(0, spacing) : 0,
+                      heights: heights, globalBoundaries: global, supplementarySizes: supplementarySizes)
         if let cache, key == cache.0 { return cache.1 }
         let environment = PreviewCollectionEnvironment(size: viewport, traits: traits)
         let result = CompositionalGeometry(counts: counts, viewport: viewport, axis: key.axis,
                                            spacing: key.spacing, heights: heights,
+                                           globalBoundaries: global, supplementarySizes: supplementarySizes,
                                            section: { provider($0, environment) })
         cache = (key, result)
         return result
@@ -343,11 +352,16 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
 
     @MainActor
     init(counts: [Int], viewport: CGSize, axis: UICollectionViewFlowLayout.ScrollDirection, spacing: CGFloat,
-         heights: [IndexPath: CGFloat], section: (Int) -> NSCollectionLayoutSection?) {
+         heights: [IndexPath: CGFloat], globalBoundaries: [CompositionalBoundary],
+         supplementarySizes: [CollectionSupplementaryKey: CGSize], section: (Int) -> NSCollectionLayoutSection?) {
         self.axis = axis
         self.heights = heights
         let bySection = Dictionary(grouping: heights.keys, by: \.section)
-        var cursor: CGFloat = 0
+        let globalStart = globalBoundaries.lazy.filter(\.isLeading).map(\.reservedLength).max() ?? 0
+        let globalFooter = globalBoundaries.lazy.filter { !$0.isLeading }.map(\.reservedLength).max() ?? 0
+        let globalKeys = Set(globalBoundaries.map(\.key))
+        var cursor = globalStart
+        var hasSections = false
         var sections: [Section?] = []
         var supplementary: [CollectionSupplementaryLayout] = []
         for (index, count) in counts.enumerated() {
@@ -357,12 +371,9 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             }
             let container = layout.contentInsets.inset(CGRect(origin: .zero, size: viewport))
             let path = IndexPath(item: 0, section: index)
-            var boundaryKinds: Set<String> = []
-            let boundaries = layout.boundarySupplementaryItems.compactMap { item -> CompositionalBoundary? in
-                guard let boundary = CompositionalBoundary(item: item, path: path, axis: axis, container: container),
-                      boundaryKinds.insert(item.elementKind).inserted else { return nil }
-                return boundary
-            }
+            let boundaries = CompositionalBoundary.make(layout.boundarySupplementaryItems, path: path, axis: axis,
+                                                       container: container, sizes: supplementarySizes)
+                .filter { !globalKeys.contains($0.key) }
             let leadingLength = boundaries.lazy.filter(\.isLeading).map(\.reservedLength).max() ?? 0
             let trailingLength = boundaries.lazy.filter { !$0.isLeading }.map(\.reservedLength).max() ?? 0
             guard count > 0 || !boundaries.isEmpty else {
@@ -428,11 +439,18 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                     supplementary.append(placed)
                 }
             }
+            hasSections = true
             cursor = next
+        }
+        let contentEnd = hasSections ? max(globalStart, cursor - spacing) : globalStart
+        for boundary in globalBoundaries {
+            if let placed = boundary.place(itemsStart: globalStart, itemsEnd: contentEnd, axis: axis) {
+                supplementary.append(placed)
+            }
         }
         self.sections = sections
         self.supplementary = supplementary
-        contentSize = axis.size(primary: max(0, cursor - spacing), cross: axis.cross(viewport))
+        contentSize = axis.size(primary: contentEnd + globalFooter, cross: axis.cross(viewport))
     }
 
     func frame(for path: IndexPath) -> CGRect? {
@@ -471,7 +489,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
     }
 }
 
-private struct CompositionalBoundary {
+private struct CompositionalBoundary: Equatable {
     let key: CollectionSupplementaryKey
     let isLeading: Bool
     let reservedLength: CGFloat
@@ -480,10 +498,24 @@ private struct CompositionalBoundary {
     let size: CGSize
     let crossOrigin: CGFloat
     let primaryOffset: CGFloat
+    let estimatedDimensions: CollectionFittingDimensions
 
     @MainActor
-    init?(item: NSCollectionLayoutBoundarySupplementaryItem, path: IndexPath,
-          axis: UICollectionViewFlowLayout.ScrollDirection, container: CGRect) {
+    static func make(_ items: [NSCollectionLayoutBoundarySupplementaryItem], path: IndexPath,
+                     axis: UICollectionViewFlowLayout.ScrollDirection, container: CGRect,
+                     sizes: [CollectionSupplementaryKey: CGSize]) -> [Self] {
+        var kinds: Set<String> = []
+        return items.compactMap {
+            guard let boundary = Self(item: $0, path: path, axis: axis, container: container, sizes: sizes),
+                  kinds.insert(boundary.key.kind).inserted else { return nil }
+            return boundary
+        }
+    }
+
+    @MainActor
+    private init?(item: NSCollectionLayoutBoundarySupplementaryItem, path: IndexPath,
+                  axis: UICollectionViewFlowLayout.ScrollDirection, container: CGRect,
+                  sizes: [CollectionSupplementaryKey: CGSize]) {
         let align = item.alignment
         let primary: (leading: Bool, trailing: Bool)
         let cross: (leading: Bool, trailing: Bool)
@@ -500,13 +532,24 @@ private struct CompositionalBoundary {
                      [.bottomLeading, .bottomTrailing].contains(align))
         }
         guard primary.leading || primary.trailing else { return nil }
-        let size = item.layoutSize.resolve(in: container.size)
+        let key = CollectionSupplementaryKey(kind: item.elementKind, path: path)
+        var size = item.layoutSize.resolve(in: container.size)
+        var estimated: CollectionFittingDimensions = []
+        if item.layoutSize.widthDimension.isEstimated {
+            estimated.insert(.width)
+            if let measured = sizes[key], measured.width > 0 { size.width = measured.width }
+        }
+        if item.layoutSize.heightDimension.isEstimated {
+            estimated.insert(.height)
+            if let measured = sizes[key], measured.height > 0 { size.height = measured.height }
+        }
         let available = axis.cross(container.size) - axis.cross(size)
         let alignmentOffset = cross.leading ? 0 : (cross.trailing ? available : available / 2)
         let crossOrigin = axis.cross(container.origin) + alignmentOffset + axis.cross(item.offset)
         let primaryOffset = axis.primary(item.offset)
         guard size.width > 0, size.height > 0, crossOrigin.isFinite, primaryOffset.isFinite else { return nil }
-        key = .init(kind: item.elementKind, path: path)
+        self.key = key
+        estimatedDimensions = estimated
         isLeading = primary.leading
         reservedLength = item.extendsBoundary ? axis.primary(size) : 0
         zIndex = item.zIndex
@@ -533,7 +576,8 @@ private struct CompositionalBoundary {
         } else {
             .trailing(limit: itemsStart)
         }
-        return CollectionSupplementaryLayout(key: key, naturalFrame: frame, zIndex: zIndex, pin: pin)
+        return CollectionSupplementaryLayout(key: key, naturalFrame: frame, zIndex: zIndex, pin: pin,
+                                             estimatedDimensions: estimatedDimensions)
     }
 }
 #endif

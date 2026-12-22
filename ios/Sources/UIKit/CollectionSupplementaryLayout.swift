@@ -6,6 +6,12 @@ struct CollectionSupplementaryKey: Hashable {
     let path: IndexPath
 }
 
+struct CollectionFittingDimensions: OptionSet, Sendable {
+    let rawValue: UInt8
+    static let width = Self(rawValue: 1 << 0)
+    static let height = Self(rawValue: 1 << 1)
+}
+
 struct CollectionSupplementaryLayout {
     enum Pin {
         case leading(limit: CGFloat)
@@ -16,6 +22,16 @@ struct CollectionSupplementaryLayout {
     let naturalFrame: CGRect
     let zIndex: Int
     let pin: Pin?
+    var estimatedDimensions: CollectionFittingDimensions = []
+
+    @MainActor
+    func attributes(for frame: CGRect) -> UICollectionViewLayoutAttributes {
+        let attributes = UICollectionViewLayoutAttributes(forSupplementaryViewOfKind: key.kind, with: key.path)
+        attributes.frame = frame
+        attributes.zIndex = zIndex
+        attributes.estimatedDimensions = estimatedDimensions
+        return attributes
+    }
 
     func frame(in bounds: CGRect, axis: UICollectionViewFlowLayout.ScrollDirection) -> CGRect {
         guard let pin else { return naturalFrame }
