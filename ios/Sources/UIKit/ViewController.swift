@@ -3,7 +3,10 @@ import Foundation
 
 open class UIViewController: UIResponder, Hashable {
     open var title: String? {
-        didSet { navigationItem.title = title }
+        didSet {
+            navigationItem.title = title
+            tabBarController?.updateTabBar()
+        }
     }
     private lazy var item: UINavigationItem = {
         let item = UINavigationItem(title: title ?? "")
@@ -14,6 +17,20 @@ open class UIViewController: UIResponder, Hashable {
     open var navigationItem: UINavigationItem { item }
     open var navigationController: UINavigationController? {
         (parent as? UINavigationController) ?? parent?.navigationController
+    }
+    open lazy var tabBarItem: UITabBarItem = {
+        let item = UITabBarItem(title: nil, image: nil, tag: 0)
+        item.owner = self
+        return item
+    }() {
+        didSet {
+            if oldValue.owner === self { oldValue.owner = nil }
+            tabBarItem.owner = self
+            tabBarController?.updateTabBar()
+        }
+    }
+    open var tabBarController: UITabBarController? {
+        (parent as? UITabBarController) ?? parent?.tabBarController
     }
     open var preferredContentSize = CGSize.zero {
         didSet { incomingPresentation?.hostWindow?.setNeedsLayout() }

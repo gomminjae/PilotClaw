@@ -386,6 +386,8 @@ Custom containers can use `addChild(_:)`, attach the child's view, and call `did
 
 Use `UINavigationController(rootViewController:)` to push and pop programmatic UIKit screens. The preview preserves stack entries, forwards appearance callbacks, and draws the navigation title and back button. Run `pilotclaw run examples/uikit-navigation-controller` to try [the navigation example](examples/uikit-navigation-controller/NavigationApp.swift).
 
+Use `UITabBarController` and titled `UITabBarItem` values to switch between UIKit controllers. The preview draws a text tab bar and keeps each controller and its state across selection changes. Run `pilotclaw run examples/uikit-tab-bar-controller` to try [the tab example](examples/uikit-tab-bar-controller/TabsApp.swift).
+
 Import SwiftUI and use `UIHostingController(rootView:)` for a UIKit child, a presented controller, or the window's root controller. Assign `rootView` to update the hosted content in place and use `sizeThatFits(in:)` to measure it before setting the UIKit frame. Hosted SwiftUI controls use the preview's pointer, keyboard, and accessibility support. See the [UIKit hosting example](examples/uikit-hosting-controller/README.md).
 
 Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The browser reports offsets through `contentOffset`, and `setContentOffset(_:animated:)` applies the requested position immediately. [Nested UIKit scroll example](examples/uikit-scroll/ScrollApp.swift)
