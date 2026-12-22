@@ -363,6 +363,7 @@ open class UIScrollView: UIView {
         get { bounds.origin }
         set { requestScrollOffset(newValue, animated: false) }
     }
+    var updatesPreviewOnScroll: Bool { false }
     package var previewScrollID: UInt32?
     private let documentBacked: Bool
     private var scrollRevision: UInt32 = 0
@@ -434,8 +435,9 @@ open class UIScrollView: UIView {
             requestedOffset = nil
             animatesScroll = false
         }
+        let previous = contentOffset
         let notified = updateScrollBounds(CGRect(origin: offset, size: super.bounds.size))
-        return notified || resolvedRequest
+        return notified || resolvedRequest || (updatesPreviewOnScroll && previous != contentOffset)
     }
 
     @discardableResult
