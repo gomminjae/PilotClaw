@@ -113,6 +113,8 @@ export default defineConfig({
     previewProject("ios-fonts", 8029, { exported: true }),
     ...(process.platform === "darwin" ? [
       previewProject("xcode-preview", 8020, { target: "TargetPreview" }),
+      previewProject("xcode-fixture-entry", 8986, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj" }),
+      previewProject("xcode-fixture-entry", 8987, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj", exported: true }),
       previewProject("xcode-dependencies", 8026, { target: "DependencyPreview" }),
       previewProject("xcode-workspace", 8027, {
         target: "WorkspacePreview",
