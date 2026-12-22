@@ -10,6 +10,20 @@ Paste Swift code or a public GitHub Swift file URL, try the app in your browser,
 
 ## Build an interactive preview
 
+### Homebrew
+
+On an Apple silicon Mac with macOS 14 or later, install [Swift.org 6.4.3](https://www.swift.org/install/macos/), then install Inlay and its Swift WebAssembly SDK.
+
+```sh
+brew install gomminjae/tap/inlay
+inlay setup
+inlay studio
+```
+
+The Homebrew package includes both WebAssembly engines and the browser adapter. It runs from any directory. If your Homebrew version asks you to trust the formula, run `brew trust --formula gomminjae/tap/inlay` and retry the install.
+
+### From source
+
 With the [preview toolchain](#prerequisites) installed, clone Inlay and start the studio.
 
 ```sh
@@ -23,8 +37,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio
 3. **Copy embed code** to insert the preview in an HTML page. For a public embed, set the HTTPS URL where you will host the exports, then upload the entire output directory.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \
-  studio --output ./dist/previews --base-url https://previews.example.com/apps/
+inlay studio --output ./dist/previews --base-url https://previews.example.com/apps/
 ```
 
 See the [static hosting requirements](#embed-a-uikit-preview) for WebAssembly serving and iframe settings.

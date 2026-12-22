@@ -52,3 +52,14 @@ Use the GitHub default branch as the integration branch and start each change on
 3. Fetch the latest default branch and rebase the task branch when integration requires it. Coordinate before rewriting a published branch that others use. Use `--force-with-lease` when updating a rebased branch. Rewriting the published default branch requires explicit agreement.
 4. Merge into the default branch with **Squash and merge** once the issue's acceptance criteria and relevant checks pass. Use the PR title as the squash commit title. [GitHub merge methods](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github)
 5. Fast-forward the primary checkout after merging and start follow-up work from the updated default branch. Use a revert PR to undo a shipped change in normal development.
+
+## Homebrew releases
+
+On Apple silicon, build the release CLI with the [preview toolchain](README.md#prerequisites) on PATH. Package the CLI together with its prebuilt runtime.
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --manifest-path engine/Cargo.toml --bin inlay
+engine/target/release/inlay package ./dist/inlay-package
+```
+
+Create the release archive from inside the package directory so it contains `bin/inlay` and `share/inlay`. Publish it to the versioned GitHub release and update the URL and SHA-256 in the [Homebrew tap](https://github.com/gomminjae/homebrew-tap).

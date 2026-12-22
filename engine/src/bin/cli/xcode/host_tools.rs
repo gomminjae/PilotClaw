@@ -128,7 +128,9 @@ pub(in crate::cli) fn build_host_tools(
         "Locating the macOS SDK for Xcode macro tools",
     )?;
     let compiler: Value = serde_json::from_str(&checked(
-        Command::new("swiftc").arg("-print-target-info").output()?,
+        crate::cli::swift_command("swiftc")
+            .arg("-print-target-info")
+            .output()?,
         "Locating the selected Swift toolchain's host libraries",
     )?)?;
     let host_libraries = Path::new(
@@ -146,7 +148,7 @@ pub(in crate::cli) fn build_host_tools(
         let mut staged = Vec::new();
         for (module_index, module) in tool.modules.iter().enumerate() {
             let files = stage_swift_sources(root, &directory.join(&module.name), &module.paths)?;
-            let mut command = Command::new("swiftc");
+            let mut command = crate::cli::swift_command("swiftc");
             command
                 .args(["-sdk", sdk.trim(), "-module-name"])
                 .arg(&module.name)
