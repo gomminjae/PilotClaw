@@ -112,6 +112,8 @@ export default defineConfig({
     previewProject("uikit-diffable-data-source", 8977),
     previewProject("uikit-diffable-section-snapshots", 9007),
     previewProject("uikit-diffable-section-snapshots", 9008, { exported: true }),
+    previewProject("uikit-batch-diffable-animations", 9019),
+    previewProject("uikit-batch-diffable-animations", 9020, { exported: true }),
     previewProject("uikit-cell-configuration", 8982),
     previewProject("uikit-cell-configuration", 8983, { exported: true }),
     previewProject("ios-fullscreen-cover", 8093),

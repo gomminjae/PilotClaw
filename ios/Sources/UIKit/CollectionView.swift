@@ -1,5 +1,6 @@
 #if os(WASI)
 import Foundation
+import PilotClawRuntime
 
 extension IndexPath {
     public init(item: Int, section: Int) { self.init(row: item, section: section) }
@@ -271,11 +272,14 @@ open class UICollectionView: UIScrollView {
     private var supplementaryClasses: [String: [String: UICollectionReusableView.Type]] = [:]
     private var reusableSupplementary: [String: [UICollectionReusableView]] = [:]
     private var displayedSupplementary: [CollectionSupplementaryKey: UICollectionReusableView] = [:]
+    private var displayedItemSupplementary: Set<CollectionSupplementaryKey> = []
     private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
     private let listBackgrounds = CollectionListBackgrounds()
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
+    private var batch = ListBatch()
+    let listMotion = ListUpdateMotion()
     fileprivate var measuredItemHeights: [IndexPath: CGFloat] = [:]
     private var measuredSupplementarySizes: [CollectionSupplementaryKey: CGSize] = [:]
     private var measuredViewport: CGSize?
@@ -292,13 +296,17 @@ open class UICollectionView: UIScrollView {
     }
 
     private var sections: [Int] {
-        guard let dataSource else { return [] }
         if let counts { return counts }
         let revision = reloadRevision
-        let count = max(0, dataSource.numberOfSections(in: self))
-        let items = (0..<count).map { max(0, dataSource.collectionView(self, numberOfItemsInSection: $0)) }
+        let items = querySections()
         if revision == reloadRevision { counts = items }
         return items
+    }
+
+    private func querySections() -> [Int] {
+        guard let dataSource else { return [] }
+        let count = max(0, dataSource.numberOfSections(in: self))
+        return (0..<count).map { max(0, dataSource.collectionView(self, numberOfItemsInSection: $0)) }
     }
 
     public init(frame: CGRect, collectionViewLayout layout: UICollectionViewLayout) {
@@ -442,6 +450,7 @@ open class UICollectionView: UIScrollView {
     }
 
     open func reloadData() {
+        _ = listMotion.start(animated: false)
         reloadRevision &+= 1
         counts = nil
         invalidateMeasuredItems()
@@ -450,6 +459,110 @@ open class UICollectionView: UIScrollView {
         for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
         removeOrthogonalViews()
         setNeedsLayout()
+    }
+
+    open func performBatchUpdates(_ updates: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {
+        performBatchUpdates({ updates?() }, completion: completion)
+    }
+
+    // Swift cannot spell an optional nonescaping closure like the SDK's imported block.
+    open func performBatchUpdates(_ updates: () -> Void, completion: ((Bool) -> Void)? = nil) {
+        startUpdates()
+        updates()
+        finishUpdates(completion: completion)
+    }
+
+    open func insertSections(_ sections: IndexSet) { updateSections(.insert(Array(sections))) }
+    open func deleteSections(_ sections: IndexSet) { updateSections(.delete(Array(sections))) }
+    open func reloadSections(_ sections: IndexSet) { updateSections(.reload(Array(sections))) }
+
+    open func moveSection(_ section: Int, toSection newSection: Int) {
+        updateSections(.move(section, newSection))
+    }
+
+    open func insertItems(at indexPaths: [IndexPath]) { updateItems(.insert(indexPaths)) }
+    open func deleteItems(at indexPaths: [IndexPath]) { updateItems(.delete(indexPaths)) }
+    open func reloadItems(at indexPaths: [IndexPath]) { updateItems(.reload(indexPaths)) }
+
+    open func moveItem(at indexPath: IndexPath, to newIndexPath: IndexPath) {
+        updateItems(.move(indexPath, newIndexPath))
+    }
+
+    private func startUpdates() {
+        let counts = sections
+        batch.begin(counts: counts, revision: reloadRevision)
+    }
+
+    private func updateSections(_ operation: ListChanges<Int>.Operation) {
+        startUpdates()
+        batch.changeSections(operation, animated: true)
+        finishUpdates(completion: nil)
+    }
+
+    private func updateItems(_ operation: ListChanges<IndexPath>.Operation) {
+        startUpdates()
+        batch.changeItems(operation, animated: true)
+        finishUpdates(completion: nil)
+    }
+
+    private func finishUpdates(completion: ((Bool) -> Void)?) {
+        guard let updates = batch.end(completion: completion) else { return }
+        let counts = querySections()
+        guard updates.revision == reloadRevision, let mapping = updates.mapping(to: counts) else {
+            reloadData()
+            layoutIfNeeded()
+            listMotion.complete(updates.completions, finished: false, animated: false)
+            return
+        }
+        if updates.isEmpty {
+            setNeedsLayout()
+            layoutIfNeeded()
+            listMotion.complete(updates.completions, finished: true, animated: false)
+        } else {
+            let revision = reloadRevision &+ 1
+            let animated = applyListUpdate(mapping, counts: counts, animated: updates.animated)
+            listMotion.complete(updates.completions, finished: reloadRevision == revision, animated: animated)
+        }
+    }
+
+    func applyListUpdate(_ mapping: ListUpdateMapping, counts: [Int], animated: Bool) -> Bool {
+        reloadRevision &+= 1
+        let revision = reloadRevision
+        self.counts = counts
+        selected = selected.flatMap(mapping.item)
+        for path in Array(displayed.keys) where mapping.retainedItem(path) == nil { recycleCell(at: path) }
+        displayed = remapListEntries(displayed, by: mapping.retainedItem)
+        for (path, cell) in displayed { cell.displayedIndexPath = path }
+        measuredItemHeights = remapListEntries(measuredItemHeights, by: mapping.retainedItem)
+
+        for (section, view) in orthogonalViews where mapping.retainedSection(section) == nil {
+            view.removeFromSuperview()
+        }
+        orthogonalViews = remapListEntries(orthogonalViews, by: mapping.retainedSection)
+
+        let global = (layout as? UICollectionViewCompositionalLayout)?.configuration.boundarySupplementaryItems ?? []
+        let globalKinds = Set(global.map(\.elementKind))
+        let itemKeys = displayedItemSupplementary
+        let supplementaryPath: (CollectionSupplementaryKey) -> CollectionSupplementaryKey? = { key in
+            if key.path.section == 0 && globalKinds.contains(key.kind) { return key }
+            let path = itemKeys.contains(key) ? mapping.retainedItem(key.path) :
+                mapping.retainedSection(key.path.section).map { IndexPath(item: key.path.item, section: $0) }
+            guard let path, path.section != 0 || !globalKinds.contains(key.kind) else { return nil }
+            return .init(kind: key.kind, path: path)
+        }
+        for key in Array(displayedSupplementary.keys) where supplementaryPath(key) == nil {
+            recycleSupplementary(at: key)
+            guard revision == reloadRevision else { return false }
+        }
+        // Recompute offscreen measurements when their views are requested.
+        measuredSupplementarySizes = remapListEntries(
+            measuredSupplementarySizes.filter { displayedSupplementary[$0.key] != nil }, by: supplementaryPath)
+        displayedSupplementary = remapListEntries(displayedSupplementary, by: supplementaryPath)
+        displayedItemSupplementary = Set(itemKeys.compactMap(supplementaryPath))
+        let animates = listMotion.start(animated: animated)
+        setNeedsLayout()
+        layoutIfNeeded()
+        return animates && reloadRevision == revision
     }
 
     open func scrollToItem(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {
@@ -514,6 +627,7 @@ open class UICollectionView: UIScrollView {
 
     open override func layoutSubviews() {
         super.layoutSubviews()
+        guard batch.depth == 0 else { return }
         let revision = reloadRevision
         if measuredViewport != bounds.size {
             measuredItemHeights.removeAll()
@@ -553,6 +667,7 @@ open class UICollectionView: UIScrollView {
             for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
             listBackgrounds.display(geometry.listSectionBackgrounds.filter { $0.value.frame.intersects(bounds) }, in: self)
             var resized = false
+            var orderedCells: [ObjectIdentifier: [UIView]] = [:]
             for (path, frame, host) in visible {
                 let cell: UICollectionViewCell
                 if let existing = displayed[path] {
@@ -562,6 +677,7 @@ open class UICollectionView: UIScrollView {
                     guard reloadRevision == revision else { return }
                     precondition(cell.superview == nil, "Provide a separate UICollectionViewCell for each visible item.")
                     cell.displayedIndexPath = path
+                    cell.previewListTransitionID = Preview.allocateViewID()
                     cell.isSelected = selected == path
                     displayed[path] = cell
                 } else {
@@ -571,6 +687,7 @@ open class UICollectionView: UIScrollView {
                 if cell.superview !== host { host.addSubview(cell) }
                 let listRow = geometry.listRow(at: path)
                 (cell as? UICollectionViewListCell)?.applyListRow(listRow, editing: isEditing)
+                orderedCells[ObjectIdentifier(host), default: []].append(cell)
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
                     let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
                     attributes.frame = frame
@@ -583,6 +700,7 @@ open class UICollectionView: UIScrollView {
                     }
                 }
             }
+            for cells in orderedCells.values { cells.first?.superview?.orderListCells(cells) }
             let resizedSupplementary = displaySupplementary(using: geometry, hosts: hosts, revision: revision,
                                                               measured: &measuredSupplementary)
             guard reloadRevision == revision else { return }
@@ -671,6 +789,11 @@ open class UICollectionView: UIScrollView {
             } else {
                 continue
             }
+            if geometry.itemSupplementaryLayout(for: key) != nil {
+                displayedItemSupplementary.insert(key)
+            } else {
+                displayedItemSupplementary.remove(key)
+            }
             if !item.estimatedDimensions.isEmpty, measured.insert(key).inserted {
                 let fitting = view.preferredLayoutAttributesFitting(item.attributes(for: frame))
                 guard reloadRevision == revision else { return false }
@@ -723,6 +846,7 @@ open class UICollectionView: UIScrollView {
     }
 
     private func recycleSupplementary(at key: CollectionSupplementaryKey) {
+        displayedItemSupplementary.remove(key)
         guard let view = displayedSupplementary.removeValue(forKey: key) else { return }
         view.previewContentID = nil
         view.removeFromSuperview()
@@ -736,7 +860,7 @@ open class UICollectionView: UIScrollView {
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayed.removeValue(forKey: path) else { return }
         cell.displayedIndexPath = nil
-        cell.previewContentID = nil
+        cell.resetPreviewListIdentity()
         cell.removeFromSuperview()
         if let identifier = cell.reuseIdentifier, registered[identifier] == Swift.type(of: cell) { reusable.append(cell) }
     }

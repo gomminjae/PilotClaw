@@ -1,5 +1,6 @@
 #if os(WASI)
 import Foundation
+import PilotClawRuntime
 
 extension IndexPath {
     public init(row: Int, section: Int) {
@@ -212,6 +213,10 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
 open class UITableView: UIScrollView {
     public enum Style: Int { case plain }
     public enum ScrollPosition: Int { case none, top, middle, bottom }
+    public enum RowAnimation: Int {
+        case fade, right, left, top, bottom, none, middle
+        case automatic = 100
+    }
 
     nonisolated public static let automaticDimension: CGFloat = -1
     public let style: Style
@@ -278,6 +283,8 @@ open class UITableView: UIScrollView {
     let previewRowSwipes = TableRowSwipes()
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
+    private var batch = ListBatch()
+    let listMotion = ListUpdateMotion()
 
     private var measuredHeights: [IndexPath: CGFloat] = [:]
     private var measuredWidth: CGFloat?
@@ -309,12 +316,16 @@ open class UITableView: UIScrollView {
 
     private var sections: [Int] {
         if let sectionRows { return sectionRows }
-        guard let dataSource else { return [] }
         let revision = reloadRevision
-        let count = max(0, dataSource.numberOfSections(in: self))
-        let rows = (0..<count).map { max(0, dataSource.tableView(self, numberOfRowsInSection: $0)) }
+        let rows = querySections()
         if reloadRevision == revision { sectionRows = rows }
         return rows
+    }
+
+    private func querySections() -> [Int] {
+        guard let dataSource else { return [] }
+        let count = max(0, dataSource.numberOfSections(in: self))
+        return (0..<count).map { max(0, dataSource.tableView(self, numberOfRowsInSection: $0)) }
     }
 
     public init(frame: CGRect, style: Style) {
@@ -404,6 +415,7 @@ open class UITableView: UIScrollView {
     }
 
     open func reloadData() {
+        _ = listMotion.start(animated: false)
         reloadRevision &+= 1
         sectionRows = nil
         invalidateSectionAccessories()
@@ -411,6 +423,120 @@ open class UITableView: UIScrollView {
         indexPathForSelectedRow = nil
         for indexPath in Array(displayedCells.keys) { recycleCell(at: indexPath) }
         setNeedsLayout()
+    }
+
+    open func performBatchUpdates(_ updates: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {
+        performBatchUpdates({ updates?() }, completion: completion)
+    }
+
+    // Swift cannot spell an optional nonescaping closure like the SDK's imported block.
+    open func performBatchUpdates(_ updates: () -> Void, completion: ((Bool) -> Void)? = nil) {
+        startUpdates()
+        updates()
+        finishUpdates(completion: completion)
+    }
+
+    open func beginUpdates() { startUpdates() }
+
+    open func endUpdates() { finishUpdates(completion: nil) }
+
+    open func insertSections(_ sections: IndexSet, with animation: RowAnimation) {
+        updateSections(.insert(Array(sections)), animation: animation)
+    }
+
+    open func deleteSections(_ sections: IndexSet, with animation: RowAnimation) {
+        updateSections(.delete(Array(sections)), animation: animation)
+    }
+
+    open func reloadSections(_ sections: IndexSet, with animation: RowAnimation) {
+        updateSections(.reload(Array(sections)), animation: animation)
+    }
+
+    open func moveSection(_ section: Int, toSection newSection: Int) {
+        updateSections(.move(section, newSection), animation: .automatic)
+    }
+
+    open func insertRows(at indexPaths: [IndexPath], with animation: RowAnimation) {
+        updateRows(.insert(indexPaths), animation: animation)
+    }
+
+    open func deleteRows(at indexPaths: [IndexPath], with animation: RowAnimation) {
+        updateRows(.delete(indexPaths), animation: animation)
+    }
+
+    open func reloadRows(at indexPaths: [IndexPath], with animation: RowAnimation) {
+        updateRows(.reload(indexPaths), animation: animation)
+    }
+
+    open func moveRow(at indexPath: IndexPath, to newIndexPath: IndexPath) {
+        updateRows(.move(indexPath, newIndexPath), animation: .automatic)
+    }
+
+    private func startUpdates() {
+        let counts = sections
+        batch.begin(counts: counts, revision: reloadRevision)
+    }
+
+    private func updateSections(_ operation: ListChanges<Int>.Operation, animation: RowAnimation) {
+        startUpdates()
+        batch.changeSections(operation, animated: animation != .none)
+        finishUpdates(completion: nil)
+    }
+
+    private func updateRows(_ operation: ListChanges<IndexPath>.Operation, animation: RowAnimation) {
+        startUpdates()
+        batch.changeItems(operation, animated: animation != .none)
+        finishUpdates(completion: nil)
+    }
+
+    private func finishUpdates(completion: ((Bool) -> Void)?) {
+        guard let updates = batch.end(completion: completion) else { return }
+        let counts = querySections()
+        guard updates.revision == reloadRevision, let mapping = updates.mapping(to: counts) else {
+            reloadData()
+            layoutIfNeeded()
+            listMotion.complete(updates.completions, finished: false, animated: false)
+            return
+        }
+        if updates.isEmpty {
+            setNeedsLayout()
+            layoutIfNeeded()
+            listMotion.complete(updates.completions, finished: true, animated: false)
+        } else {
+            let revision = reloadRevision &+ 1
+            let animated = applyListUpdate(mapping, counts: counts, animated: updates.animated)
+            listMotion.complete(updates.completions, finished: reloadRevision == revision, animated: animated)
+        }
+    }
+
+    func applyListUpdate(_ mapping: ListUpdateMapping, counts: [Int], animated: Bool) -> Bool {
+        reloadRevision &+= 1
+        let revision = reloadRevision
+        sectionRows = counts
+        previewRowSwipes.close()
+        indexPathForSelectedRow = indexPathForSelectedRow.flatMap(mapping.item)
+        for path in Array(displayedCells.keys) where mapping.retainedItem(path) == nil { recycleCell(at: path) }
+        displayedCells = remapListEntries(displayedCells, by: mapping.retainedItem)
+        for (path, cell) in displayedCells {
+            cell.displayedIndexPath = path
+            cell.previewSwipeIDs = nil
+        }
+        measuredHeights = remapListEntries(measuredHeights, by: mapping.retainedItem)
+
+        let accessoryPath: (TableSectionAccessory) -> TableSectionAccessory? = { key in
+            mapping.retainedSection(key.section).map { .init(section: $0, kind: key.kind) }
+        }
+        for key in Array(displayedAccessories.keys) where accessoryPath(key) == nil {
+            endDisplaying(key)
+            guard revision == reloadRevision else { return false }
+        }
+        displayedAccessories = remapListEntries(displayedAccessories, by: accessoryPath)
+        accessoryHeights = remapListEntries(accessoryHeights, by: accessoryPath)
+        accessoryDescriptions = nil
+        let animates = listMotion.start(animated: animated)
+        setNeedsLayout()
+        layoutIfNeeded()
+        return animates && reloadRevision == revision
     }
 
     open func rectForRow(at indexPath: IndexPath) -> CGRect {
@@ -466,6 +592,7 @@ open class UITableView: UIScrollView {
 
     open override func layoutSubviews() {
         super.layoutSubviews()
+        guard batch.depth == 0 else { return }
         let revision = reloadRevision
         if usesAutomaticHeight, measuredWidth != bounds.width {
             measuredHeights.removeAll()
@@ -503,6 +630,7 @@ open class UITableView: UIScrollView {
                     guard reloadRevision == revision else { return }
                     precondition(cell.superview == nil, "Provide a separate UITableViewCell for each visible row.")
                     cell.displayedIndexPath = path
+                    cell.previewListTransitionID = Preview.allocateViewID()
                     cell.setSelected(indexPathForSelectedRow == path, animated: false)
                     displayedCells[path] = cell
                     insertedCell = true
@@ -522,6 +650,7 @@ open class UITableView: UIScrollView {
                     }
                 }
             }
+            orderListCells(visible.compactMap { displayedCells[$0.path] })
             let accessoriesResized = layoutSectionAccessories(using: geometry, revision: revision, afterCells: insertedCell)
             guard reloadRevision == revision else { return }
             resized = resized || accessoriesResized
@@ -663,7 +792,7 @@ open class UITableView: UIScrollView {
         previewRowSwipes.close(for: cell)
         cell.previewSwipeIDs = nil
         cell.displayedIndexPath = nil
-        cell.previewContentID = nil
+        cell.resetPreviewListIdentity()
         cell.removeFromSuperview()
         if cell.reuseIdentifier != nil { reusableCells.append(cell) }
     }

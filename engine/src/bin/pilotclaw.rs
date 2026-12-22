@@ -1108,6 +1108,8 @@ let package = Package(
                 "-Xlinker",
                 "--export=pilotclaw_app_tap",
                 "-Xlinker",
+                "--export=pilotclaw_app_finish_motion",
+                "-Xlinker",
                 "--export=pilotclaw_app_record_scroll",
                 "-Xlinker",
                 "--export=pilotclaw_app_edit",

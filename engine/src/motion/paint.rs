@@ -62,7 +62,9 @@ impl PaintMotion {
         let mut opacities = HashMap::new();
         for group in &mut next.opacities {
             if let Some(track) = Track::resolve(
-                self.opacities.get(&group.id),
+                self.opacities
+                    .get(&group.id)
+                    .filter(|_| !scopes.suppresses(group.scope)),
                 previous_opacity.get(&group.id).copied(),
                 group.value,
                 scopes.for_scope(group.scope),
@@ -88,7 +90,7 @@ impl PaintMotion {
         let mut fills = HashMap::new();
         for (part, shape, rgba, scope) in fill_nodes(next) {
             let track = Track::resolve(
-                self.fills.get(&part),
+                self.fills.get(&part).filter(|_| !scopes.suppresses(scope)),
                 previous.get(&part).copied(),
                 fill_color(rgba),
                 scopes.for_scope(scope),

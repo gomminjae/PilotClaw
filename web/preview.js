@@ -154,6 +154,13 @@ async function start(loadApp, embedded) {
   let syncingFocus = false;
   const fixed = { element: controlLayer, left: 0, top: 0, width, height };
   let frameRequest;
+  let motionCompletion = 0;
+  let acknowledgedMotion = 0;
+  const finishMotion = () => {
+    if (motionCompletion <= acknowledgedMotion || engine.hasLayoutAnimation()) return;
+    const id = acknowledgedMotion = motionCompletion;
+    act(() => app.finishMotion(id));
+  };
   let inspected = [];
   const syncWebViews = createWebViews({
     onEvent: (id, event, isCurrent) => act(() => isCurrent() ? app.webEvent(id, event) : undefined),
@@ -178,6 +185,7 @@ async function start(loadApp, embedded) {
           }
         }
       }
+      finishMotion();
       if (follows) frameRequest = requestAnimationFrame(animate);
     } catch (error) {
       showError(error);
@@ -215,7 +223,7 @@ async function start(loadApp, embedded) {
   // Report the destination from focusout so moving between fields updates both bindings together.
   controls.addEventListener("focusin", (event) => reportInputFocus(event.target));
   controls.addEventListener("focusout", (event) => reportInputFocus(event.relatedTarget));
-  const render = ({ scene, tree, message, navigationPages = [], presentationOverlay, animation, didRender }) => {
+  const render = ({ scene, tree, message, navigationPages = [], presentationOverlay, animation, motionCompletion: completion, didRender }) => {
     if (tree) {
       const nextPage = navigationPages.at(-1);
       const pageChanged = currentPage !== nextPage;
@@ -308,6 +316,8 @@ async function start(loadApp, embedded) {
     if (status.textContent !== message) status.textContent = message;
     if (embedded) status.hidden = true;
     didRender?.();
+    if (completion !== undefined) motionCompletion = completion;
+    finishMotion();
   };
   device.hidden = false;
   if (app.tree) controls.hidden = false;

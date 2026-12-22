@@ -100,6 +100,7 @@ pub(super) struct TransitionMotion {
 #[derive(Clone)]
 pub(crate) struct Departure {
     id: String,
+    scope: Option<u32>,
     bounds: Bounds,
     track: EffectTrack,
     pub(crate) effect: Effect,
@@ -219,6 +220,7 @@ impl TransitionMotion {
             covered_until = group.events.end;
             motion.departures.push(Departure {
                 id: group.id.clone(),
+                scope: group.scope.map(|index| previous.animation_scopes[index].id),
                 bounds: group.bounds,
                 track: EffectTrack {
                     from: group.effect,
@@ -233,7 +235,12 @@ impl TransitionMotion {
         motion.departures.extend(
             self.departures
                 .iter()
-                .filter(|departure| !new.contains(departure.id.as_str()))
+                .filter(|departure| {
+                    !new.contains(departure.id.as_str())
+                        && !departure
+                            .scope
+                            .is_some_and(|id| matches!(scopes.active.get(&id), Some(None)))
+                })
                 .cloned(),
         );
 
@@ -244,7 +251,11 @@ impl TransitionMotion {
             .collect();
         covered_until = 0;
         for group in &next.transitions {
-            let ongoing = self.insertions.get(&group.id).copied();
+            let ongoing = self
+                .insertions
+                .get(&group.id)
+                .copied()
+                .filter(|_| !scopes.suppresses(group.scope));
             let entering = || {
                 if old.contains(group.id.as_str())
                     || group.events.start < covered_until
