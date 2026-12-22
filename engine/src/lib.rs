@@ -530,6 +530,12 @@ pub struct Node {
 struct InputFocus {
     id: u32,
     focused: bool,
+    #[serde(
+        rename = "keepsFocusOnPointerTap",
+        default,
+        skip_serializing_if = "crate::is_false"
+    )]
+    keeps_focus_on_pointer_tap: bool,
 }
 
 #[derive(Clone, Deserialize)]

@@ -240,6 +240,8 @@ export default defineConfig({
     previewProject("ios-focus-state", 8952, { exported: true }),
     previewProject("uikit-refresh-control", 9003),
     previewProject("uikit-refresh-control", 9004, { exported: true }),
+    previewProject("uikit-search-controller", 9001),
+    previewProject("uikit-search-controller", 9002, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 
