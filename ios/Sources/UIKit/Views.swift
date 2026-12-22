@@ -129,6 +129,12 @@ public final class UIColor: Sendable {
     public static let systemGreen = UIColor(light: .init(52, 199, 89, 255), dark: .init(48, 209, 88, 255))
     public static let systemPink = UIColor(light: .init(255, 45, 85, 255), dark: .init(255, 55, 95, 255))
     public static let systemGray4 = UIColor(light: .init(209, 209, 214, 255), dark: .init(58, 58, 60, 255))
+    public static let systemGroupedBackground = UIColor(
+        light: .init(242, 242, 247, 255), dark: .init(0, 0, 0, 255)
+    )
+    public static let secondarySystemGroupedBackground = UIColor(
+        light: .init(255, 255, 255, 255), dark: .init(28, 28, 30, 255)
+    )
     public static let tertiarySystemGroupedBackground = UIColor(
         light: .init(242, 242, 247, 255), dark: .init(44, 44, 46, 255)
     )

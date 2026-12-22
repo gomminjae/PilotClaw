@@ -153,14 +153,19 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     }
 
     open override func sizeThatFits(_ size: CGSize) -> CGSize {
-        if let height = configuredContent.fittedHeight(width: size.width) {
+        let width = contentWidth(for: size.width)
+        if let height = configuredContent.fittedHeight(width: width) {
             return CGSize(width: size.width, height: height)
         }
         let fitted = contentView.systemLayoutSizeFitting(
-            CGSize(width: size.width, height: 0), withHorizontalFittingPriority: .required,
+            CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel)
-        return fitted.height > 0 ? fitted : super.sizeThatFits(size)
+        guard fitted.height > 0 else { return super.sizeThatFits(size) }
+        let reservedWidth = size.width == width ? 0 : size.width - width
+        return CGSize(width: fitted.width + reservedWidth, height: fitted.height)
     }
+
+    func contentWidth(for width: CGFloat) -> CGFloat { width }
 
     open override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
         -> UICollectionViewLayoutAttributes {
@@ -171,7 +176,8 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
 
     open override func layoutSubviews() {
         super.layoutSubviews()
-        contentView.frame = bounds
+        contentView.frame = CGRect(origin: bounds.origin,
+                                   size: CGSize(width: contentWidth(for: bounds.width), height: bounds.height))
         if contentConfiguration == nil, let collection = owningCollection,
            let path = displayedIndexPath, collection.measuredItemHeights[path] != nil {
             var contentLayout = AutoLayout()
@@ -204,10 +210,6 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
             collection?.selectPreviewCell(self, at: indexPath)
         })
     }
-}
-
-open class UICollectionViewListCell: UICollectionViewCell {
-    open func defaultContentConfiguration() -> UIListContentConfiguration { .cell() }
 }
 
 open class UICollectionView: UIScrollView {
@@ -250,6 +252,9 @@ open class UICollectionView: UIScrollView {
         didSet { if oldValue !== delegate { setNeedsLayout() } }
     }
     open var allowsSelection = true
+    open var isEditing = false {
+        didSet { if oldValue != isEditing { setNeedsLayout() } }
+    }
     open var collectionViewLayout: UICollectionViewLayout {
         get { layout }
         set { setCollectionViewLayout(newValue, animated: false) }
@@ -267,6 +272,7 @@ open class UICollectionView: UIScrollView {
     private var reusableSupplementary: [String: [UICollectionReusableView]] = [:]
     private var displayedSupplementary: [CollectionSupplementaryKey: UICollectionReusableView] = [:]
     private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
+    private let listBackgrounds = CollectionListBackgrounds()
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -299,7 +305,7 @@ open class UICollectionView: UIScrollView {
         self.layout = layout
         super.init(frame: frame)
         layout.collectionView = self
-        backgroundColor = .systemBackground
+        backgroundColor = defaultBackgroundColor
     }
 
     public override convenience init(frame: CGRect) {
@@ -310,12 +316,18 @@ open class UICollectionView: UIScrollView {
 
     open func setCollectionViewLayout(_ newLayout: UICollectionViewLayout, animated: Bool) {
         guard layout !== newLayout, newLayout.collectionView == nil else { return }
+        let usesDefaultBackground = backgroundColor === defaultBackgroundColor
         layout.collectionView = nil
         layout = newLayout
+        if usesDefaultBackground { backgroundColor = defaultBackgroundColor }
         removeOrthogonalViews()
         invalidateMeasuredItems()
         newLayout.collectionView = self
         setNeedsLayout()
+    }
+
+    private var defaultBackgroundColor: UIColor {
+        (layout as? UICollectionViewCompositionalLayout)?.listBackgroundColor ?? .systemBackground
     }
 
     open func numberOfItems(inSection section: Int) -> Int {
@@ -510,6 +522,7 @@ open class UICollectionView: UIScrollView {
         }
         guard var geometry else {
             contentSize = bounds.size
+            listBackgrounds.display([:], in: self)
             for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
             for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
             removeOrthogonalViews()
@@ -538,6 +551,7 @@ open class UICollectionView: UIScrollView {
             }
             let paths = Set(visible.map { $0.0 })
             for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
+            listBackgrounds.display(geometry.listSectionBackgrounds.filter { $0.value.frame.intersects(bounds) }, in: self)
             var resized = false
             for (path, frame, host) in visible {
                 let cell: UICollectionViewCell
@@ -555,13 +569,15 @@ open class UICollectionView: UIScrollView {
                 }
                 cell.frame = frame
                 if cell.superview !== host { host.addSubview(cell) }
+                let listRow = geometry.listRow(at: path)
+                (cell as? UICollectionViewListCell)?.applyListRow(listRow, editing: isEditing)
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
                     let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
                     attributes.frame = frame
                     let height = cell.preferredLayoutAttributesFitting(attributes).size.height
                     guard reloadRevision == revision else { return }
                     if height.isFinite, height > 0 {
-                        let rounded = max(1, ceil(height))
+                        let rounded = max(listRow == nil ? 1 : CollectionListRow.minimumHeight, ceil(height))
                         resized = resized || rounded != frame.height
                         measuredItemHeights[path] = rounded
                     }
@@ -731,6 +747,8 @@ protocol CollectionLayoutGeometry {
     var contentSize: CGSize { get }
     var supplementary: [CollectionSupplementaryLayout] { get }
     var hasEstimatedHeights: Bool { get }
+    var listSectionBackgrounds: [Int: CollectionListSectionBackground] { get }
+    func listRow(at path: IndexPath) -> CollectionListRow?
     func estimatesHeight(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
@@ -744,6 +762,8 @@ protocol CollectionLayoutGeometry {
 
 extension CollectionLayoutGeometry {
     var supplementary: [CollectionSupplementaryLayout] { [] }
+    var listSectionBackgrounds: [Int: CollectionListSectionBackground] { [:] }
+    func listRow(at path: IndexPath) -> CollectionListRow? { nil }
     var remeasuresContents: Bool { hasEstimatedHeights || supplementary.contains { !$0.estimatedDimensions.isEmpty } }
 
     func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout? { nil }
