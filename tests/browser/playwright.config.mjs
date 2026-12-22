@@ -40,6 +40,7 @@ export default defineConfig({
     previewProject("ios-secure-field", 8936, { exported: true }),
     previewProject("uikit-guests", 8011),
     previewProject("uikit-navigation-controller", 8975),
+    previewProject("uikit-tab-bar-controller", 8976),
     previewProject("uikit-images", 8023),
     previewProject("ios-images", 8014),
     previewProject("ios-images", 8015, { exported: true }),
