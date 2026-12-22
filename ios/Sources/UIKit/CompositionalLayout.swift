@@ -275,6 +275,7 @@ open class NSCollectionLayoutSection: NSObject {
     open var interGroupSpacing: CGFloat = 0
     open var orthogonalScrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior = .none
     open var boundarySupplementaryItems: [NSCollectionLayoutBoundarySupplementaryItem] = []
+    var listConfiguration: UICollectionLayoutListConfiguration?
 
     public init(group: NSCollectionLayoutGroup) { self.group = group }
 }
@@ -294,6 +295,7 @@ open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
     }
 
     private let provider: SectionProvider
+    var listBackgroundColor: UIColor?
     private struct Key: Equatable {
         let counts: [Int]
         let viewport: CGSize
@@ -361,11 +363,13 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let estimatedSlots: Set<Int>
         let supplementarySlots: [[CollectionItemSupplementary]]
         let orthogonal: OrthogonalCollectionSection?
+        let listShowsSeparators: Bool?
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
     let contentSize: CGSize
     let supplementary: [CollectionSupplementaryLayout]
+    let listSectionBackgrounds: [Int: CollectionListSectionBackground]
     private let sections: [Section?]
     private let heights: [IndexPath: CGFloat]
     private let supplementaryBleed: CGSize?
@@ -377,6 +381,11 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             return false
         }
         return section.estimatedSlots.contains(path.item % section.frames.count)
+    }
+
+    func listRow(at path: IndexPath) -> CollectionListRow? {
+        guard let section = sections[path.section], let showsSeparators = section.listShowsSeparators else { return nil }
+        return CollectionListRow(showsSeparator: showsSeparators && path.item < section.count - 1)
     }
 
     @MainActor
@@ -394,6 +403,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         var sections: [Section?] = []
         var itemSupplementaryBleed: CGSize?
         var supplementary: [CollectionSupplementaryLayout] = []
+        var listBackgrounds: [Int: CollectionListSectionBackground] = [:]
         for (index, count) in counts.enumerated() {
             guard let layout = section(index) else {
                 sections.append(nil)
@@ -467,6 +477,14 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 sections.append(nil)
                 continue
             }
+            let list = axis == .vertical && orthogonal == nil ? layout.listConfiguration : nil
+            if let list {
+                listBackgrounds[index] = CollectionListSectionBackground(
+                    frame: CGRect(x: 0, y: cursor, width: viewport.width, height: end + trailingLength + endInset - cursor),
+                    rows: CGRect(x: container.minX, y: start, width: container.width, height: itemsLength),
+                    configuration: list
+                )
+            }
             if groups > 0 {
                 let measuredHeights = (bySection[index] ?? []).compactMap { heights[$0] }
                 let measuredRange = measuredHeights.min().flatMap { minimum in measuredHeights.max().map { minimum...$0 } }
@@ -479,7 +497,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 }
                 sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
                                         estimatedSlots: estimatedSlots, supplementarySlots: templates.map(\.supplementary),
-                                        orthogonal: orthogonal))
+                                        orthogonal: orthogonal, listShowsSeparators: list?.showsSeparators))
             } else {
                 sections.append(nil)
             }
@@ -499,6 +517,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         }
         self.sections = sections
         self.supplementary = supplementary
+        listSectionBackgrounds = listBackgrounds
         supplementaryBleed = itemSupplementaryBleed
         contentSize = axis.size(primary: contentEnd + globalFooter, cross: axis.cross(viewport))
     }
