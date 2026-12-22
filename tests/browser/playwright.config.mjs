@@ -92,6 +92,7 @@ export default defineConfig({
     previewProject("uikit-table-view", 8972, { exported: true }),
     previewProject("uikit-collection-view", 8973),
     previewProject("uikit-collection-view", 8974, { exported: true }),
+    previewProject("uikit-diffable-data-source", 8977),
     previewProject("ios-fullscreen-cover", 8093),
     previewProject("ios-observable", 8081),
     previewProject("ios-publisher", 8082),
