@@ -9,7 +9,7 @@ open class UINavigationItem: NSObject {
     open var searchController: UISearchController? {
         didSet {
             guard oldValue !== searchController else { return }
-            oldValue?.searchBar.endPreviewEditing()
+            oldValue?.endPreviewNavigationSearch()
             owner?.navigationController?.updateNavigationBar()
         }
     }
@@ -47,9 +47,7 @@ open class UINavigationBar: UIView {
             backButton.addAction(UIAction { _ in onBack() }, for: .touchUpInside)
             addSubview(backButton)
         }
-        let nextSearchBar = items.last?.searchController.flatMap {
-            $0.searchResultsController == nil ? $0.searchBar : nil
-        }
+        let nextSearchBar = items.last?.searchController?.searchBar
         if searchBar !== nextSearchBar {
             searchBar?.removeFromSuperview()
             searchBar = nextSearchBar
@@ -80,6 +78,7 @@ open class UINavigationController: UIViewController {
     private let contentView = UIView()
     private var stack: [UIViewController] = []
     private weak var displayedController: UIViewController?
+    private weak var displayedSearchController: UISearchController?
 
     open var viewControllers: [UIViewController] {
         get { stack }
@@ -111,6 +110,7 @@ open class UINavigationController: UIViewController {
         navigationBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: barHeight)
         contentView.frame = CGRect(x: 0, y: barHeight, width: view.bounds.width, height: view.bounds.height - barHeight)
         displayedController?.viewIfLoaded?.frame = contentView.bounds
+        layoutSearchPresentation()
     }
 
     open func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
@@ -125,7 +125,7 @@ open class UINavigationController: UIViewController {
         let removed = stack.filter { !viewControllers.contains($0) }
         stack = viewControllers
         for controller in removed where controller.parent === self {
-            controller.navigationItem.searchController?.searchBar.endPreviewEditing()
+            controller.navigationItem.searchController?.endPreviewNavigationSearch()
             controller.willMove(toParent: nil)
             controller.viewIfLoaded?.removeFromSuperview()
             controller.removeFromParent()
@@ -174,6 +174,7 @@ open class UINavigationController: UIViewController {
     private func showTopController() {
         let top = topViewController
         guard displayedController !== top else { return }
+        removeSearchPresentation()
         displayedController?.viewIfLoaded?.removeFromSuperview()
         displayedController = top
         if let top {
@@ -182,6 +183,40 @@ open class UINavigationController: UIViewController {
             contentView.addSubview(child)
         }
         viewIfLoaded?.setNeedsLayout()
+    }
+
+    private func layoutSearchPresentation() {
+        guard !navigationBar.isHidden, let search = displayedController?.navigationItem.searchController,
+              search.isActive, search.searchResultsController != nil else {
+            removeSearchPresentation()
+            return
+        }
+        if displayedSearchController !== search {
+            removeSearchPresentation()
+            guard search.parent == nil else { return }
+            addChild(search)
+            guard search.parent === self else { return }
+            displayedSearchController = search
+        }
+        let showsResults = search.layoutPreviewPresentation(in: contentView.frame)
+        guard displayedSearchController === search else { return }
+        if search.viewIfLoaded?.superview !== view {
+            view.addSubview(search.view)
+            view.bringSubviewToFront(navigationBar)
+            search.didMove(toParent: self)
+        }
+        contentView.isHidden = showsResults
+        contentView.isUserInteractionEnabled = !search.obscuresBackgroundDuringPresentation
+    }
+
+    private func removeSearchPresentation() {
+        guard let search = displayedSearchController else { return }
+        displayedSearchController = nil
+        search.willMove(toParent: nil)
+        search.viewIfLoaded?.removeFromSuperview()
+        search.removeFromParent()
+        contentView.isHidden = false
+        contentView.isUserInteractionEnabled = true
     }
 }
 #endif
