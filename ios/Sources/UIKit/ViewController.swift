@@ -2,7 +2,19 @@
 import Foundation
 
 open class UIViewController: UIResponder, Hashable {
-    open var title: String?
+    open var title: String? {
+        didSet { navigationItem.title = title }
+    }
+    private lazy var item: UINavigationItem = {
+        let item = UINavigationItem(title: title ?? "")
+        item.owner = self
+        return item
+    }()
+
+    open var navigationItem: UINavigationItem { item }
+    open var navigationController: UINavigationController? {
+        (parent as? UINavigationController) ?? parent?.navigationController
+    }
     open var preferredContentSize = CGSize.zero {
         didSet { incomingPresentation?.hostWindow?.setNeedsLayout() }
     }

@@ -384,6 +384,8 @@ Use a Swift `@main UIApplicationDelegate`. The delegate can show a window direct
 
 Custom containers can use `addChild(_:)`, attach the child's view, and call `didMove(toParent:)`. The preview delivers appearance callbacks for window roots, their mounted children, and controllers hosted by `UIViewControllerRepresentable`. Present a full-screen controller or a sheet with `present(_:animated:completion:)` and close it with `dismiss(animated:completion:)`. The browser applies the transition on the next render and invokes completion after the appearance callbacks. The [lifecycle example](examples/uikit-controller-lifecycle/LifecycleApp.swift) exercises containment and both presentation styles.
 
+Use `UINavigationController(rootViewController:)` to push and pop programmatic UIKit screens. The preview preserves stack entries, forwards appearance callbacks, and draws the navigation title and back button. Run `pilotclaw run examples/uikit-navigation-controller` to try [the navigation example](examples/uikit-navigation-controller/NavigationApp.swift).
+
 Import SwiftUI and use `UIHostingController(rootView:)` for a UIKit child, a presented controller, or the window's root controller. Assign `rootView` to update the hosted content in place and use `sizeThatFits(in:)` to measure it before setting the UIKit frame. Hosted SwiftUI controls use the preview's pointer, keyboard, and accessibility support. See the [UIKit hosting example](examples/uikit-hosting-controller/README.md).
 
 Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The browser reports offsets through `contentOffset`, and `setContentOffset(_:animated:)` applies the requested position immediately. [Nested UIKit scroll example](examples/uikit-scroll/ScrollApp.swift)
