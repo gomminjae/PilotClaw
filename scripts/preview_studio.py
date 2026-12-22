@@ -28,6 +28,7 @@ STUDIO_FILES = {
 }
 EXPO_CLI = Path("node_modules/expo/bin/cli")
 PAGES_DIRECTORY = "inlay-previews"
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 ENTRY_POINT = """import SwiftUI
 
 @main
@@ -322,10 +323,15 @@ def publish_to_pages(site, export):
         raise PreviewError("The GitHub Pages settings changed. Restart Studio and rebuild the preview.")
     if export.is_symlink() or not (export / "index.html").is_file():
         raise PreviewError("Build a preview before publishing to GitHub Pages.")
-    for directory, dirs, files in os.walk(export):
-        if any(name.casefold() == ".git" or (Path(directory) / name).is_symlink() for name in dirs + files):
-            raise PreviewError("A GitHub Pages export cannot contain symbolic links or Git metadata.")
     try:
+        for directory, dirs, files in os.walk(export):
+            folder = Path(directory)
+            if any(name.casefold() == ".git" or (folder / name).is_symlink() for name in dirs + files):
+                raise PreviewError("A GitHub Pages export cannot contain symbolic links or Git metadata.")
+            for name in files:
+                asset = folder / name
+                if asset.stat().st_size > GITHUB_MAX_FILE_BYTES:
+                    raise PreviewError(f"{asset.relative_to(export)} exceeds GitHub's 100 MiB file limit.")
         with tempfile.TemporaryDirectory(prefix="inlay-pages-") as scratch:
             checkout = Path(scratch) / "site"
             pages_git(

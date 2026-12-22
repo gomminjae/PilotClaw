@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.preview_studio import (
+    GITHUB_MAX_FILE_BYTES,
     PreviewError,
     PagesSite,
     expo_project,
@@ -119,6 +120,19 @@ class PreviewSourceTests(unittest.TestCase):
             with patch("scripts.preview_studio.github_pages_site", return_value=site):
                 with patch("scripts.preview_studio.pages_git") as git:
                     with self.assertRaisesRegex(PreviewError, "symbolic links"):
+                        publish_to_pages(site, export)
+                    git.assert_not_called()
+
+    def test_pages_publish_checks_github_file_limit_before_cloning(self):
+        site = PagesSite("example/project", "gh-pages", "/", "https://example.github.io/project/inlay-previews/")
+        with TemporaryDirectory() as directory:
+            export = Path(directory)
+            (export / "index.html").write_text("<p>Preview</p>")
+            with (export / "App.wasm").open("wb") as asset:
+                asset.truncate(GITHUB_MAX_FILE_BYTES + 1)
+            with patch("scripts.preview_studio.github_pages_site", return_value=site):
+                with patch("scripts.preview_studio.pages_git") as git:
+                    with self.assertRaisesRegex(PreviewError, r"App\.wasm exceeds GitHub's 100 MiB file limit"):
                         publish_to_pages(site, export)
                     git.assert_not_called()
 

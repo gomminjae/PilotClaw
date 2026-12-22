@@ -68,6 +68,8 @@ inlay studio --pages owner/preview-site
 
 Build a Swift or Expo preview and select **Publish to GitHub Pages**. Studio adds that export to `inlay-previews/` on the publishing branch and switches the embed code to its public URL. Copy the iframe code or use **Open public preview** once GitHub Pages finishes deploying.
 
+GitHub accepts files up to 100 MiB and GitHub Pages limits published sites to 1 GB. For larger exports, use `--base-url` with another static host. [GitHub file limits](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) · [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+
 ## UIKit guest list quickstart
 
 ### Prerequisites
