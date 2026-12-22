@@ -239,6 +239,20 @@ open class UIView: UIResponder {
         setNeedsLayout()
     }
 
+    open func bringSubviewToFront(_ view: UIView) {
+        guard view.superview === self, subviews.last !== view else { return }
+        subviews.removeAll { $0 === view }
+        subviews.append(view)
+        setNeedsLayout()
+    }
+
+    open func sendSubviewToBack(_ view: UIView) {
+        guard view.superview === self, subviews.first !== view else { return }
+        subviews.removeAll { $0 === view }
+        subviews.insert(view, at: 0)
+        setNeedsLayout()
+    }
+
     open func removeFromSuperview() {
         guard let superview else { return }
         window?.beginSubviewAppearance(self, under: superview, appearing: false)

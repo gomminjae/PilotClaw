@@ -209,11 +209,46 @@ open class NSCollectionLayoutGroup: NSCollectionLayoutItem {
     }
 }
 
+public enum NSRectAlignment: Int, Sendable {
+    case none, top, topLeading, leading, bottomLeading, bottom, bottomTrailing, trailing, topTrailing
+}
+
+@MainActor
+open class NSCollectionLayoutSupplementaryItem: NSCollectionLayoutItem {
+    public let elementKind: String
+    open var zIndex = 0
+
+    fileprivate init(layoutSize: NSCollectionLayoutSize, elementKind: String) {
+        self.elementKind = elementKind
+        super.init(layoutSize: layoutSize)
+    }
+}
+
+@MainActor
+open class NSCollectionLayoutBoundarySupplementaryItem: NSCollectionLayoutSupplementaryItem {
+    public let alignment: NSRectAlignment
+    public let offset: CGPoint
+    open var extendsBoundary = true
+    open var pinToVisibleBounds = false
+
+    public convenience init(layoutSize: NSCollectionLayoutSize, elementKind: String, alignment: NSRectAlignment) {
+        self.init(layoutSize: layoutSize, elementKind: elementKind, alignment: alignment, absoluteOffset: .zero)
+    }
+
+    public init(layoutSize: NSCollectionLayoutSize, elementKind: String, alignment: NSRectAlignment,
+                absoluteOffset: CGPoint) {
+        self.alignment = alignment
+        offset = absoluteOffset
+        super.init(layoutSize: layoutSize, elementKind: elementKind)
+    }
+}
+
 @MainActor
 open class NSCollectionLayoutSection: NSObject {
     public let group: NSCollectionLayoutGroup
     open var contentInsets: NSDirectionalEdgeInsets = .zero
     open var interGroupSpacing: CGFloat = 0
+    open var boundarySupplementaryItems: [NSCollectionLayoutBoundarySupplementaryItem] = []
 
     public init(group: NSCollectionLayoutGroup) { self.group = group }
 }
@@ -293,6 +328,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
     let contentSize: CGSize
+    let supplementary: [CollectionSupplementaryLayout]
     private let sections: [Section?]
     private let heights: [IndexPath: CGFloat]
 
@@ -313,12 +349,26 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let bySection = Dictionary(grouping: heights.keys, by: \.section)
         var cursor: CGFloat = 0
         var sections: [Section?] = []
+        var supplementary: [CollectionSupplementaryLayout] = []
         for (index, count) in counts.enumerated() {
-            guard count > 0, let layout = section(index) else {
+            guard let layout = section(index) else {
                 sections.append(nil)
                 continue
             }
             let container = layout.contentInsets.inset(CGRect(origin: .zero, size: viewport))
+            let path = IndexPath(item: 0, section: index)
+            var boundaryKinds: Set<String> = []
+            let boundaries = layout.boundarySupplementaryItems.compactMap { item -> CompositionalBoundary? in
+                guard let boundary = CompositionalBoundary(item: item, path: path, axis: axis, container: container),
+                      boundaryKinds.insert(item.elementKind).inserted else { return nil }
+                return boundary
+            }
+            let leadingLength = boundaries.lazy.filter(\.isLeading).map(\.reservedLength).max() ?? 0
+            let trailingLength = boundaries.lazy.filter { !$0.isLeading }.map(\.reservedLength).max() ?? 0
+            guard count > 0 || !boundaries.isEmpty else {
+                sections.append(nil)
+                continue
+            }
             let group = layout.group
             let size = group.layoutSize.resolve(in: container.size)
             let length = axis.primary(size)
@@ -328,14 +378,14 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 sections.append(nil)
                 continue
             }
-            let start = cursor + axis.primary(container.origin)
+            let start = cursor + axis.primary(container.origin) + leadingLength
             let origin = axis.point(primary: 0, cross: axis.cross(container.origin))
             let frames = group.itemFrames(in: CGRect(origin: origin, size: size), limit: count)
-            guard !frames.isEmpty else {
+            let groups = frames.isEmpty ? 0 : (count - 1) / frames.count + 1
+            guard groups > 0 || !boundaries.isEmpty else {
                 sections.append(nil)
                 continue
             }
-            let groups = (count - 1) / frames.count + 1
             var estimatedSlots: Set<Int> = []
             if axis == .vertical, group.layoutSize.heightDimension.isEstimated,
                group.axis == .horizontal || frames.count == 1,
@@ -360,18 +410,28 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 }
             }
             let extents = LayoutExtents(count: groups, estimate: stride, measured: measuredGroups)
-            let end = start + extents.offset(at: groups) - gap
+            let end = start + (groups > 0 ? extents.offset(at: groups) - gap : 0)
             let endInset = axis == .vertical ? layout.contentInsets.bottom : layout.contentInsets.trailing
-            let next = end + endInset + spacing
+            let next = end + trailingLength + endInset + spacing
             guard next.isFinite, start.isFinite, end >= start else {
                 sections.append(nil)
                 continue
             }
-            sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
-                                    estimatedSlots: estimatedSlots))
+            if groups > 0 {
+                sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
+                                        estimatedSlots: estimatedSlots))
+            } else {
+                sections.append(nil)
+            }
+            for boundary in boundaries {
+                if let placed = boundary.place(itemsStart: start, itemsEnd: end, axis: axis) {
+                    supplementary.append(placed)
+                }
+            }
             cursor = next
         }
         self.sections = sections
+        self.supplementary = supplementary
         contentSize = axis.size(primary: max(0, cursor - spacing), cross: axis.cross(viewport))
     }
 
@@ -408,6 +468,72 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             }
         }
         return items
+    }
+}
+
+private struct CompositionalBoundary {
+    let key: CollectionSupplementaryKey
+    let isLeading: Bool
+    let reservedLength: CGFloat
+    let zIndex: Int
+    let pins: Bool
+    let size: CGSize
+    let crossOrigin: CGFloat
+    let primaryOffset: CGFloat
+
+    @MainActor
+    init?(item: NSCollectionLayoutBoundarySupplementaryItem, path: IndexPath,
+          axis: UICollectionViewFlowLayout.ScrollDirection, container: CGRect) {
+        let align = item.alignment
+        let primary: (leading: Bool, trailing: Bool)
+        let cross: (leading: Bool, trailing: Bool)
+        switch axis {
+        case .vertical:
+            primary = ([.top, .topLeading, .topTrailing].contains(align),
+                       [.bottom, .bottomLeading, .bottomTrailing].contains(align))
+            cross = ([.topLeading, .bottomLeading].contains(align),
+                     [.topTrailing, .bottomTrailing].contains(align))
+        case .horizontal:
+            primary = ([.leading, .topLeading, .bottomLeading].contains(align),
+                       [.trailing, .topTrailing, .bottomTrailing].contains(align))
+            cross = ([.topLeading, .topTrailing].contains(align),
+                     [.bottomLeading, .bottomTrailing].contains(align))
+        }
+        guard primary.leading || primary.trailing else { return nil }
+        let size = item.layoutSize.resolve(in: container.size)
+        let available = axis.cross(container.size) - axis.cross(size)
+        let alignmentOffset = cross.leading ? 0 : (cross.trailing ? available : available / 2)
+        let crossOrigin = axis.cross(container.origin) + alignmentOffset + axis.cross(item.offset)
+        let primaryOffset = axis.primary(item.offset)
+        guard size.width > 0, size.height > 0, crossOrigin.isFinite, primaryOffset.isFinite else { return nil }
+        key = .init(kind: item.elementKind, path: path)
+        isLeading = primary.leading
+        reservedLength = item.extendsBoundary ? axis.primary(size) : 0
+        zIndex = item.zIndex
+        pins = item.pinToVisibleBounds
+        let frame = item.contentFrame(in: CGRect(origin: axis.point(primary: 0, cross: crossOrigin), size: size))
+        guard !frame.isEmpty, frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite else {
+            return nil
+        }
+        self.size = frame.size
+        self.crossOrigin = axis.cross(frame.origin)
+        self.primaryOffset = primaryOffset + axis.primary(frame.origin)
+    }
+
+    func place(itemsStart: CGFloat, itemsEnd: CGFloat, axis: UICollectionViewFlowLayout.ScrollDirection)
+        -> CollectionSupplementaryLayout? {
+        let naturalPrimary = isLeading ? itemsStart - reservedLength : itemsEnd - (reservedLength == 0 ? axis.primary(size) : 0)
+        let primary = naturalPrimary + primaryOffset
+        guard primary.isFinite else { return nil }
+        let frame = CGRect(origin: axis.point(primary: primary, cross: crossOrigin), size: size)
+        let pin: CollectionSupplementaryLayout.Pin? = if !pins {
+            nil
+        } else if isLeading {
+            .leading(limit: itemsEnd - axis.primary(size))
+        } else {
+            .trailing(limit: itemsStart)
+        }
+        return CollectionSupplementaryLayout(key: key, naturalFrame: frame, zIndex: zIndex, pin: pin)
     }
 }
 #endif

@@ -27,26 +27,43 @@ public protocol UICollectionViewDataSource: AnyObject {
     func numberOfSections(in collectionView: UICollectionView) -> Int
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind elementKind: String,
+                        at indexPath: IndexPath) -> UICollectionReusableView
 }
 
 extension UICollectionViewDataSource {
     public func numberOfSections(in collectionView: UICollectionView) -> Int { 1 }
+
+    public func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind elementKind: String,
+                               at indexPath: IndexPath) -> UICollectionReusableView {
+        preconditionFailure("Provide a UICollectionReusableView for \(elementKind) at \(indexPath).")
+    }
 }
 
 @MainActor
 public protocol UICollectionViewDelegate: UIScrollViewDelegate {
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath)
+    func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,
+                        forElementKind elementKind: String, at indexPath: IndexPath)
+    func collectionView(_ collectionView: UICollectionView, didEndDisplayingSupplementaryView view: UICollectionReusableView,
+                        forElementOfKind elementKind: String, at indexPath: IndexPath)
 }
 
 extension UICollectionViewDelegate {
     public func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool { true }
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {}
+    public func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,
+                               forElementKind elementKind: String, at indexPath: IndexPath) {}
+    public func collectionView(_ collectionView: UICollectionView, didEndDisplayingSupplementaryView view: UICollectionReusableView,
+                               forElementOfKind elementKind: String, at indexPath: IndexPath) {}
 }
 
 @MainActor
 open class UICollectionViewLayoutAttributes: NSObject {
     public let indexPath: IndexPath
+    open private(set) var representedElementKind: String?
+    open var zIndex = 0
     open var frame = CGRect.zero
     open var size: CGSize {
         get { frame.size }
@@ -54,6 +71,11 @@ open class UICollectionViewLayoutAttributes: NSObject {
     }
 
     public init(forCellWith indexPath: IndexPath) { self.indexPath = indexPath }
+
+    public init(forSupplementaryViewOfKind elementKind: String, with indexPath: IndexPath) {
+        self.indexPath = indexPath
+        representedElementKind = elementKind
+    }
 }
 
 @MainActor
@@ -61,6 +83,11 @@ open class UICollectionViewLayout: NSObject {
     public fileprivate(set) weak var collectionView: UICollectionView?
 
     open func invalidateLayout() { collectionView?.invalidateMeasuredItems() }
+
+    open func layoutAttributesForSupplementaryView(ofKind elementKind: String,
+                                                    at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        collectionView?.layoutAttributesForSupplementaryElement(ofKind: elementKind, at: indexPath)
+    }
 }
 
 open class UICollectionViewFlowLayout: UICollectionViewLayout {
@@ -69,6 +96,10 @@ open class UICollectionViewFlowLayout: UICollectionViewLayout {
     open var itemSize = CGSize(width: 50, height: 50) { didSet { invalidateLayout() } }
     open var minimumLineSpacing: CGFloat = 10 { didSet { invalidateLayout() } }
     open var minimumInteritemSpacing: CGFloat = 10 { didSet { invalidateLayout() } }
+    open var headerReferenceSize: CGSize = .zero { didSet { invalidateLayout() } }
+    open var footerReferenceSize: CGSize = .zero { didSet { invalidateLayout() } }
+    open var sectionHeadersPinToVisibleBounds = false { didSet { invalidateLayout() } }
+    open var sectionFootersPinToVisibleBounds = false { didSet { invalidateLayout() } }
     open var sectionInset: UIEdgeInsets = .zero { didSet { invalidateLayout() } }
     open var scrollDirection: ScrollDirection = .vertical { didSet { invalidateLayout() } }
 }
@@ -156,6 +187,21 @@ open class UICollectionViewListCell: UICollectionViewCell {
 }
 
 open class UICollectionView: UIScrollView {
+    nonisolated public static let elementKindSectionHeader = "UICollectionElementKindSectionHeader"
+    nonisolated public static let elementKindSectionFooter = "UICollectionElementKindSectionFooter"
+
+    public struct SupplementaryRegistration<Supplementary: UICollectionReusableView> {
+        public typealias Handler = (Supplementary, String, IndexPath) -> Void
+        public let elementKind: String
+        fileprivate let identifier = UUID().uuidString
+        fileprivate let handler: Handler
+
+        public init(elementKind: String, handler: @escaping Handler) {
+            self.elementKind = elementKind
+            self.handler = handler
+        }
+    }
+
     public struct CellRegistration<Cell: UICollectionViewCell, Item> {
         public typealias Handler = (Cell, IndexPath, Item) -> Void
         fileprivate let identifier = UUID().uuidString
@@ -176,6 +222,9 @@ open class UICollectionView: UIScrollView {
     }
 
     open weak var dataSource: (any UICollectionViewDataSource)? { didSet { reloadData() } }
+    open override var delegate: (any UIScrollViewDelegate)? {
+        didSet { if oldValue !== delegate { setNeedsLayout() } }
+    }
     open var allowsSelection = true
     open var collectionViewLayout: UICollectionViewLayout {
         get { layout }
@@ -190,6 +239,9 @@ open class UICollectionView: UIScrollView {
     private var displayed: [IndexPath: UICollectionViewCell] = [:]
     private var reusable: [UICollectionViewCell] = []
     private var registered: [String: UICollectionViewCell.Type] = [:]
+    private var supplementaryClasses: [String: [String: UICollectionReusableView.Type]] = [:]
+    private var reusableSupplementary: [String: [UICollectionReusableView]] = [:]
+    private var displayedSupplementary: [CollectionSupplementaryKey: UICollectionReusableView] = [:]
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -277,6 +329,70 @@ open class UICollectionView: UIScrollView {
         return cell
     }
 
+    open func register(_ viewClass: AnyClass?, forSupplementaryViewOfKind elementKind: String,
+                       withReuseIdentifier identifier: String) {
+        let type = viewClass as? UICollectionReusableView.Type
+        precondition(viewClass == nil || type != nil, "Register a UICollectionReusableView subclass.")
+        supplementaryClasses[elementKind, default: [:]][identifier] = type
+        reusableSupplementary[elementKind]?.removeAll { $0.reuseIdentifier == identifier }
+    }
+
+    open func dequeueReusableSupplementaryView(ofKind elementKind: String, withReuseIdentifier identifier: String,
+                                                for indexPath: IndexPath) -> UICollectionReusableView {
+        guard let type = supplementaryClasses[elementKind]?[identifier] else {
+            preconditionFailure("Register a supplementary view for \(elementKind) and \(identifier) before dequeuing it.")
+        }
+        if let index = reusableSupplementary[elementKind]?.lastIndex(where: {
+            $0.reuseIdentifier == identifier && Swift.type(of: $0) == type
+        }), let view = reusableSupplementary[elementKind]?.remove(at: index) {
+            view.prepareForReuse()
+            return view
+        }
+        let view = type.init(frame: .zero)
+        view.reuseIdentifier = identifier
+        return view
+    }
+
+    public func dequeueConfiguredReusableSupplementary<Supplementary: UICollectionReusableView>(
+        using registration: SupplementaryRegistration<Supplementary>, for indexPath: IndexPath
+    ) -> Supplementary {
+        let kind = registration.elementKind
+        if supplementaryClasses[kind]?[registration.identifier] == nil {
+            register(Supplementary.self, forSupplementaryViewOfKind: kind, withReuseIdentifier: registration.identifier)
+        }
+        guard let view = dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: registration.identifier,
+                                                          for: indexPath) as? Supplementary else {
+            preconditionFailure("A supplementary registration must dequeue its own view class.")
+        }
+        registration.handler(view, kind, indexPath)
+        return view
+    }
+
+    open func supplementaryView(forElementKind elementKind: String, at indexPath: IndexPath) -> UICollectionReusableView? {
+        displayedSupplementary[CollectionSupplementaryKey(kind: elementKind, path: indexPath)]
+    }
+
+    open func indexPathsForVisibleSupplementaryElements(ofKind elementKind: String) -> [IndexPath] {
+        displayedSupplementary.keys.filter { $0.kind == elementKind }.map(\.path).sorted()
+    }
+
+    open func visibleSupplementaryViews(ofKind elementKind: String) -> [UICollectionReusableView] {
+        indexPathsForVisibleSupplementaryElements(ofKind: elementKind).compactMap {
+            supplementaryView(forElementKind: elementKind, at: $0)
+        }
+    }
+
+    open func layoutAttributesForSupplementaryElement(ofKind elementKind: String,
+                                                      at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard let geometry, let item = geometry.supplementary.first(where: {
+            $0.key == CollectionSupplementaryKey(kind: elementKind, path: indexPath)
+        }) else { return nil }
+        let attributes = UICollectionViewLayoutAttributes(forSupplementaryViewOfKind: elementKind, with: indexPath)
+        attributes.frame = item.frame(in: bounds, axis: geometry.axis)
+        attributes.zIndex = item.zIndex
+        return attributes
+    }
+
     open func cellForItem(at indexPath: IndexPath) -> UICollectionViewCell? { displayed[indexPath] }
 
     open func indexPath(for cell: UICollectionViewCell) -> IndexPath? {
@@ -289,6 +405,7 @@ open class UICollectionView: UIScrollView {
         invalidateMeasuredItems()
         selected = nil
         for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
+        for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
         setNeedsLayout()
     }
 
@@ -349,6 +466,7 @@ open class UICollectionView: UIScrollView {
         guard var geometry else {
             contentSize = bounds.size
             for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
+            for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
             return
         }
         guard reloadRevision == revision else { return }
@@ -395,6 +513,8 @@ open class UICollectionView: UIScrollView {
                     }
                 }
             }
+            displaySupplementary(using: geometry, revision: revision)
+            guard reloadRevision == revision else { return }
             if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
             guard resized, let updated = self.geometry else { return }
             geometry = updated
@@ -408,7 +528,66 @@ open class UICollectionView: UIScrollView {
                                           heights: measuredViewport == bounds.size ? measuredItemHeights : [:])
         }
         guard let flow = layout as? UICollectionViewFlowLayout else { return nil }
-        return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size)
+        return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size,
+                                  collection: self, delegate: delegate as? any UICollectionViewDelegateFlowLayout)
+    }
+
+    private func displaySupplementary(using geometry: any CollectionLayoutGeometry, revision: UInt) {
+        let elements = geometry.visibleSupplementary(in: bounds)
+        let paths = Set(elements.map { $0.item.key })
+        for key in Array(displayedSupplementary.keys) where !paths.contains(key) {
+            recycleSupplementary(at: key)
+            guard reloadRevision == revision else { return }
+        }
+
+        let delegate = self.delegate as? any UICollectionViewDelegate
+        var behind: [UICollectionReusableView] = []
+        var inFront: [UICollectionReusableView] = []
+        for (item, frame) in elements {
+            let key = item.key
+            let view: UICollectionReusableView
+            if let existing = displayedSupplementary[key] {
+                view = existing
+                view.frame = frame
+            } else if let dataSource {
+                view = dataSource.collectionView(self, viewForSupplementaryElementOfKind: key.kind, at: key.path)
+                guard reloadRevision == revision else { return }
+                precondition(view.superview == nil, "Provide a separate view for each visible supplementary element.")
+                view.frame = frame
+                displayedSupplementary[key] = view
+                addSubview(view)
+                delegate?.collectionView(self, willDisplaySupplementaryView: view, forElementKind: key.kind, at: key.path)
+                guard reloadRevision == revision else { return }
+            } else {
+                continue
+            }
+            if item.zIndex < 0 { behind.append(view) } else { inFront.append(view) }
+        }
+
+        if !zip(subviews.prefix(behind.count), behind).allSatisfy({ $0.0 === $0.1 }) {
+            for view in behind.reversed() { sendSubviewToBack(view) }
+        }
+        if !zip(subviews.suffix(inFront.count), inFront).allSatisfy({ $0.0 === $0.1 }) {
+            for view in inFront { bringSubviewToFront(view) }
+        }
+
+        let visibleCounts = Dictionary(grouping: paths, by: \.kind).mapValues(\.count)
+        for kind in Array(reusableSupplementary.keys) {
+            guard let count = reusableSupplementary[kind]?.count else { continue }
+            let limit = max(supplementaryClasses[kind]?.count ?? 0, visibleCounts[kind] ?? 0)
+            if count > limit { reusableSupplementary[kind]?.removeFirst(count - limit) }
+        }
+    }
+
+    private func recycleSupplementary(at key: CollectionSupplementaryKey) {
+        guard let view = displayedSupplementary.removeValue(forKey: key) else { return }
+        view.previewContentID = nil
+        view.removeFromSuperview()
+        if let identifier = view.reuseIdentifier, supplementaryClasses[key.kind]?[identifier] == Swift.type(of: view) {
+            reusableSupplementary[key.kind, default: []].append(view)
+        }
+        let delegate = delegate as? any UICollectionViewDelegate
+        delegate?.collectionView(self, didEndDisplayingSupplementaryView: view, forElementOfKind: key.kind, at: key.path)
     }
 
     private func recycleCell(at path: IndexPath) {
@@ -423,6 +602,7 @@ open class UICollectionView: UIScrollView {
 protocol CollectionLayoutGeometry {
     var axis: UICollectionViewFlowLayout.ScrollDirection { get }
     var contentSize: CGSize { get }
+    var supplementary: [CollectionSupplementaryLayout] { get }
     var hasEstimatedHeights: Bool { get }
     func estimatesHeight(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
@@ -430,6 +610,17 @@ protocol CollectionLayoutGeometry {
 }
 
 extension CollectionLayoutGeometry {
+    var supplementary: [CollectionSupplementaryLayout] { [] }
+
+    func visibleSupplementary(in bounds: CGRect) -> [(item: CollectionSupplementaryLayout, frame: CGRect)] {
+        supplementary.enumerated().compactMap { offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in
+            let frame = item.frame(in: bounds, axis: axis)
+            return frame.intersects(bounds) ? (offset, item, frame) : nil
+        }.sorted {
+            $0.1.zIndex == $1.1.zIndex ? $0.0 < $1.0 : $0.1.zIndex < $1.1.zIndex
+        }.map { ($0.1, $0.2) }
+    }
+
     var hasEstimatedHeights: Bool { false }
     func estimatesHeight(at path: IndexPath) -> Bool { false }
 
@@ -452,6 +643,26 @@ extension UICollectionViewFlowLayout.ScrollDirection {
     }
 }
 
+@MainActor
+public protocol UICollectionViewDelegateFlowLayout: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                        referenceSizeForHeaderInSection section: Int) -> CGSize
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                        referenceSizeForFooterInSection section: Int) -> CGSize
+}
+
+extension UICollectionViewDelegateFlowLayout {
+    public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                               referenceSizeForHeaderInSection section: Int) -> CGSize {
+        (collectionViewLayout as? UICollectionViewFlowLayout)?.headerReferenceSize ?? .zero
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                               referenceSizeForFooterInSection section: Int) -> CGSize {
+        (collectionViewLayout as? UICollectionViewFlowLayout)?.footerReferenceSize ?? .zero
+    }
+}
+
 private struct CollectionGeometry: CollectionLayoutGeometry {
     private struct Section {
         let count: Int
@@ -467,9 +678,11 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
     private let itemStride: CGFloat
     private let crossInset: CGFloat
     private let sections: [Section]
+    let supplementary: [CollectionSupplementaryLayout]
 
     @MainActor
-    init?(flow: UICollectionViewFlowLayout, counts: [Int], viewport: CGSize) {
+    init?(flow: UICollectionViewFlowLayout, counts: [Int], viewport: CGSize,
+          collection: UICollectionView, delegate: (any UICollectionViewDelegateFlowLayout)?) {
         let axis = flow.scrollDirection
         let itemSize = flow.itemSize
         let length = axis.primary(itemSize)
@@ -488,20 +701,48 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
         let slots = ((available + spacing) / (width + spacing)).rounded(.down)
         let itemsPerLine = max(1, Int(exactly: slots) ?? 1)
         let gap = itemsPerLine > 1 ? max(spacing, (available - CGFloat(itemsPerLine) * width) / CGFloat(itemsPerLine - 1)) : spacing
-        let sectionsAndEnd = counts.reduce(into: (sections: [Section](), cursor: CGFloat(0))) { result, count in
+        var sections: [Section] = []
+        var supplementary: [CollectionSupplementaryLayout] = []
+        var cursor: CGFloat = 0
+        for (index, count) in counts.enumerated() {
+            let headerSize = delegate?.collectionView(collection, layout: flow, referenceSizeForHeaderInSection: index)
+                ?? flow.headerReferenceSize
+            let footerSize = delegate?.collectionView(collection, layout: flow, referenceSizeForFooterInSection: index)
+                ?? flow.footerReferenceSize
+            let header = nonnegative(axis.primary(headerSize))
+            let footer = nonnegative(axis.primary(footerSize))
             let lines = count / itemsPerLine + (count % itemsPerLine == 0 ? 0 : 1)
-            result.sections.append(Section(count: count, start: result.cursor + start, lines: lines))
-            if lines > 0 { result.cursor += start + CGFloat(lines) * length + CGFloat(lines - 1) * lineSpacing + end }
+            let headerEnd = cursor + header
+            sections.append(Section(count: count, start: headerEnd + start, lines: lines))
+            let footerStart = lines > 0
+                ? headerEnd + start + CGFloat(lines) * length + CGFloat(lines - 1) * lineSpacing + end
+                : headerEnd
+            let path = IndexPath(item: 0, section: index)
+            let cross = axis.cross(viewport)
+            if header > 0 {
+                let key = CollectionSupplementaryKey(kind: UICollectionView.elementKindSectionHeader, path: path)
+                let frame = CGRect(origin: axis.point(primary: cursor, cross: 0), size: axis.size(primary: header, cross: cross))
+                supplementary.append(.init(key: key, naturalFrame: frame, zIndex: 0,
+                                           pin: flow.sectionHeadersPinToVisibleBounds ? .leading(limit: footerStart - header) : nil))
+            }
+            if footer > 0 {
+                let key = CollectionSupplementaryKey(kind: UICollectionView.elementKindSectionFooter, path: path)
+                let frame = CGRect(origin: axis.point(primary: footerStart, cross: 0), size: axis.size(primary: footer, cross: cross))
+                supplementary.append(.init(key: key, naturalFrame: frame, zIndex: 0,
+                                           pin: flow.sectionFootersPinToVisibleBounds ? .trailing(limit: headerEnd) : nil))
+            }
+            cursor = footerStart + footer
         }
-        guard sectionsAndEnd.cursor.isFinite, length + lineSpacing < .infinity, width + gap < .infinity else { return nil }
+        guard cursor.isFinite, length + lineSpacing < .infinity, width + gap < .infinity else { return nil }
         self.axis = axis
-        self.contentSize = axis.size(primary: sectionsAndEnd.cursor, cross: axis.cross(viewport))
+        self.contentSize = axis.size(primary: cursor, cross: axis.cross(viewport))
         self.itemSize = itemSize
         self.itemsPerLine = itemsPerLine
         self.lineStride = length + lineSpacing
         self.itemStride = width + gap
         self.crossInset = crossInset
-        self.sections = sectionsAndEnd.sections
+        self.sections = sections
+        self.supplementary = supplementary
     }
 
     func frame(for path: IndexPath) -> CGRect? {
