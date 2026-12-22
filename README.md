@@ -1,6 +1,8 @@
-# Inlay
+<h1 align="center">
+  <img src="docs/images/inlay-logo.png" alt="Inlay" width="340">
+</h1>
 
-**Interactive SwiftUI and UIKit previews for the web.**
+<p align="center"><strong>Interactive SwiftUI and UIKit previews for the web.</strong></p>
 
 Paste Swift code or a public GitHub Swift file URL, try the app in your browser, and embed it in a blog post or documentation page.
 
