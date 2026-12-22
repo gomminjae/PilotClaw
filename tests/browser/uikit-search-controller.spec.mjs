@@ -85,3 +85,87 @@ test("UIKit collection search handles programmatic text, disabled input, and key
   await expect(tableSearch).toHaveValue("");
   await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
 });
+
+test("UIKit separate results track edits and preserve search across a pushed detail", async ({ page }) => {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "Search the catalog" });
+  const browse = page.getByText("Browse the catalog", { exact: true });
+  await button("Open separate search").click();
+  await expect(browse).toBeVisible();
+  await expect(search).not.toBeFocused();
+  await expect(button("Alpine Ridge")).toHaveCount(0);
+
+  await search.click();
+  await expect(browse).toBeVisible();
+  await expect(button("Cancel")).toBeVisible();
+  await search.pressSequentially("ALP");
+  await expect(search).toBeFocused();
+  await expect(browse).toHaveCount(0);
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await expect(page.getByText("Results appearances 1", { exact: true })).toBeVisible();
+
+  await button("Alpine Lake").click();
+  await expect(page.getByText("Selected Alpine Lake", { exact: true })).toBeVisible();
+  await expect(search).toBeFocused();
+  await button("Alpine Ridge").click();
+  await expect(search).toHaveCount(0);
+  await expect(button("Hide results")).toHaveCount(0);
+  await button("Trail Finder").click();
+  await expect(search).toHaveValue("ALP");
+  await expect(search).toBeFocused();
+  await expect(page.getByText("Results appearances 2", { exact: true })).toBeVisible();
+
+  await search.fill("");
+  await expect(browse).toBeVisible();
+  await expect(button("Alpine Ridge")).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await search.fill("cedar");
+  await expect(page.getByText("Results appearances 2", { exact: true })).toBeVisible();
+  await button("Cedar Loop").click();
+  await expect(page.getByText("Saved Cedar Loop", { exact: true })).toBeVisible();
+  await expect(page.getByText("Results disappearances 2", { exact: true })).toBeVisible();
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await expect(search).toHaveValue("");
+  await expect(search).not.toBeFocused();
+  await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
+});
+
+test("UIKit separate results honor programmatic activation, manual visibility, and cancellation", async ({ page }) => {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "Search the catalog" });
+  const prepare = button("Prepare Cedar query");
+  await button("Open separate search").click();
+  await prepare.click();
+  await expect(search).toHaveValue("cedar");
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await expect(prepare).toBeEnabled();
+
+  await button("Start automatic search").click();
+  await expect(button("Cedar Loop")).toBeVisible();
+  await expect(search).not.toBeFocused();
+  await button("Hide results").click();
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await search.fill("alpine");
+  await expect(button("Alpine Ridge")).toHaveCount(0);
+  await button("Show suggested trails").click();
+  await expect(button("Alpine Ridge")).toBeVisible();
+  await search.fill("");
+  await expect(button("Cedar Loop")).toBeVisible();
+  await button("Cancel").click();
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await expect(prepare).toBeEnabled();
+  await expect(search).not.toBeFocused();
+
+  await button("Start with dimmed catalog").click();
+  await expect(prepare).toBeDisabled();
+  const { x, y, width, height } = await prepare.boundingBox();
+  await page.mouse.click(x + width / 2, y + height / 2);
+  await expect(search).toHaveValue("");
+  await button("Cancel").click();
+  await prepare.click();
+  await expect(search).toHaveValue("cedar");
+  await expect(button("Cedar Loop")).toHaveCount(0);
+  await button("Trails").click();
+  await expect(page.getByRole("searchbox", { name: "Find a trail" })).not.toBeFocused();
+  await expect(page.getByText(/^Preview failed:/)).toHaveCount(0);
+});
