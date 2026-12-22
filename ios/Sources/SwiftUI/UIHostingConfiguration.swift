@@ -95,6 +95,8 @@ private final class HostingConfigurationView: UIView, UIContentView {
         self.init(configuration: UIHostingConfiguration { EmptyView() })
     }
 
+    override func sizeThatFits(_ size: CGSize) -> CGSize { host.sizeThatFits(in: size) }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         host.view.frame = bounds
