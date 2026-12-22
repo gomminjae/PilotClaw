@@ -1,6 +1,7 @@
 """Author a standalone preview using the local export command."""
 
 import argparse
+from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,6 +27,8 @@ STUDIO_FILES = {
     "/studio.js": "studio.js",
 }
 EXPO_CLI = Path("node_modules/expo/bin/cli")
+PAGES_DIRECTORY = "inlay-previews"
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 ENTRY_POINT = """import SwiftUI
 
 @main
@@ -171,7 +174,7 @@ def run_project_command(command, project, timeout, description, env):
         raise PreviewError(f"{description} timed out. Try building again.") from None
     except FileNotFoundError:
         program = command[0]
-        requirement = "Node.js" if program in ("node", "npm") else program
+        requirement = {"node": "Node.js", "npm": "Node.js", "gh": "GitHub CLI"}.get(program, program)
         raise PreviewError(f"Install {requirement} and make sure {program} is on the studio's PATH.") from None
     if result.returncode:
         logs = (result.stdout + result.stderr).strip()
@@ -273,6 +276,88 @@ def export_github_expo(link, destination, base_path):
         publish_expo(expo_project(str(project)), destination, base_path)
 
 
+@dataclass(frozen=True)
+class PagesSite:
+    repository: str
+    branch: str
+    source_path: str
+    base_url: str
+
+
+def github_pages_site(repository):
+    if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository):
+        raise PreviewError("Use --pages OWNER/REPO for a GitHub Pages repository.")
+    remote = github_repo_url(f"https://github.com/{repository}")
+    repository = urlsplit(remote).path[1:].removesuffix(".git")
+    raw = run_project_command(
+        ["gh", "api", "--hostname", "github.com", f"repos/{repository}/pages"],
+        None, 30, "Reading GitHub Pages settings", {"GH_PROMPT_DISABLED": "1"},
+    )
+    try:
+        config = json.loads(raw)
+        source = config.get("source") or {}
+        if (
+            config.get("build_type") == "workflow" or not config.get("public")
+            or source.get("path") not in ("/", "/docs")
+            or not isinstance(source.get("branch"), str) or not source["branch"]
+        ):
+            raise PreviewError("Use a public GitHub Pages site configured to deploy from a branch.")
+        site_url = https_base(config["html_url"])
+    except (ValueError, TypeError, KeyError, AttributeError, argparse.ArgumentTypeError):
+        raise PreviewError("GitHub Pages did not return a valid HTTPS site URL.") from None
+    return PagesSite(repository, source["branch"], source["path"], f"{site_url}{PAGES_DIRECTORY}/")
+
+
+def pages_git(directory, *arguments):
+    return run_project_command(
+        [
+            "git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+            "-c", f"core.hooksPath={os.devnull}", *arguments,
+        ],
+        directory, 120, "GitHub Pages Git command", {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"},
+    )
+
+
+def publish_to_pages(site, export):
+    if github_pages_site(site.repository) != site:
+        raise PreviewError("The GitHub Pages settings changed. Restart Studio and rebuild the preview.")
+    if export.is_symlink() or not (export / "index.html").is_file():
+        raise PreviewError("Build a preview before publishing to GitHub Pages.")
+    try:
+        for directory, dirs, files in os.walk(export):
+            folder = Path(directory)
+            if any(name.casefold() == ".git" or (folder / name).is_symlink() for name in dirs + files):
+                raise PreviewError("A GitHub Pages export cannot contain symbolic links or Git metadata.")
+            for name in files:
+                asset = folder / name
+                if asset.stat().st_size > GITHUB_MAX_FILE_BYTES:
+                    raise PreviewError(f"{asset.relative_to(export)} exceeds GitHub's 100 MiB file limit.")
+        with tempfile.TemporaryDirectory(prefix="inlay-pages-") as scratch:
+            checkout = Path(scratch) / "site"
+            pages_git(
+                Path(scratch), "clone", "--depth", "1", "--no-tags", "--template=",
+                "--branch", site.branch, "--", f"https://github.com/{site.repository}.git", str(checkout),
+            )
+            root = checkout / site.source_path.lstrip("/")
+            marker = root / ".nojekyll"
+            if root.is_symlink() or marker.is_symlink() or not marker.is_file():
+                raise PreviewError("Add a .nojekyll file to the GitHub Pages publishing folder for static previews.")
+            parent = root / PAGES_DIRECTORY
+            destination = parent / export.name
+            if parent.is_symlink() or destination.is_symlink():
+                raise PreviewError("The GitHub Pages preview folder cannot be a symbolic link.")
+            if (destination / "index.html").is_file():
+                # A previous push may have succeeded before Studio received the response.
+                return
+            parent.mkdir(exist_ok=True)
+            shutil.copytree(export, destination, symlinks=True)
+            pages_git(checkout, "add", "--force", "--", destination.relative_to(checkout).as_posix())
+            pages_git(checkout, "commit", "-m", f"Publish Inlay preview {export.name}")
+            pages_git(checkout, "push", "origin", f"HEAD:refs/heads/{site.branch}")
+    except OSError as error:
+        raise PreviewError(f"Could not prepare the GitHub Pages export. {error}") from error
+
+
 class PreviewFiles(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
 
@@ -312,13 +397,18 @@ class PreviewFiles(SimpleHTTPRequestHandler):
 
 
 class StudioHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, executable, output, preview_origin, public_base, mount_path, build_lock, **kwargs):
+    def __init__(
+        self, *args, executable, output, preview_origin, public_base, mount_path, build_lock, pages, pages_previews,
+        **kwargs,
+    ):
         self.executable = executable
         self.output = output
         self.preview_origin = preview_origin
         self.public_base = public_base
         self.mount_path = mount_path
         self.build_lock = build_lock
+        self.pages = pages
+        self.pages_previews = pages_previews
         super().__init__(*args, directory=STUDIO, **kwargs)
 
     def do_GET(self):
@@ -336,7 +426,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
         serve()
 
     def do_POST(self):
-        if self.path != "/api/previews":
+        publish = re.fullmatch(r"/api/previews/([a-f0-9]{32})/publish", self.path)
+        if self.path != "/api/previews" and not publish:
             self.send_error(404)
             return
         local_host = f"{HOST}:{self.server.server_port}"
@@ -344,7 +435,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.reply(403, error="Open the studio from its local address.")
             return
         if self.headers.get_content_type() != "application/json":
-            self.reply(415, error="The studio accepts JSON build requests.")
+            self.reply(415, error="The studio accepts JSON requests.")
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -353,6 +444,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError()
+        except ValueError:
+            self.reply(400, error="Send a valid JSON request.")
+            return
+        if publish:
+            self.publish_preview(publish.group(1))
+            return
+        self.build_preview(payload)
+
+    def build_preview(self, payload):
+        try:
             kind = payload.get("kind", "swift")
             value = payload.get("source")
             if kind not in ("swift", "expo") or not isinstance(value, str):
@@ -361,7 +462,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.reply(400, error="Enter Swift source under 256 KB, a GitHub link, or an Expo project folder.")
             return
         if not self.build_lock.acquire(blocking=False):
-            self.reply(409, error="A preview is building. Try again when it finishes.")
+            self.reply(409, error="Wait for the current build or publication to finish.")
             return
         try:
             preview_id = uuid.uuid4().hex
@@ -380,6 +481,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 preview_url = self.preview_origin + path
                 source = swift_source(value)
                 export_source(self.executable, source, destination)
+            pages = {}
+            if self.pages:
+                self.pages_previews[preview_id] = path
+                pages = {
+                    "pages_repository": self.pages.repository,
+                    "pages_branch": self.pages.branch,
+                    "publish_url": f"/api/previews/{preview_id}/publish",
+                }
         except PreviewError as error:
             self.reply(422, error=str(error))
             return
@@ -391,7 +500,25 @@ class StudioHandler(SimpleHTTPRequestHandler):
             embed_url=self.public_base + path if self.public_base else preview_url,
             local_only=not self.public_base,
             folder=str(destination),
+            **pages,
         )
+
+    def publish_preview(self, preview_id):
+        path = self.pages_previews.get(preview_id)
+        if not self.pages or path is None:
+            self.reply(404, error="Build this preview in the current Studio session before publishing it.")
+            return
+        if not self.build_lock.acquire(blocking=False):
+            self.reply(409, error="Wait for the current build or publication to finish.")
+            return
+        try:
+            publish_to_pages(self.pages, self.output / preview_id)
+        except PreviewError as error:
+            self.reply(422, error=str(error))
+            return
+        finally:
+            self.build_lock.release()
+        self.reply(200, embed_url=self.pages.base_url + path)
 
     def reply(self, status, **data):
         body = json.dumps(data).encode()
@@ -422,14 +549,21 @@ def main():
     parser.add_argument("executable", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=8787, help="Authoring port (default: 8787).")
     parser.add_argument("--output", type=Path, default=Path("dist/previews"), help="Directory for exported previews.")
-    parser.add_argument("--base-url", type=https_base, help="HTTPS URL where the output directory will be hosted.")
+    hosting = parser.add_mutually_exclusive_group()
+    hosting.add_argument("--base-url", type=https_base, help="HTTPS URL where the output directory will be hosted.")
+    hosting.add_argument("--pages", metavar="OWNER/REPO", help="Publish previews to an existing GitHub Pages site.")
     parser.add_argument("--no-open", action="store_true", help="Print the authoring URL without opening a browser.")
     args = parser.parse_args()
     if not 0 < args.port <= 65535:
         parser.error("--port must be between 1 and 65535.")
+    try:
+        pages = github_pages_site(args.pages) if args.pages else None
+    except PreviewError as error:
+        parser.error(str(error))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    mount_path = urlsplit(args.base_url).path if args.base_url else "/"
+    hosting_base = pages.base_url if pages else args.base_url
+    mount_path = urlsplit(hosting_base).path if hosting_base else "/"
     preview_handler = partial(PreviewFiles, directory=output, mount_path=mount_path)
     with ThreadingHTTPServer((HOST, 0), preview_handler) as previews:
         handler = partial(
@@ -440,6 +574,8 @@ def main():
             public_base=args.base_url,
             mount_path=mount_path,
             build_lock=threading.Lock(),
+            pages=pages,
+            pages_previews={},
         )
         with ThreadingHTTPServer((HOST, args.port), handler) as studio:
             threading.Thread(target=previews.serve_forever, daemon=True).start()

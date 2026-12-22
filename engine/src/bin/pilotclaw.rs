@@ -43,7 +43,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
