@@ -1,9 +1,11 @@
 from argparse import ArgumentTypeError
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scripts.preview_studio import PreviewError, github_raw_url, https_base, stage_source
+from scripts.preview_studio import PreviewError, expo_project, export_expo, github_raw_url, https_base, stage_source
 
 
 class PreviewSourceTests(unittest.TestCase):
@@ -47,6 +49,48 @@ class PreviewSourceTests(unittest.TestCase):
         for value in ("http://example.org/", "https://example.org/?q=1", "https://user@example.org/"):
             with self.subTest(value=value), self.assertRaises(ArgumentTypeError):
                 https_base(value)
+
+    def test_expo_project_reports_missing_dependencies(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory) / "My app"
+            project.mkdir()
+            (project / "package.json").write_text("{}")
+            with self.assertRaisesRegex(PreviewError, "dependencies"):
+                expo_project(str(project))
+
+    def test_expo_export_applies_static_host_settings_to_a_copy(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory).resolve() / "My app"
+            project.mkdir()
+            original_config = project / "app.config.js"
+            original_config.write_text("module.exports = { name: 'My app' };")
+            output = project / "previews"
+            output.mkdir()
+            destination = output / ("a" * 32)
+            base_path = f"/apps/{destination.name}"
+
+            def fake_expo(staged_project, arguments, timeout):
+                self.assertNotEqual(staged_project, project)
+                self.assertFalse((staged_project / output.name).exists())
+                if arguments[0] == "config":
+                    self.assertTrue((staged_project / original_config.name).is_file())
+                    return '{"name":"My app","web":{"output":"server"},"experiments":{"typedRoutes":true}}'
+
+                config = json.loads((staged_project / "app.config.json").read_text())["expo"]
+                self.assertFalse((staged_project / original_config.name).exists())
+                self.assertEqual(config["web"], {"output": "static", "bundler": "metro"})
+                self.assertEqual(config["experiments"], {"typedRoutes": True, "baseUrl": base_path})
+                staged_export = Path(arguments[-1])
+                staged_export.mkdir()
+                (staged_export / "index.html").write_text("<p>My app</p>")
+
+            with patch("scripts.preview_studio.run_expo", side_effect=fake_expo):
+                export_expo(project, destination, base_path)
+
+            self.assertEqual(original_config.read_text(), "module.exports = { name: 'My app' };")
+            self.assertFalse((project / "app.config.json").exists())
+            self.assertEqual((destination / "index.html").read_text(), "<p>My app</p>")
+            self.assertEqual(list(output.iterdir()), [destination])
 
 
 if __name__ == "__main__":
