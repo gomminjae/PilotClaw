@@ -143,6 +143,9 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     }
     private let configuredContent = ConfiguredCellContent()
     fileprivate var displayedIndexPath: IndexPath?
+    private var owningCollection: UICollectionView? {
+        (superview as? UICollectionView) ?? (superview as? OrthogonalCollectionScrollView)?.collection
+    }
 
     public required init(frame: CGRect) {
         super.init(frame: frame)
@@ -169,7 +172,7 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     open override func layoutSubviews() {
         super.layoutSubviews()
         contentView.frame = bounds
-        if contentConfiguration == nil, let collection = superview as? UICollectionView,
+        if contentConfiguration == nil, let collection = owningCollection,
            let path = displayedIndexPath, collection.measuredItemHeights[path] != nil {
             var contentLayout = AutoLayout()
             try? contentLayout.apply(to: contentView)
@@ -193,7 +196,7 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     }
 
     func previewTap() -> (label: String, action: @MainActor () -> Void)? {
-        guard let collection = superview as? UICollectionView, collection.allowsSelection,
+        guard let collection = owningCollection, collection.allowsSelection,
               let indexPath = displayedIndexPath else { return nil }
         let label = accessibilityLabel ?? configuredContent.previewText ?? "Section \(indexPath.section + 1), item \(indexPath.item + 1)"
         return (label, { [weak self, weak collection] in
@@ -263,6 +266,7 @@ open class UICollectionView: UIScrollView {
     private var supplementaryClasses: [String: [String: UICollectionReusableView.Type]] = [:]
     private var reusableSupplementary: [String: [UICollectionReusableView]] = [:]
     private var displayedSupplementary: [CollectionSupplementaryKey: UICollectionReusableView] = [:]
+    private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -308,6 +312,7 @@ open class UICollectionView: UIScrollView {
         guard layout !== newLayout, newLayout.collectionView == nil else { return }
         layout.collectionView = nil
         layout = newLayout
+        removeOrthogonalViews()
         invalidateMeasuredItems()
         newLayout.collectionView = self
         setNeedsLayout()
@@ -408,16 +413,20 @@ open class UICollectionView: UIScrollView {
     open func layoutAttributesForSupplementaryElement(ofKind elementKind: String,
                                                       at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
         let key = CollectionSupplementaryKey(kind: elementKind, path: indexPath)
-        guard let geometry,
-              let item = geometry.supplementary.first(where: { $0.key == key }) ?? geometry.itemSupplementaryLayout(for: key)
-        else { return nil }
-        return item.attributes(for: item.frame(in: bounds, axis: geometry.axis))
+        guard let geometry else { return nil }
+        if let boundary = geometry.supplementary.first(where: { $0.key == key }) {
+            return boundary.attributes(for: boundary.frame(in: bounds, axis: geometry.axis))
+        }
+        guard let item = geometry.itemSupplementaryLayout(for: key) else { return nil }
+        let offset = indexPath.count == 2 ? orthogonalViews[indexPath.section]?.contentOffset ?? .zero : .zero
+        return item.attributes(for: item.naturalFrame.offsetBy(dx: -offset.x, dy: -offset.y))
     }
 
     open func cellForItem(at indexPath: IndexPath) -> UICollectionViewCell? { displayed[indexPath] }
 
     open func indexPath(for cell: UICollectionViewCell) -> IndexPath? {
-        cell.superview === self ? cell.displayedIndexPath : nil
+        guard let path = cell.displayedIndexPath, displayed[path] === cell else { return nil }
+        return path
     }
 
     open func reloadData() {
@@ -427,27 +436,41 @@ open class UICollectionView: UIScrollView {
         selected = nil
         for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
         for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
+        removeOrthogonalViews()
         setNeedsLayout()
     }
 
     open func scrollToItem(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {
         guard let geometry, let frame = geometry.frame(for: indexPath) else { return }
-        let axis = geometry.axis
+        if let section = geometry.orthogonalSection(at: indexPath.section) {
+            let view = orthogonalView(at: indexPath.section, section: section)
+            let item = frame.offsetBy(dx: -section.frame.minX, dy: -section.frame.minY)
+            let target = scrollTarget(for: item, at: scrollPosition, in: view.bounds, axis: section.axis)
+            view.setContentOffset(section.offset(at: target), animated: animated && view.superview != nil)
+            let outer = scrollTarget(for: section.frame, at: scrollPosition, in: bounds, axis: geometry.axis)
+            setContentOffset(geometry.offset(at: outer, viewport: bounds.size), animated: animated)
+            setNeedsLayout()
+        } else {
+            let target = scrollTarget(for: frame, at: scrollPosition, in: bounds, axis: geometry.axis)
+            setContentOffset(geometry.offset(at: target, viewport: bounds.size), animated: animated)
+        }
+    }
+
+    private func scrollTarget(for frame: CGRect, at position: ScrollPosition, in viewport: CGRect,
+                              axis: UICollectionViewFlowLayout.ScrollDirection) -> CGFloat {
         let leading: ScrollPosition = axis == .vertical ? .top : .left
         let center: ScrollPosition = axis == .vertical ? .centeredVertically : .centeredHorizontally
         let trailing: ScrollPosition = axis == .vertical ? .bottom : .right
-        let offset = axis.primary(bounds.origin)
+        let offset = axis.primary(viewport.origin)
         let start = axis.primary(frame.origin)
         let length = axis.primary(frame.size)
-        let viewport = axis.primary(bounds.size)
-        let next: CGFloat
-        if scrollPosition.contains(leading) { next = start }
-        else if scrollPosition.contains(center) { next = start + (length - viewport) / 2 }
-        else if scrollPosition.contains(trailing) { next = start + length - viewport }
-        else if start < offset { next = start }
-        else if start + length > offset + viewport { next = start + length - viewport }
-        else { return }
-        setContentOffset(geometry.offset(at: next, viewport: bounds.size), animated: animated)
+        let available = axis.primary(viewport.size)
+        if position.contains(leading) { return start }
+        if position.contains(center) { return start + (length - available) / 2 }
+        if position.contains(trailing) { return start + length - available }
+        if start < offset { return start }
+        if start + length > offset + available { return start + length - available }
+        return offset
     }
 
     open func selectItem(at indexPath: IndexPath?, animated: Bool, scrollPosition: ScrollPosition) {
@@ -489,6 +512,7 @@ open class UICollectionView: UIScrollView {
             contentSize = bounds.size
             for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
             for key in Array(displayedSupplementary.keys) { recycleSupplementary(at: key) }
+            removeOrthogonalViews()
             return
         }
         guard reloadRevision == revision else { return }
@@ -507,11 +531,15 @@ open class UICollectionView: UIScrollView {
             let offset = geometry.offset(at: adjusted, viewport: bounds.size)
             if offset != contentOffset { contentOffset = offset }
             guard reloadRevision == revision else { return }
-            let visible = geometry.visibleItems(in: bounds)
-            let paths = Set(visible.map(\.path))
+            let hosts = mountOrthogonalViews(using: geometry)
+            var visible = geometry.visibleItems(in: bounds).map { ($0.path, $0.frame, self as UIView) }
+            for (section, host) in hosts {
+                visible += geometry.orthogonalItems(in: host.bounds, section: section).map { ($0.path, $0.frame, host) }
+            }
+            let paths = Set(visible.map { $0.0 })
             for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
             var resized = false
-            for (path, frame) in visible {
+            for (path, frame, host) in visible {
                 let cell: UICollectionViewCell
                 if let existing = displayed[path] {
                     cell = existing
@@ -522,11 +550,11 @@ open class UICollectionView: UIScrollView {
                     cell.displayedIndexPath = path
                     cell.isSelected = selected == path
                     displayed[path] = cell
-                    addSubview(cell)
                 } else {
                     continue
                 }
                 cell.frame = frame
+                if cell.superview !== host { host.addSubview(cell) }
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
                     let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
                     attributes.frame = frame
@@ -539,7 +567,7 @@ open class UICollectionView: UIScrollView {
                     }
                 }
             }
-            let resizedSupplementary = displaySupplementary(using: geometry, revision: revision,
+            let resizedSupplementary = displaySupplementary(using: geometry, hosts: hosts, revision: revision,
                                                               measured: &measuredSupplementary)
             guard reloadRevision == revision else { return }
             if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
@@ -560,32 +588,68 @@ open class UICollectionView: UIScrollView {
                                   collection: self, delegate: delegate as? any UICollectionViewDelegateFlowLayout)
     }
 
-    private func displaySupplementary(using geometry: any CollectionLayoutGeometry, revision: UInt,
+    private func orthogonalView(at index: Int, section: OrthogonalCollectionSection) -> OrthogonalCollectionScrollView {
+        let view = orthogonalViews[index] ?? OrthogonalCollectionScrollView(frame: section.frame)
+        view.collection = self
+        view.apply(section, scrollEnabled: isScrollEnabled)
+        orthogonalViews[index] = view
+        return view
+    }
+
+    private func mountOrthogonalViews(using geometry: any CollectionLayoutGeometry) -> [(Int, OrthogonalCollectionScrollView)] {
+        let visible = geometry.visibleOrthogonalSections(in: bounds)
+        let indices = Set(visible)
+        for (index, view) in orthogonalViews where !indices.contains(index) {
+            view.removeFromSuperview()
+            if geometry.orthogonalSection(at: index) == nil { orthogonalViews[index] = nil }
+        }
+        return visible.compactMap { index in
+            guard let section = geometry.orthogonalSection(at: index) else { return nil }
+            let view = orthogonalView(at: index, section: section)
+            if view.superview !== self { addSubview(view) }
+            return (index, view)
+        }
+    }
+
+    private func removeOrthogonalViews() {
+        for view in orthogonalViews.values { view.removeFromSuperview() }
+        orthogonalViews.removeAll()
+    }
+
+    private func displaySupplementary(using geometry: any CollectionLayoutGeometry,
+                                      hosts: [(Int, OrthogonalCollectionScrollView)], revision: UInt,
                                       measured: inout Set<CollectionSupplementaryKey>) -> Bool {
-        let elements = geometry.visibleSupplementary(in: bounds)
-        let paths = Set(elements.map { $0.item.key })
+        var elements = geometry.visibleSupplementary(in: bounds).map { ($0.item, $0.frame, self as UIView) }
+        for (index, host) in hosts {
+            guard let section = geometry.orthogonalSection(at: index) else { continue }
+            let items = geometry.orthogonalSupplementary(in: host.bounds, section: index)
+            elements += CollectionSupplementaryLayout.elements(items, in: host.bounds, axis: section.axis).map { ($0.item, $0.frame, host) }
+        }
+        let paths = Set(elements.map { $0.0.key })
         for key in Array(displayedSupplementary.keys) where !paths.contains(key) {
             recycleSupplementary(at: key)
             guard reloadRevision == revision else { return false }
         }
 
         let delegate = self.delegate as? any UICollectionViewDelegate
-        var behind: [UICollectionReusableView] = []
-        var inFront: [UICollectionReusableView] = []
+        var ordering: [ObjectIdentifier: SupplementaryOrdering] = [:]
+        var visited: Set<CollectionSupplementaryKey> = []
         var resized = false
-        for (item, frame) in elements {
+        for (item, frame, host) in elements {
             let key = item.key
+            guard visited.insert(key).inserted else { continue }
             let view: UICollectionReusableView
             if let existing = displayedSupplementary[key] {
                 view = existing
                 view.frame = frame
+                if view.superview !== host { host.addSubview(view) }
             } else if let dataSource {
                 view = dataSource.collectionView(self, viewForSupplementaryElementOfKind: key.kind, at: key.path)
                 guard reloadRevision == revision else { return false }
                 precondition(view.superview == nil, "Provide a separate view for each visible supplementary element.")
                 view.frame = frame
                 displayedSupplementary[key] = view
-                addSubview(view)
+                host.addSubview(view)
                 delegate?.collectionView(self, willDisplaySupplementaryView: view, forElementKind: key.kind, at: key.path)
                 guard reloadRevision == revision else { return false }
             } else {
@@ -603,15 +667,15 @@ open class UICollectionView: UIScrollView {
                     resized = resized || (width > 0 && width != frame.width) || (height > 0 && height != frame.height)
                 }
             }
-            if item.zIndex < 0 { behind.append(view) } else { inFront.append(view) }
+            let identity = ObjectIdentifier(host)
+            if item.zIndex < 0 {
+                ordering[identity, default: SupplementaryOrdering(host: host)].behind.append(view)
+            } else {
+                ordering[identity, default: SupplementaryOrdering(host: host)].inFront.append(view)
+            }
         }
 
-        if !zip(subviews.prefix(behind.count), behind).allSatisfy({ $0.0 === $0.1 }) {
-            for view in behind.reversed() { sendSubviewToBack(view) }
-        }
-        if !zip(subviews.suffix(inFront.count), inFront).allSatisfy({ $0.0 === $0.1 }) {
-            for view in inFront { bringSubviewToFront(view) }
-        }
+        for order in ordering.values { order.apply() }
 
         let visibleCounts = Dictionary(grouping: paths, by: \.kind).mapValues(\.count)
         for kind in Array(reusableSupplementary.keys) {
@@ -620,6 +684,22 @@ open class UICollectionView: UIScrollView {
             if count > limit { reusableSupplementary[kind]?.removeFirst(count - limit) }
         }
         return resized
+    }
+
+    private struct SupplementaryOrdering {
+        let host: UIView
+        var behind: [UICollectionReusableView] = []
+        var inFront: [UICollectionReusableView] = []
+
+        @MainActor
+        func apply() {
+            if !zip(host.subviews.prefix(behind.count), behind).allSatisfy({ $0.0 === $0.1 }) {
+                for view in behind.reversed() { host.sendSubviewToBack(view) }
+            }
+            if !zip(host.subviews.suffix(inFront.count), inFront).allSatisfy({ $0.0 === $0.1 }) {
+                for view in inFront { host.bringSubviewToFront(view) }
+            }
+        }
     }
 
     private func fittedLength(_ value: CGFloat) -> CGFloat? {
@@ -656,6 +736,10 @@ protocol CollectionLayoutGeometry {
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
     func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout?
     func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout]
+    func orthogonalSection(at index: Int) -> OrthogonalCollectionSection?
+    func visibleOrthogonalSections(in bounds: CGRect) -> [Int]
+    func orthogonalItems(in bounds: CGRect, section index: Int) -> [CollectionItemFrame]
+    func orthogonalSupplementary(in bounds: CGRect, section: Int) -> [CollectionSupplementaryLayout]
 }
 
 extension CollectionLayoutGeometry {
@@ -664,17 +748,13 @@ extension CollectionLayoutGeometry {
 
     func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout? { nil }
     func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout] { [] }
+    func orthogonalSection(at index: Int) -> OrthogonalCollectionSection? { nil }
+    func visibleOrthogonalSections(in bounds: CGRect) -> [Int] { [] }
+    func orthogonalItems(in bounds: CGRect, section index: Int) -> [CollectionItemFrame] { [] }
+    func orthogonalSupplementary(in bounds: CGRect, section: Int) -> [CollectionSupplementaryLayout] { [] }
 
     func visibleSupplementary(in bounds: CGRect) -> [(item: CollectionSupplementaryLayout, frame: CGRect)] {
-        var visited: Set<CollectionSupplementaryKey> = []
-        return (supplementary + itemSupplementary(in: bounds)).enumerated().compactMap {
-            offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in
-            let frame = item.frame(in: bounds, axis: axis)
-            guard frame.intersects(bounds), visited.insert(item.key).inserted else { return nil }
-            return (offset, item, frame)
-        }.sorted {
-            $0.1.zIndex == $1.1.zIndex ? $0.0 < $1.0 : $0.1.zIndex < $1.1.zIndex
-        }.map { ($0.1, $0.2) }
+        CollectionSupplementaryLayout.elements(supplementary + itemSupplementary(in: bounds), in: bounds, axis: axis)
     }
 
     var hasEstimatedHeights: Bool { false }
@@ -687,6 +767,7 @@ extension CollectionLayoutGeometry {
 }
 
 extension UICollectionViewFlowLayout.ScrollDirection {
+    var perpendicular: Self { self == .vertical ? .horizontal : .vertical }
     func primary(_ size: CGSize) -> CGFloat { self == .vertical ? size.height : size.width }
     func primary(_ point: CGPoint) -> CGFloat { self == .vertical ? point.y : point.x }
     func cross(_ size: CGSize) -> CGFloat { self == .vertical ? size.width : size.height }

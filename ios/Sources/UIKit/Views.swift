@@ -399,6 +399,7 @@ open class UIScrollView: UIView {
         set { requestScrollOffset(newValue, animated: false) }
     }
     var updatesPreviewOnScroll: Bool { false }
+    var previewScrollSnapInterval: CGFloat? { nil }
     package var previewScrollID: UInt32?
     private let documentBacked: Bool
     private var scrollRevision: UInt32 = 0
@@ -406,7 +407,8 @@ open class UIScrollView: UIView {
     private var animatesScroll = false
 
     package var previewScrollPosition: ScrollPosition {
-        ScrollPosition(revision: scrollRevision, offset: requestedOffset ?? contentOffset, animated: animatesScroll)
+        ScrollPosition(revision: scrollRevision, offset: requestedOffset ?? contentOffset, animated: animatesScroll,
+                       snapInterval: previewScrollSnapInterval.map { Double($0) })
     }
 
     public required init() {
