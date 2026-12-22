@@ -12,6 +12,10 @@
 		A10000000000000000000006 /* PreviewAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* PreviewAssets.xcassets */; };
 		A10000000000000000000007 /* OtherAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* OtherAssets.xcassets */; };
 		A10000000000000000000008 /* Button Label.txt in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* Button Label.txt */; };
+		A10000000000000000000009 /* FixtureApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* FixtureApp.swift */; };
+		A1000000000000000000000A /* PreviewTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* PreviewTitle.swift */; };
+		A1000000000000000000000B /* PreviewAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* PreviewAssets.xcassets */; };
+		A1000000000000000000000C /* Fixture Label.txt in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* Fixture Label.txt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -23,11 +27,15 @@
 		A20000000000000000000006 /* PreviewAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = PreviewAssets.xcassets; sourceTree = "<group>"; };
 		A20000000000000000000007 /* OtherAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = OtherAssets.xcassets; sourceTree = "<group>"; };
 		A20000000000000000000008 /* Button Label.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Button Label.txt"; sourceTree = "<group>"; };
+		A20000000000000000000009 /* FixtureApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureApp.swift; sourceTree = "<group>"; };
+		A2000000000000000000000A /* Fixture Label.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Fixture Label.txt"; sourceTree = "<group>"; };
+		A2000000000000000000000B /* FixturePreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = FixturePreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A30000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000003 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -45,13 +53,15 @@
 				A20000000000000000000006 /* PreviewAssets.xcassets */,
 				A20000000000000000000007 /* OtherAssets.xcassets */,
 				A20000000000000000000008 /* Button Label.txt */,
+				A20000000000000000000009 /* FixtureApp.swift */,
+				A2000000000000000000000A /* Fixture Label.txt */,
 			);
 			path = App;
 			sourceTree = "<group>";
 		};
 		A40000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
-			children = (A20000000000000000000004 /* TargetPreview.app */, A20000000000000000000005 /* OtherPreview.app */);
+			children = (A20000000000000000000004 /* TargetPreview.app */, A20000000000000000000005 /* OtherPreview.app */, A2000000000000000000000B /* FixturePreview.app */);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -88,6 +98,21 @@
 			productReference = A20000000000000000000005 /* OtherPreview.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A50000000000000000000003 /* FixturePreview */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000004 /* FixturePreview configurations */;
+			buildPhases = (
+				A80000000000000000000003 /* Sources */,
+				A30000000000000000000003 /* Frameworks */,
+				A70000000000000000000003 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = FixturePreview;
+			productName = FixturePreview;
+			productReference = A2000000000000000000000B /* FixturePreview.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -102,13 +127,14 @@
 			productRefGroup = A40000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (A50000000000000000000001 /* TargetPreview */, A50000000000000000000002 /* OtherPreview */);
+			targets = (A50000000000000000000001 /* TargetPreview */, A50000000000000000000002 /* OtherPreview */, A50000000000000000000003 /* FixturePreview */);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A70000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000006 /* PreviewAssets.xcassets in Resources */, A10000000000000000000008 /* Button Label.txt in Resources */); runOnlyForDeploymentPostprocessing = 0; };
 		A70000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000007 /* OtherAssets.xcassets in Resources */); runOnlyForDeploymentPostprocessing = 0; };
+		A70000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A1000000000000000000000B /* PreviewAssets.xcassets in Resources */, A1000000000000000000000C /* Fixture Label.txt in Resources */); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -122,6 +148,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (A10000000000000000000003 /* OtherApp.swift in Sources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A80000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A10000000000000000000009 /* FixtureApp.swift in Sources */, A1000000000000000000000A /* PreviewTitle.swift in Sources */);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
@@ -154,12 +186,21 @@
 			};
 			name = Debug;
 		};
+		A90000000000000000000004 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = org.pilotclaw.FixturePreview;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		AA0000000000000000000001 /* Project configurations */ = {isa = XCConfigurationList; buildConfigurations = (A90000000000000000000001 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 		AA0000000000000000000002 /* TargetPreview configurations */ = {isa = XCConfigurationList; buildConfigurations = (A90000000000000000000002 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 		AA0000000000000000000003 /* OtherPreview configurations */ = {isa = XCConfigurationList; buildConfigurations = (A90000000000000000000003 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		AA0000000000000000000004 /* FixturePreview configurations */ = {isa = XCConfigurationList; buildConfigurations = (A90000000000000000000004 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 	};
 	rootObject = A60000000000000000000001 /* Project object */;
