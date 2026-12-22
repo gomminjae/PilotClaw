@@ -1,0 +1,372 @@
+#if os(WASI)
+import Foundation
+
+@MainActor
+public protocol NSCollectionLayoutContainer: AnyObject {
+    var contentSize: CGSize { get }
+    var effectiveContentSize: CGSize { get }
+    var contentInsets: NSDirectionalEdgeInsets { get }
+    var effectiveContentInsets: NSDirectionalEdgeInsets { get }
+}
+
+@MainActor
+public protocol NSCollectionLayoutEnvironment: AnyObject {
+    var container: any NSCollectionLayoutContainer { get }
+    var traitCollection: UITraitCollection { get }
+}
+
+@MainActor
+private final class PreviewCollectionContainer: NSCollectionLayoutContainer {
+    let contentSize: CGSize
+    var effectiveContentSize: CGSize { contentSize }
+    var contentInsets: NSDirectionalEdgeInsets { .zero }
+    var effectiveContentInsets: NSDirectionalEdgeInsets { .zero }
+
+    init(size: CGSize) { contentSize = size }
+}
+
+@MainActor
+private final class PreviewCollectionEnvironment: NSCollectionLayoutEnvironment {
+    let container: any NSCollectionLayoutContainer
+    let traitCollection: UITraitCollection
+
+    init(size: CGSize, traits: UITraitCollection) {
+        container = PreviewCollectionContainer(size: size)
+        traitCollection = traits
+    }
+}
+
+public final class NSCollectionLayoutDimension: NSObject {
+    private enum Kind { case width, height, absolute, estimated }
+    private let kind: Kind
+    public let dimension: CGFloat
+    public var isFractionalWidth: Bool { kind == .width }
+    public var isFractionalHeight: Bool { kind == .height }
+    public var isAbsolute: Bool { kind == .absolute }
+    public var isEstimated: Bool { kind == .estimated }
+
+    private init(_ kind: Kind, _ dimension: CGFloat) {
+        self.kind = kind
+        self.dimension = dimension
+    }
+
+    public static func fractionalWidth(_ value: CGFloat) -> NSCollectionLayoutDimension { .init(.width, value) }
+    public static func fractionalHeight(_ value: CGFloat) -> NSCollectionLayoutDimension { .init(.height, value) }
+    public static func absolute(_ value: CGFloat) -> NSCollectionLayoutDimension { .init(.absolute, value) }
+    public static func estimated(_ value: CGFloat) -> NSCollectionLayoutDimension { .init(.estimated, value) }
+
+    fileprivate func resolve(in size: CGSize) -> CGFloat {
+        let value: CGFloat = switch kind {
+        case .width: size.width * dimension
+        case .height: size.height * dimension
+        case .absolute, .estimated: dimension
+        }
+        return value.isFinite ? max(0, value) : 0
+    }
+}
+
+public final class NSCollectionLayoutSize: NSObject {
+    public let widthDimension: NSCollectionLayoutDimension
+    public let heightDimension: NSCollectionLayoutDimension
+
+    public init(widthDimension: NSCollectionLayoutDimension, heightDimension: NSCollectionLayoutDimension) {
+        self.widthDimension = widthDimension
+        self.heightDimension = heightDimension
+    }
+
+    fileprivate func resolve(in size: CGSize) -> CGSize {
+        CGSize(width: widthDimension.resolve(in: size), height: heightDimension.resolve(in: size))
+    }
+}
+
+public final class NSCollectionLayoutSpacing: NSObject {
+    public let spacing: CGFloat
+    public let isFlexibleSpacing: Bool
+    public var isFixedSpacing: Bool { !isFlexibleSpacing }
+
+    private init(_ spacing: CGFloat, flexible: Bool) {
+        self.spacing = spacing.isFinite ? max(0, spacing) : 0
+        isFlexibleSpacing = flexible
+    }
+
+    public static func fixed(_ value: CGFloat) -> NSCollectionLayoutSpacing { .init(value, flexible: false) }
+    public static func flexible(_ value: CGFloat) -> NSCollectionLayoutSpacing { .init(value, flexible: true) }
+}
+
+@MainActor
+open class NSCollectionLayoutItem: NSObject {
+    public let layoutSize: NSCollectionLayoutSize
+    open var contentInsets: NSDirectionalEdgeInsets = .zero
+
+    public init(layoutSize: NSCollectionLayoutSize) { self.layoutSize = layoutSize }
+
+    fileprivate func contentFrame(in frame: CGRect) -> CGRect {
+        var insets = contentInsets
+        if layoutSize.widthDimension.isEstimated {
+            insets.leading = 0
+            insets.trailing = 0
+        }
+        if layoutSize.heightDimension.isEstimated {
+            insets.top = 0
+            insets.bottom = 0
+        }
+        return insets.inset(frame)
+    }
+}
+
+@MainActor
+open class NSCollectionLayoutGroup: NSCollectionLayoutItem {
+    public let subitems: [NSCollectionLayoutItem]
+    open var interItemSpacing: NSCollectionLayoutSpacing?
+    fileprivate let axis: UICollectionViewFlowLayout.ScrollDirection
+    fileprivate let repeatCount: Int?
+
+    private init(layoutSize: NSCollectionLayoutSize, subitems: [NSCollectionLayoutItem],
+                 axis: UICollectionViewFlowLayout.ScrollDirection, repeatCount: Int? = nil) {
+        self.axis = axis
+        self.subitems = subitems
+        self.repeatCount = repeatCount
+        super.init(layoutSize: layoutSize)
+    }
+
+    public static func horizontal(layoutSize: NSCollectionLayoutSize, subitems: [NSCollectionLayoutItem]) -> NSCollectionLayoutGroup {
+        .init(layoutSize: layoutSize, subitems: subitems, axis: .horizontal)
+    }
+
+    public static func vertical(layoutSize: NSCollectionLayoutSize, subitems: [NSCollectionLayoutItem]) -> NSCollectionLayoutGroup {
+        .init(layoutSize: layoutSize, subitems: subitems, axis: .vertical)
+    }
+
+    public static func horizontal(layoutSize: NSCollectionLayoutSize, repeatingSubitem: NSCollectionLayoutItem,
+                                  count: Int) -> NSCollectionLayoutGroup {
+        .init(layoutSize: layoutSize, subitems: [repeatingSubitem], axis: .horizontal, repeatCount: count)
+    }
+
+    public static func vertical(layoutSize: NSCollectionLayoutSize, repeatingSubitem: NSCollectionLayoutItem,
+                                count: Int) -> NSCollectionLayoutGroup {
+        .init(layoutSize: layoutSize, subitems: [repeatingSubitem], axis: .vertical, repeatCount: count)
+    }
+
+    public static func horizontal(layoutSize: NSCollectionLayoutSize, subitem: NSCollectionLayoutItem,
+                                  count: Int) -> NSCollectionLayoutGroup {
+        horizontal(layoutSize: layoutSize, repeatingSubitem: subitem, count: count)
+    }
+
+    public static func vertical(layoutSize: NSCollectionLayoutSize, subitem: NSCollectionLayoutItem,
+                                count: Int) -> NSCollectionLayoutGroup {
+        vertical(layoutSize: layoutSize, repeatingSubitem: subitem, count: count)
+    }
+
+    fileprivate func itemFrames(in frame: CGRect, limit: Int, depth: Int = 0) -> [CGRect] {
+        guard limit > 0, depth < 64, !subitems.isEmpty else { return [] }
+        let bounds = contentFrame(in: frame)
+        let available = axis.primary(bounds.size)
+        let gap = interItemSpacing?.spacing ?? 0
+        let itemSizes = subitems.map { $0.layoutSize.resolve(in: bounds.size) }
+        let count: Int
+        if let repeatCount {
+            count = max(0, repeatCount)
+        } else if itemSizes.count == 1, let size = itemSizes.first {
+            let stride = axis.primary(size) + gap
+            let fitting = stride > 0 ? ((available + gap) / stride).rounded(.down) : 0
+            count = max(1, Int(exactly: fitting) ?? limit)
+        } else {
+            count = subitems.count
+        }
+        guard count > 0 else { return [] }
+
+        let occupied = if repeatCount != nil {
+            available
+        } else if itemSizes.count == 1, let size = itemSizes.first {
+            axis.primary(size) * CGFloat(count)
+        } else {
+            itemSizes.reduce(CGFloat(0)) { $0 + axis.primary($1) }
+        }
+        let spacing = interItemSpacing?.isFlexibleSpacing == true && count > 1
+            ? max(gap, (available - occupied) / CGFloat(count - 1)) : gap
+        let equalLength = max(0, (available - CGFloat(count - 1) * spacing) / CGFloat(count))
+        var cursor: CGFloat = 0
+        var frames: [CGRect] = []
+        let slots = subitems.count == 1 ? min(count, limit) : count
+        for index in 0..<slots {
+            let subitemIndex = subitems.count == 1 ? 0 : index
+            let item = subitems[subitemIndex]
+            let size = itemSizes[subitemIndex]
+            let length = repeatCount == nil ? axis.primary(size) : equalLength
+            let origin = axis.point(primary: cursor, cross: 0)
+            let childSize = axis.size(primary: length, cross: axis.cross(size))
+            let child = CGRect(origin: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                               size: childSize)
+            if let group = item as? NSCollectionLayoutGroup {
+                frames += group.itemFrames(in: child, limit: limit - frames.count, depth: depth + 1)
+            } else {
+                frames.append(item.contentFrame(in: child))
+            }
+            if frames.count >= limit { break }
+            cursor += length + spacing
+        }
+        return frames
+    }
+}
+
+@MainActor
+open class NSCollectionLayoutSection: NSObject {
+    public let group: NSCollectionLayoutGroup
+    open var contentInsets: NSDirectionalEdgeInsets = .zero
+    open var interGroupSpacing: CGFloat = 0
+
+    public init(group: NSCollectionLayoutGroup) { self.group = group }
+}
+
+@MainActor
+open class UICollectionViewCompositionalLayoutConfiguration: NSObject {
+    open var scrollDirection: UICollectionViewFlowLayout.ScrollDirection = .vertical
+    open var interSectionSpacing: CGFloat = 0
+}
+
+open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
+    public typealias SectionProvider = (Int, any NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection?
+
+    open var configuration: UICollectionViewCompositionalLayoutConfiguration {
+        didSet { invalidateLayout() }
+    }
+
+    private let provider: SectionProvider
+    private struct Key: Equatable {
+        let counts: [Int]
+        let viewport: CGSize
+        let traits: UITraitCollection
+        let axis: UICollectionViewFlowLayout.ScrollDirection
+        let spacing: CGFloat
+    }
+    private var cache: (Key, CompositionalGeometry)?
+
+    public convenience init(section: NSCollectionLayoutSection) {
+        self.init(section: section, configuration: .init())
+    }
+
+    public convenience init(section: NSCollectionLayoutSection, configuration: UICollectionViewCompositionalLayoutConfiguration) {
+        self.init(sectionProvider: { _, _ in section }, configuration: configuration)
+    }
+
+    public convenience init(sectionProvider: @escaping SectionProvider) {
+        self.init(sectionProvider: sectionProvider, configuration: .init())
+    }
+
+    public init(sectionProvider: @escaping SectionProvider, configuration: UICollectionViewCompositionalLayoutConfiguration) {
+        self.provider = sectionProvider
+        self.configuration = configuration
+        super.init()
+    }
+
+    open override func invalidateLayout() {
+        cache = nil
+        super.invalidateLayout()
+    }
+
+    func geometry(counts: [Int], viewport: CGSize) -> any CollectionLayoutGeometry {
+        let traits = UITraitCollection(previewSize: viewport)
+        let spacing = configuration.interSectionSpacing
+        let key = Key(counts: counts, viewport: viewport, traits: traits,
+                      axis: configuration.scrollDirection, spacing: spacing.isFinite ? max(0, spacing) : 0)
+        if let cache, key == cache.0 { return cache.1 }
+        let environment = PreviewCollectionEnvironment(size: viewport, traits: traits)
+        let result = CompositionalGeometry(counts: counts, viewport: viewport, axis: key.axis,
+                                           spacing: key.spacing, section: { provider($0, environment) })
+        cache = (key, result)
+        return result
+    }
+}
+
+private struct CompositionalGeometry: CollectionLayoutGeometry {
+    private struct Section {
+        let count: Int
+        let start: CGFloat
+        let end: CGFloat
+        let stride: CGFloat
+        let frames: [CGRect]
+    }
+
+    let axis: UICollectionViewFlowLayout.ScrollDirection
+    let contentSize: CGSize
+    private let sections: [Section?]
+
+    @MainActor
+    init(counts: [Int], viewport: CGSize, axis: UICollectionViewFlowLayout.ScrollDirection, spacing: CGFloat,
+         section: (Int) -> NSCollectionLayoutSection?) {
+        self.axis = axis
+        var cursor: CGFloat = 0
+        var sections: [Section?] = []
+        for (index, count) in counts.enumerated() {
+            guard count > 0, let layout = section(index) else {
+                sections.append(nil)
+                continue
+            }
+            let container = layout.contentInsets.inset(CGRect(origin: .zero, size: viewport))
+            let group = layout.group
+            let size = group.layoutSize.resolve(in: container.size)
+            let length = axis.primary(size)
+            let gap = layout.interGroupSpacing.isFinite ? max(0, layout.interGroupSpacing) : 0
+            let stride = length + gap
+            guard size.width > 0, size.height > 0, stride.isFinite else {
+                sections.append(nil)
+                continue
+            }
+            let start = cursor + axis.primary(container.origin)
+            let origin = axis.point(primary: 0, cross: axis.cross(container.origin))
+            let frames = group.itemFrames(in: CGRect(origin: origin, size: size), limit: count)
+            guard !frames.isEmpty else {
+                sections.append(nil)
+                continue
+            }
+            let groups = (count - 1) / frames.count + 1
+            let end = start + CGFloat(groups - 1) * stride + length
+            let endInset = axis == .vertical ? layout.contentInsets.bottom : layout.contentInsets.trailing
+            let next = end + endInset + spacing
+            guard next.isFinite, start.isFinite, end >= start else {
+                sections.append(nil)
+                continue
+            }
+            sections.append(Section(count: count, start: start, end: end, stride: stride, frames: frames))
+            cursor = next
+        }
+        self.sections = sections
+        contentSize = axis.size(primary: max(0, cursor - spacing), cross: axis.cross(viewport))
+    }
+
+    func frame(for path: IndexPath) -> CGRect? {
+        guard path.count == 2, sections.indices.contains(path.section), let section = sections[path.section],
+              (0..<section.count).contains(path.item) else { return nil }
+        return frame(for: path.item, in: section)
+    }
+
+    private func frame(for item: Int, in section: Section) -> CGRect {
+        let group = item / section.frames.count
+        let offset = axis.point(primary: section.start + CGFloat(group) * section.stride, cross: 0)
+        return section.frames[item % section.frames.count].offsetBy(dx: offset.x, dy: offset.y)
+    }
+
+    func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)] {
+        guard !bounds.isEmpty else { return [] }
+        let start = axis.primary(bounds.origin)
+        let end = start + axis.primary(bounds.size)
+        var items: [(IndexPath, CGRect)] = []
+        for (index, candidate) in sections.enumerated() {
+            guard let section = candidate, section.end > start, section.start < end else { continue }
+            let groups = (section.count - 1) / section.frames.count + 1
+            let first = Int(exactly: max(0, ((start - section.start) / section.stride).rounded(.down))) ?? groups
+            let last = min(groups, Int(exactly: ((end - section.start) / section.stride).rounded(.up)) ?? groups)
+            guard first < last else { continue }
+            for group in first..<last {
+                let firstItem = group * section.frames.count
+                let count = min(section.frames.count, section.count - firstItem)
+                for item in firstItem..<(firstItem + count) {
+                    let rect = frame(for: item, in: section)
+                    if rect.intersects(bounds) { items.append((IndexPath(item: item, section: index), rect)) }
+                }
+            }
+        }
+        return items
+    }
+}
+#endif
