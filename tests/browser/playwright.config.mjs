@@ -238,6 +238,8 @@ export default defineConfig({
     previewProject("ios-navigation-chrome", 8950, { exported: true }),
     previewProject("ios-focus-state", 8951),
     previewProject("ios-focus-state", 8952, { exported: true }),
+    previewProject("uikit-refresh-control", 9003),
+    previewProject("uikit-refresh-control", 9004, { exported: true }),
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 

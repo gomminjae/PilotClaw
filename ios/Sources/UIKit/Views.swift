@@ -375,6 +375,27 @@ extension UIScrollViewDelegate {
 
 open class UIScrollView: UIView {
     open weak var delegate: (any UIScrollViewDelegate)?
+    open var refreshControl: UIRefreshControl? {
+        didSet {
+            guard oldValue !== refreshControl else { return }
+            if let oldValue, oldValue.superview === self {
+                oldValue.previewPull.reset()
+                oldValue.removeFromSuperview()
+            }
+            if let refreshControl {
+                if let previous = refreshControl.superview as? UIScrollView, previous.refreshControl === refreshControl {
+                    previous.refreshControl = nil
+                }
+                addSubview(refreshControl)
+            }
+        }
+    }
+
+    var visibleRefreshControl: UIRefreshControl? {
+        guard let refreshControl, refreshControl.superview === self, !refreshControl.isHidden else { return nil }
+        return refreshControl
+    }
+
     private var userScrollEnabled = true
     package var previewAllowsScrolling = true
     open var isScrollEnabled: Bool {
