@@ -380,6 +380,8 @@ async function start(loadApp, embedded) {
     // The DOM elements provide focus and accessibility. Pointer activation follows
     // the engine's measured regions, including when a corner falls through to a control below.
     let pressedControl;
+    const keepsInputFocus = (target) => target?.matches("button") &&
+      inputFocus.get(document.activeElement)?.keepsFocusOnPointerTap;
     device.addEventListener("pointerdown", (event) => {
       if (event.isPrimary && event.button === 0) pressedControl = controlAt(...eventPoint(event));
     }, true);
@@ -387,8 +389,10 @@ async function start(loadApp, embedded) {
       if (event.isPrimary) pressedControl = undefined;
     }, true);
     device.addEventListener("mousedown", (event) => {
-      if (event.button === 0 && event.target.matches("#app-controls :is(button, input, textarea, select)")
-          && event.target !== pressedControl) event.preventDefault();
+      if (event.button === 0 && (keepsInputFocus(pressedControl) ||
+          (event.target.matches("#app-controls :is(button, input, textarea, select)") && event.target !== pressedControl))) {
+        event.preventDefault();
+      }
     }, true);
     device.addEventListener("click", (event) => {
       if (event.detail === 0 || event.target.closest(".web-view")) return;
@@ -407,7 +411,7 @@ async function start(loadApp, embedded) {
       if (active === event.target) return;
       event.preventDefault();
       event.stopPropagation();
-      if (active && !active.hasAttribute("aria-hidden")) active.focus({ preventScroll: true });
+      if (active && !active.hasAttribute("aria-hidden") && !keepsInputFocus(active)) active.focus({ preventScroll: true });
       if (active?.tagName === "BUTTON") active.click();
     }, true);
     document.addEventListener("keydown", (event) => {

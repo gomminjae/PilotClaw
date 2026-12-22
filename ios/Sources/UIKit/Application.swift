@@ -492,6 +492,9 @@ private struct WindowSnapshot {
                     field.sendActions(for: .editingChanged)
                 }
             }
+            if let search = field as? UISearchBar.Field {
+                return search.previewElement(id: id, enabled: enabled, controls: &controls)
+            }
             return .textField(id: id, label: field.placeholder ?? "", value: field.text ?? "", enabled: enabled,
                               accessibilityLabel: accessibilityLabel)
         default:

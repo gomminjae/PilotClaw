@@ -6,6 +6,14 @@ open class UINavigationItem: NSObject {
     open var title: String? { didSet { owner?.navigationController?.updateNavigationBar() } }
     open var backButtonTitle: String? { didSet { owner?.navigationController?.updateNavigationBar() } }
     open var hidesBackButton = false { didSet { owner?.navigationController?.updateNavigationBar() } }
+    open var searchController: UISearchController? {
+        didSet {
+            guard oldValue !== searchController else { return }
+            oldValue?.searchBar.endPreviewEditing()
+            owner?.navigationController?.updateNavigationBar()
+        }
+    }
+    open var hidesSearchBarWhenScrolling = true
     weak var owner: UIViewController?
 
     public init(title: String) {
@@ -25,6 +33,11 @@ open class UINavigationBar: UIView {
 
     private let heading = UILabel()
     private let backButton = UIButton(type: .system)
+    private var searchBar: UISearchBar?
+    private let titleHeight: CGFloat = 44
+    private let searchHeight: CGFloat = 44
+
+    var preferredHeight: CGFloat { titleHeight + (searchBar == nil ? 0 : searchHeight) }
 
     func configure(_ items: [UINavigationItem], onBack: @escaping () -> Void) {
         if heading.superview == nil {
@@ -33,6 +46,14 @@ open class UINavigationBar: UIView {
             addSubview(heading)
             backButton.addAction(UIAction { _ in onBack() }, for: .touchUpInside)
             addSubview(backButton)
+        }
+        let nextSearchBar = items.last?.searchController.flatMap {
+            $0.searchResultsController == nil ? $0.searchBar : nil
+        }
+        if searchBar !== nextSearchBar {
+            searchBar?.removeFromSuperview()
+            searchBar = nextSearchBar
+            if let searchBar { addSubview(searchBar) }
         }
         self.items = items
         heading.text = topItem?.title
@@ -44,10 +65,14 @@ open class UINavigationBar: UIView {
 
     open override func layoutSubviews() {
         super.layoutSubviews()
+        let height = min(titleHeight, bounds.height)
         let backWidth = backButton.isHidden ? 0 : min(96, bounds.width / 3)
-        backButton.frame = CGRect(x: 0, y: 0, width: backWidth, height: bounds.height)
-        heading.frame = CGRect(x: backWidth + 16, y: 0, width: max(0, bounds.width - backWidth - 24), height: bounds.height)
+        backButton.frame = CGRect(x: 0, y: 0, width: backWidth, height: height)
+        heading.frame = CGRect(x: backWidth + 16, y: 0, width: max(0, bounds.width - backWidth - 24), height: height)
+        searchBar?.frame = CGRect(x: 0, y: height, width: bounds.width, height: bounds.height - height)
     }
+
+    func endSearchEditing() { searchBar?.endPreviewEditing() }
 }
 
 open class UINavigationController: UIViewController {
@@ -82,13 +107,14 @@ open class UINavigationController: UIViewController {
 
     open override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let barHeight: CGFloat = navigationBar.isHidden ? 0 : min(44, view.bounds.height)
+        let barHeight: CGFloat = navigationBar.isHidden ? 0 : min(navigationBar.preferredHeight, view.bounds.height)
         navigationBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: barHeight)
         contentView.frame = CGRect(x: 0, y: barHeight, width: view.bounds.width, height: view.bounds.height - barHeight)
         displayedController?.viewIfLoaded?.frame = contentView.bounds
     }
 
     open func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+        if hidden { navigationBar.endSearchEditing() }
         navigationBar.isHidden = hidden
         viewIfLoaded?.setNeedsLayout()
     }
@@ -99,6 +125,7 @@ open class UINavigationController: UIViewController {
         let removed = stack.filter { !viewControllers.contains($0) }
         stack = viewControllers
         for controller in removed where controller.parent === self {
+            controller.navigationItem.searchController?.searchBar.endPreviewEditing()
             controller.willMove(toParent: nil)
             controller.viewIfLoaded?.removeFromSuperview()
             controller.removeFromParent()

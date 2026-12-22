@@ -86,6 +86,8 @@ package enum AccessibilityModifier: Encodable, Sendable {
     case identifier(value: String)
     case traits(adding: UInt16, removing: UInt16)
     case children(behavior: AccessibilityGrouping)
+
+    package static let searchField = Self.traits(adding: 1 << 4, removing: 0)
 }
 
 package enum AccessibilityGrouping: String, Encodable, Hashable, Sendable {
@@ -300,10 +302,12 @@ package enum Control {
 package struct InputFocus: Encodable {
     let id: UInt32
     let focused: Bool
+    let keepsFocusOnPointerTap: Bool?
 
-    package init(id: UInt32, focused: Bool) {
+    package init(id: UInt32, focused: Bool, keepsFocusOnPointerTap: Bool? = nil) {
         self.id = id
         self.focused = focused
+        self.keepsFocusOnPointerTap = keepsFocusOnPointerTap
     }
 }
 
