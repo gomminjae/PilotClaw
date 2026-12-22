@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Interactive SwiftUI, UIKit, and Expo previews for the web.</strong></p>
 
-Use Swift code, a public GitHub Swift file URL, or a local Expo project. Try the app in your browser and embed it in a blog post or documentation page.
+Use Swift code, a public GitHub Swift file URL, or an Expo project from your computer or GitHub. Try the app in your browser and embed it in a blog post or documentation page.
 
 ![Inlay studio with Swift source on the left and a running trail card on the right](docs/images/inlay-studio.png)
 
@@ -36,7 +36,7 @@ cd inlay
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio
 ```
 
-1. **Choose a project type.** For Swift, paste a SwiftUI `ContentView`, a Swift file with an app entry point, or a public GitHub `.swift` file URL. For Expo, enter the path to a local app with its dependencies already installed.
+1. **Choose a project type.** For Swift, paste a SwiftUI `ContentView`, a Swift file with an app entry point, or a public GitHub `.swift` file URL. For Expo, enter a local folder or a public GitHub repository URL.
 2. **Build preview** and try the running app. The studio writes each standalone build to its own folder in `dist/previews` and serves previews on a separate local port from the editor.
 3. **Copy embed code** to insert the preview in an HTML page. For a public embed, set the HTTPS URL where you will host the exports, then upload the entire output directory.
 
@@ -48,7 +48,9 @@ See the [static hosting requirements](#embed-a-uikit-preview) for WebAssembly se
 
 ### React Native with Expo
 
-Install the Node.js version supported by your Expo SDK and install the app's dependencies in its project folder. Select **React Native / Expo** in the studio and enter the folder containing the app's `package.json`, such as `~/projects/my-app`. Choose **Build preview**, try the app, then **Copy embed code**.
+Install the Node.js version supported by your Expo SDK and select **React Native / Expo** in the studio. Enter a local project folder with its dependencies installed, or paste a public repository URL such as `https://github.com/owner/repo`. Choose **Build preview**, try the app, then **Copy embed code**.
+
+GitHub imports check out the repository's default branch and expect the Expo app at the root with `package.json` and an npm lockfile. Inlay installs the locked dependencies with lifecycle scripts disabled, then runs the Expo build locally. Use repositories you trust. [npm ci](https://docs.npmjs.com/cli/commands/npm-ci/)
 
 Inlay uses the project's installed Expo CLI to run a Metro web export in a temporary copy. The preview needs a standalone project with browser-compatible modules and routes that can run on a static host. For projects configured with `web.output: "server"`, Inlay exports the preview in `static` mode. API routes and request-time rendering require a separate server. [Expo web export](https://docs.expo.dev/guides/publishing-websites/)
 
@@ -93,7 +95,7 @@ Source builds also provide the `pilotclaw` command for existing scripts.
 | --- | --- |
 | `run <source> [port]` | Build and serve an interactive preview on `127.0.0.1`. |
 | `compat <source> --json` | Compile for Wasm, mount the first screen, and check its layout. See [Check app compatibility](#check-app-compatibility). |
-| `studio` | Build a Swift or local Expo preview with copyable embed code. |
+| `studio` | Build a Swift or Expo preview with copyable embed code. |
 | `export <source> <output-directory>` | Package a static preview for hosting and embedding in a blog. See [Embed a UIKit preview](#embed-a-uikit-preview). |
 
 Each `run` serves its own build from a temporary directory. It defaults to port `8000`. Pass a different port after the source path to run another preview. Use `build` in place of `run` to write assets into `web/pkg` for a server already serving `web/`.

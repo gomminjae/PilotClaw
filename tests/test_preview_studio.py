@@ -5,7 +5,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts.preview_studio import PreviewError, expo_project, export_expo, github_raw_url, https_base, stage_source
+from scripts.preview_studio import (
+    PreviewError,
+    expo_project,
+    export_expo,
+    export_github_expo,
+    github_raw_url,
+    github_repo_url,
+    https_base,
+    stage_source,
+)
 
 
 class PreviewSourceTests(unittest.TestCase):
@@ -26,6 +35,35 @@ class PreviewSourceTests(unittest.TestCase):
         ):
             with self.subTest(link=link), self.assertRaises(PreviewError):
                 github_raw_url(link)
+
+    def test_expo_github_import_accepts_only_repository_links(self):
+        self.assertEqual(github_repo_url("https://github.com/example/mobile/"), "https://github.com/example/mobile.git")
+        for value in (
+            "http://github.com/example/mobile",
+            "https://github.com.example.org/example/mobile",
+            "https://user@github.com/example/mobile",
+            "https://github.com/example/mobile/tree/main",
+            "https://github.com/example/%2Emobile",
+            "https://github.com/example/..",
+        ):
+            with self.subTest(value=value), self.assertRaises(PreviewError):
+                github_repo_url(value)
+
+    def test_expo_github_import_stops_before_install_without_a_lockfile(self):
+        def clone_repo(command, cwd, timeout, description, env):
+            self.assertEqual(command[0], "git")
+            self.assertEqual(command[-2], "https://github.com/example/mobile.git")
+            project = Path(command[-1])
+            project.mkdir()
+            (project / "package.json").write_text("{}")
+
+        with TemporaryDirectory() as directory:
+            with patch("scripts.preview_studio.run_project_command", side_effect=clone_repo) as run:
+                with self.assertRaisesRegex(PreviewError, "npm lockfile"):
+                    export_github_expo(
+                        "https://github.com/example/mobile", Path(directory) / "preview", "/preview",
+                    )
+                run.assert_called_once()
 
     def test_existing_app_entry_point_is_preserved(self):
         source = "import SwiftUI\n\n@main\nstruct MyApp: App {}"
