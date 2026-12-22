@@ -394,6 +394,8 @@ Set `UIScrollView.contentSize` to make a programmatic UIKit view scroll. The bro
 
 Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. The preview requests and reuses cells as rows enter the viewport. Use `UITableViewDelegate` to handle selection and `reloadData()` after replacing the data. It also supports `scrollToRow(at:at:animated:)`. Run `pilotclaw run examples/uikit-table-view` to try [the table preview](examples/uikit-table-view/TableApp.swift).
 
+Use `tableHeaderView` and `tableFooterView` for content before and after the rows. A plain table supports section titles from its data source, custom section views from its delegate, and the reusable `UITableViewHeaderFooterView` class. Section headers and footers stay visible while their section scrolls. Run `pilotclaw run examples/uikit-table-sections` to try the example.
+
 Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horizontal or vertical scrolling. `UICollectionView` requests and reuses visible items through its data source, supports item selection, and can scroll to an index path. Run `pilotclaw run examples/uikit-collection-view` to try [the grid example](examples/uikit-collection-view/CollectionApp.swift).
 
 Use `UICollectionViewCompositionalLayout` with a section or section provider, nested horizontal and vertical groups, fractional or absolute dimensions, insets, and spacing. Items use the same on-demand reuse and index-path scrolling as flow layout. Run `pilotclaw run examples/uikit-compositional-layout` to try [the adaptive collection example](examples/uikit-compositional-layout/LayoutApp.swift).

@@ -15,21 +15,41 @@ public protocol UITableViewDataSource: AnyObject {
     func numberOfSections(in tableView: UITableView) -> Int
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String?
+    func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String?
 }
 
 extension UITableViewDataSource {
     public func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { nil }
+    public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { nil }
 }
 
 @MainActor
 public protocol UITableViewDelegate: UIScrollViewDelegate {
     func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath?
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat
+    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?
+    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView?
+    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int)
+    func tableView(_ tableView: UITableView, willDisplayFooterView view: UIView, forSection section: Int)
+    func tableView(_ tableView: UITableView, didEndDisplayingHeaderView view: UIView, forSection section: Int)
+    func tableView(_ tableView: UITableView, didEndDisplayingFooterView view: UIView, forSection section: Int)
 }
 
 extension UITableViewDelegate {
     public func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? { indexPath }
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {}
+    public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { tableView.sectionHeaderHeight }
+    public func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { tableView.sectionFooterHeight }
+    public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? { nil }
+    public func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { nil }
+    public func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {}
+    public func tableView(_ tableView: UITableView, willDisplayFooterView view: UIView, forSection section: Int) {}
+    public func tableView(_ tableView: UITableView, didEndDisplayingHeaderView view: UIView, forSection section: Int) {}
+    public func tableView(_ tableView: UITableView, didEndDisplayingFooterView view: UIView, forSection section: Int) {}
 }
 
 open class UITableViewCell: UIView, PreviewSelectableCell {
@@ -188,10 +208,30 @@ open class UITableView: UIScrollView {
     public enum Style: Int { case plain }
     public enum ScrollPosition: Int { case none, top, middle, bottom }
 
-    public static let automaticDimension: CGFloat = -1
+    nonisolated public static let automaticDimension: CGFloat = -1
     public let style: Style
     open weak var dataSource: (any UITableViewDataSource)? {
         didSet { reloadData() }
+    }
+    open override var delegate: (any UIScrollViewDelegate)? {
+        didSet {
+            if oldValue !== delegate { invalidateSectionAccessories() }
+        }
+    }
+    open var tableHeaderView: UIView? {
+        didSet { replaceBookend(oldValue, with: tableHeaderView) }
+    }
+    open var tableFooterView: UIView? {
+        didSet { replaceBookend(oldValue, with: tableFooterView) }
+    }
+    open var sectionHeaderHeight = UITableView.automaticDimension {
+        didSet { if oldValue != sectionHeaderHeight { invalidateSectionAccessories() } }
+    }
+    open var sectionFooterHeight = UITableView.automaticDimension {
+        didSet { if oldValue != sectionFooterHeight { invalidateSectionAccessories() } }
+    }
+    open var sectionHeaderTopPadding: CGFloat = 0 {
+        didSet { if oldValue != sectionHeaderTopPadding { setNeedsLayout() } }
     }
     open var rowHeight: CGFloat = 44 {
         didSet { if rowHeight != oldValue { invalidateRowHeights() } }
@@ -216,6 +256,13 @@ open class UITableView: UIScrollView {
         displayedCells.keys.sorted().compactMap { displayedCells[$0] }
     }
 
+    private var registeredAccessories: [String: UITableViewHeaderFooterView.Type] = [:]
+    private var reusableAccessories: [UITableViewHeaderFooterView] = []
+    private var displayedAccessories: [TableSectionAccessory: UIView] = [:]
+    private var accessoryDescriptions: [TableSectionAccessory: TableSectionAccessoryDescription]?
+    private var accessoryHeights: [TableSectionAccessory: CGFloat] = [:]
+    private var accessoryWidth: CGFloat?
+
     private var registeredCells: [String: UITableViewCell.Type] = [:]
     private var reusableCells: [UITableViewCell] = []
     private var displayedCells: [IndexPath: UITableViewCell] = [:]
@@ -237,8 +284,15 @@ open class UITableView: UIScrollView {
     }
 
     private var rowGeometry: TableRowGeometry {
-        .init(counts: sections, width: bounds.width, estimate: rowExtent,
-              heights: measuredWidth == bounds.width ? measuredHeights : [:])
+        let counts = sections
+        return TableRowGeometry(
+            counts: counts, width: bounds.width, estimate: rowExtent,
+            heights: measuredWidth == bounds.width ? measuredHeights : [:],
+            accessories: descriptions(for: counts),
+            accessoryHeights: accessoryWidth == bounds.width ? accessoryHeights : [:],
+            topPadding: finiteHeight(sectionHeaderTopPadding), header: finiteHeight(tableHeaderView?.frame.height ?? 0),
+            footer: finiteHeight(tableFooterView?.frame.height ?? 0)
+        )
     }
 
     override var remeasuresPreviewContent: Bool { usesAutomaticHeight }
@@ -297,6 +351,40 @@ open class UITableView: UIScrollView {
         return cell
     }
 
+    open func register(_ aClass: AnyClass?, forHeaderFooterViewReuseIdentifier identifier: String) {
+        let type = aClass as? UITableViewHeaderFooterView.Type
+        precondition(aClass == nil || type != nil, "Register a UITableViewHeaderFooterView subclass.")
+        registeredAccessories[identifier] = type
+        reusableAccessories.removeAll { $0.reuseIdentifier == identifier }
+    }
+
+    open func dequeueReusableHeaderFooterView(withIdentifier identifier: String) -> UITableViewHeaderFooterView? {
+        if let index = reusableAccessories.lastIndex(where: { $0.reuseIdentifier == identifier }) {
+            let view = reusableAccessories.remove(at: index)
+            view.prepareForReuse()
+            return view
+        }
+        return registeredAccessories[identifier]?.init(reuseIdentifier: identifier)
+    }
+
+    open func headerView(forSection section: Int) -> UITableViewHeaderFooterView? {
+        displayedAccessories[.init(section: section, kind: .header)] as? UITableViewHeaderFooterView
+    }
+
+    open func footerView(forSection section: Int) -> UITableViewHeaderFooterView? {
+        displayedAccessories[.init(section: section, kind: .footer)] as? UITableViewHeaderFooterView
+    }
+
+    open func rect(forSection section: Int) -> CGRect { rowGeometry.sectionFrame(at: section) }
+
+    open func rectForHeader(inSection section: Int) -> CGRect {
+        rowGeometry.accessoryFrame(.init(section: section, kind: .header))
+    }
+
+    open func rectForFooter(inSection section: Int) -> CGRect {
+        rowGeometry.accessoryFrame(.init(section: section, kind: .footer))
+    }
+
     open func cellForRow(at indexPath: IndexPath) -> UITableViewCell? {
         displayedCells[indexPath]
     }
@@ -308,6 +396,7 @@ open class UITableView: UIScrollView {
     open func reloadData() {
         reloadRevision &+= 1
         sectionRows = nil
+        invalidateSectionAccessories()
         invalidateRowHeights()
         indexPathForSelectedRow = nil
         for indexPath in Array(displayedCells.keys) { recycleCell(at: indexPath) }
@@ -371,6 +460,10 @@ open class UITableView: UIScrollView {
             measuredHeights.removeAll()
             measuredWidth = bounds.width
         }
+        if accessoryWidth != bounds.width {
+            accessoryHeights.removeAll()
+            accessoryWidth = bounds.width
+        }
         var geometry = rowGeometry
         guard reloadRevision == revision, geometry.height.isFinite else { return }
         var measured: Set<IndexPath> = []
@@ -378,7 +471,9 @@ open class UITableView: UIScrollView {
         // Recompute after estimates change so shrinking rows can expose more rows in this frame.
         for _ in 0..<8 {
             contentSize = CGSize(width: bounds.width, height: geometry.height)
-            let correction = anchor.map { geometry.frame(for: $0.path).minY - $0.frame.minY } ?? 0
+            let correction = anchor.map {
+                $0.viewportTop > 0 ? geometry.frame(for: $0.path).minY - $0.frame.minY : 0
+            } ?? 0
             let offset = min(max(0, (anchor?.viewportTop ?? contentOffset.y) + correction),
                              max(0, geometry.height - bounds.height))
             if contentOffset.y != offset { contentOffset = CGPoint(x: 0, y: offset) }
@@ -387,6 +482,7 @@ open class UITableView: UIScrollView {
             let visiblePaths = Set(visible.map(\.path))
             for path in Array(displayedCells.keys) where !visiblePaths.contains(path) { recycleCell(at: path) }
             var resized = false
+            var insertedCell = false
             for (path, frame, _) in visible {
                 let cell: UITableViewCell
                 if let displayed = displayedCells[path] {
@@ -398,6 +494,7 @@ open class UITableView: UIScrollView {
                     cell.displayedIndexPath = path
                     cell.setSelected(indexPathForSelectedRow == path, animated: false)
                     displayedCells[path] = cell
+                    insertedCell = true
                     addSubview(cell)
                 } else {
                     continue
@@ -414,11 +511,140 @@ open class UITableView: UIScrollView {
                     }
                 }
             }
+            let accessoriesResized = layoutSectionAccessories(using: geometry, revision: revision, afterCells: insertedCell)
+            guard reloadRevision == revision else { return }
+            resized = resized || accessoriesResized
             if reusableCells.count > visible.count { reusableCells.removeFirst(reusableCells.count - visible.count) }
             guard resized else { return }
             geometry = rowGeometry
         }
         setNeedsLayout()
+    }
+
+    private func finiteHeight(_ value: CGFloat) -> CGFloat {
+        value.isFinite ? max(0, value) : 0
+    }
+
+    private func replaceBookend(_ old: UIView?, with new: UIView?) {
+        guard old !== new else { return }
+        old?.removeFromSuperview()
+        if let new { addSubview(new) }
+        setNeedsLayout()
+    }
+
+    private func invalidateSectionAccessories() {
+        accessoryDescriptions = nil
+        accessoryHeights.removeAll()
+        for accessory in Array(displayedAccessories.keys) { endDisplaying(accessory) }
+        setNeedsLayout()
+    }
+
+    private func descriptions(for counts: [Int]) -> [TableSectionAccessory: TableSectionAccessoryDescription] {
+        if let accessoryDescriptions { return accessoryDescriptions }
+        let revision = reloadRevision
+        let delegate = self.delegate as? any UITableViewDelegate
+        var descriptions: [TableSectionAccessory: TableSectionAccessoryDescription] = [:]
+        for section in counts.indices {
+            let header = dataSource?.tableView(self, titleForHeaderInSection: section)
+            let footer = dataSource?.tableView(self, titleForFooterInSection: section)
+            let headerHeight = delegate?.tableView(self, heightForHeaderInSection: section) ?? sectionHeaderHeight
+            let footerHeight = delegate?.tableView(self, heightForFooterInSection: section) ?? sectionFooterHeight
+            descriptions[.init(section: section, kind: .header)] = .init(title: header, height: headerHeight)
+            descriptions[.init(section: section, kind: .footer)] = .init(title: footer, height: footerHeight)
+        }
+        if reloadRevision == revision { accessoryDescriptions = descriptions }
+        return descriptions
+    }
+
+    private func layoutSectionAccessories(using geometry: TableRowGeometry, revision: UInt, afterCells: Bool) -> Bool {
+        tableHeaderView?.frame = geometry.tableHeader
+        tableFooterView?.frame = geometry.tableFooter
+        let candidates = geometry.visibleAccessories(in: bounds)
+        let visible = Set(candidates.map(\.accessory))
+        for key in Array(displayedAccessories.keys) where !visible.contains(key) {
+            endDisplaying(key)
+            guard revision == reloadRevision else { return false }
+        }
+
+        var resized = false
+        let descriptions = descriptions(for: sections)
+        let delegate = self.delegate as? any UITableViewDelegate
+        for (key, frame) in candidates {
+            guard let description = descriptions[key], description.automatic || finiteHeight(description.height) > 0 else { continue }
+            let existing = displayedAccessories[key]
+            if existing == nil && accessoryHeights[key] == 0 { continue }
+            let view = existing ?? makeAccessory(key, title: description.title, delegate: delegate)
+            guard revision == reloadRevision else { return false }
+            if description.automatic, accessoryHeights[key] == nil {
+                let height = view.map { reserveHeight(for: $0, width: frame.width, kind: key.kind) } ?? 0
+                accessoryHeights[key] = height
+                resized = resized || height != frame.height
+            }
+            guard let view, frame.height > 0 else {
+                // Retain the newly requested view until the geometry pass assigns its measured frame.
+                if let view { displayedAccessories[key] = view }
+                continue
+            }
+            view.frame = frame
+            if view.superview == nil {
+                displayedAccessories[key] = view
+                addSubview(view)
+                switch key.kind {
+                case .header: delegate?.tableView(self, willDisplayHeaderView: view, forSection: key.section)
+                case .footer: delegate?.tableView(self, willDisplayFooterView: view, forSection: key.section)
+                }
+                guard revision == reloadRevision else { return false }
+            } else if afterCells {
+                addSubview(view)
+            }
+        }
+        if reusableAccessories.count > candidates.count {
+            reusableAccessories.removeFirst(reusableAccessories.count - candidates.count)
+        }
+        return resized
+    }
+
+    private func makeAccessory(_ key: TableSectionAccessory, title: String?,
+                               delegate: (any UITableViewDelegate)?) -> UIView? {
+        let custom = switch key.kind {
+        case .header: delegate?.tableView(self, viewForHeaderInSection: key.section)
+        case .footer: delegate?.tableView(self, viewForFooterInSection: key.section)
+        }
+        if let custom {
+            precondition(custom.superview == nil, "Provide a separate view for each visible section header or footer.")
+            return custom
+        }
+        guard let title else { return nil }
+        let view = UITableViewHeaderFooterView(reuseIdentifier: nil)
+        var configuration = view.defaultContentConfiguration()
+        configuration.text = title
+        if key.kind == .footer { configuration.textProperties.font = .systemFont(ofSize: 13) }
+        view.contentConfiguration = configuration
+        return view
+    }
+
+    private func reserveHeight(for view: UIView, width: CGFloat, kind: TableSectionAccessory.Kind) -> CGFloat {
+        let fitting = view.sizeThatFits(CGSize(width: width, height: .infinity)).height
+        if fitting.isFinite, fitting > 0 { return ceil(fitting) }
+        let constrained = view.systemLayoutSizeFitting(
+            CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel).height
+        return constrained.isFinite && constrained > 0 ? ceil(constrained) : kind.estimate
+    }
+
+    private func endDisplaying(_ key: TableSectionAccessory) {
+        guard let view = displayedAccessories.removeValue(forKey: key) else { return }
+        let wasAttached = view.superview === self
+        view.removeFromSuperview()
+        if let reusable = view as? UITableViewHeaderFooterView, let identifier = reusable.reuseIdentifier,
+           registeredAccessories[identifier] == Swift.type(of: reusable) {
+            reusableAccessories.append(reusable)
+        }
+        guard wasAttached, let delegate = delegate as? any UITableViewDelegate else { return }
+        switch key.kind {
+        case .header: delegate.tableView(self, didEndDisplayingHeaderView: view, forSection: key.section)
+        case .footer: delegate.tableView(self, didEndDisplayingFooterView: view, forSection: key.section)
+        }
     }
 
     private func recycleCell(at path: IndexPath) {
@@ -430,10 +656,30 @@ open class UITableView: UIScrollView {
     }
 }
 
+private struct TableSectionAccessory: Hashable {
+    enum Kind: CaseIterable {
+        case header, footer
+
+        var estimate: CGFloat { self == .header ? 34 : 28 }
+    }
+
+    let section: Int
+    let kind: Kind
+}
+
+private struct TableSectionAccessoryDescription {
+    let title: String?
+    let height: CGFloat
+    var automatic: Bool { height == UITableView.automaticDimension }
+}
+
 private struct TableRowGeometry {
     private struct Section {
         let start: CGFloat
         let end: CGFloat
+        let rowsStart: CGFloat
+        let header: CGRect
+        let footer: CGRect
         let extents: LayoutExtents
     }
 
@@ -442,31 +688,79 @@ private struct TableRowGeometry {
     private let width: CGFloat
     private let estimate: CGFloat
     let height: CGFloat
+    let tableHeader: CGRect
+    let tableFooter: CGRect
 
-    init(counts: [Int], width: CGFloat, estimate: CGFloat, heights: [IndexPath: CGFloat]) {
+    init(counts: [Int], width: CGFloat, estimate: CGFloat, heights: [IndexPath: CGFloat],
+         accessories: [TableSectionAccessory: TableSectionAccessoryDescription],
+         accessoryHeights: [TableSectionAccessory: CGFloat], topPadding: CGFloat, header: CGFloat, footer: CGFloat) {
         self.width = width
         self.estimate = estimate
         self.heights = heights
         let bySection = Dictionary(grouping: heights.keys, by: \.section)
-        var end: CGFloat = 0
+        tableHeader = CGRect(x: 0, y: 0, width: width, height: header)
+        func accessoryHeight(_ section: Int, _ kind: TableSectionAccessory.Kind) -> CGFloat {
+            let accessory = TableSectionAccessory(section: section, kind: kind)
+            guard let description = accessories[accessory] else { return 0 }
+            if description.automatic { return accessoryHeights[accessory] ?? (description.title == nil ? 0 : kind.estimate) }
+            return description.height.isFinite ? max(0, description.height) : 0
+        }
+        var end = header
         sections = counts.enumerated().map { section, count in
             let measured = Dictionary(uniqueKeysWithValues: (bySection[section] ?? []).compactMap { path in
                 heights[path].map { (path.row, $0) }
             })
             let extents = LayoutExtents(count: count, estimate: estimate, measured: measured)
             let start = end
-            end += extents.offset(at: count)
-            return Section(start: start, end: end, extents: extents)
+            let headerHeight = accessoryHeight(section, .header)
+            let footerHeight = accessoryHeight(section, .footer)
+            let paddedStart = start + (headerHeight > 0 ? topPadding : 0)
+            let header = CGRect(x: 0, y: paddedStart, width: width, height: headerHeight)
+            let rowsEnd = header.maxY + extents.offset(at: count)
+            let footer = CGRect(x: 0, y: rowsEnd, width: width, height: footerHeight)
+            end = footer.maxY
+            return Section(start: start, end: end, rowsStart: header.maxY, header: header, footer: footer, extents: extents)
         }
-        height = end
+        tableFooter = CGRect(x: 0, y: end, width: width, height: footer)
+        height = tableFooter.maxY
     }
 
     func frame(for path: IndexPath) -> CGRect {
         guard path.count == 2, sections.indices.contains(path.section),
               (0..<sections[path.section].extents.count).contains(path.row) else { return .zero }
         let section = sections[path.section]
-        return CGRect(x: 0, y: section.start + section.extents.offset(at: path.row),
+        return CGRect(x: 0, y: section.rowsStart + section.extents.offset(at: path.row),
                       width: width, height: heights[path] ?? estimate)
+    }
+
+    func sectionFrame(at index: Int) -> CGRect {
+        guard sections.indices.contains(index) else { return .zero }
+        let section = sections[index]
+        return CGRect(x: 0, y: section.start, width: width, height: section.end - section.start)
+    }
+
+    func accessoryFrame(_ accessory: TableSectionAccessory) -> CGRect {
+        guard sections.indices.contains(accessory.section) else { return .zero }
+        let section = sections[accessory.section]
+        return accessory.kind == .header ? section.header : section.footer
+    }
+
+    func visibleAccessories(in bounds: CGRect) -> [(accessory: TableSectionAccessory, frame: CGRect)] {
+        guard !bounds.isEmpty else { return [] }
+        var result: [(TableSectionAccessory, CGRect)] = []
+        for (index, section) in sections.enumerated() {
+            if section.end < bounds.minY { continue }
+            if section.start >= bounds.maxY { break }
+            var header = section.header
+            var footer = section.footer
+            header.origin.y = min(max(header.minY, bounds.minY), footer.minY - header.height)
+            footer.origin.y = max(min(footer.minY, bounds.maxY - footer.height), section.header.maxY)
+            for (kind, frame) in [(TableSectionAccessory.Kind.header, header), (.footer, footer)]
+                where frame.maxY >= bounds.minY && frame.minY < bounds.maxY {
+                result.append((.init(section: index, kind: kind), frame))
+            }
+        }
+        return result
     }
 
     func visibleRows(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect, viewportTop: CGFloat)] {
@@ -475,7 +769,7 @@ private struct TableRowGeometry {
         for (sectionIndex, section) in sections.enumerated() {
             guard section.end > bounds.minY else { continue }
             guard section.start < bounds.maxY else { break }
-            for row in section.extents.intersecting(from: bounds.minY - section.start, to: bounds.maxY - section.start) {
+            for row in section.extents.intersecting(from: bounds.minY - section.rowsStart, to: bounds.maxY - section.rowsStart) {
                 let path = IndexPath(row: row, section: sectionIndex)
                 result.append((path, frame(for: path), bounds.minY))
             }
