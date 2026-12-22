@@ -1456,41 +1456,15 @@ private struct Render {
         let scroll = Element.scroll(id: listID, axis: "vertical", listGestures: gestures,
                                     scrollEnabled: environment.isScrollEnabled, child: content)
         guard let refresh else {
-            state.pull = nil
+            state.refreshPull.reset()
             return scroll
         }
 
         let pullID = id(for: ViewIdentity(path: path, type: PreviewListState.self))
-        let refreshThreshold = 64.0
         controls[pullID] = .gesture { event in
-            let distance = event.y - event.startY
-            switch event.phase {
-            case .changed:
-                guard !state.refreshing else { return }
-                state.pull = max(0, min(1, distance / refreshThreshold))
-            case .ended:
-                state.pull = nil
-                if distance >= refreshThreshold { state.refresh(refresh, in: environment) }
-            case .cancelled:
-                state.pull = nil
-            default: break
-            }
+            if state.refreshPull.handle(event, refreshing: state.refreshing) { state.refresh(refresh, in: environment) }
         }
-        var surface = scroll
-        if state.refreshing || state.pull != nil {
-            let indicator = Element.progressIndicator(
-                id: id(for: ViewIdentity(path: path, type: RefreshAction.self)),
-                diameter: 22, fraction: state.refreshing ? nil : state.pull,
-                rgba: [0, 122, 255, 255]
-            )
-            let padded = Element.padding(top: 6, bottom: 6, leading: 6, trailing: 6, child: indicator)
-            let backgroundID = id(for: ViewIdentity(path: path.appending(.child(1)), type: RefreshAction.self))
-            let bubble = Element.background(id: backgroundID, rgba: [245, 245, 250, 255], child: padded)
-            let progressID = id(for: ViewIdentity(path: path.appending(.child(2)), type: RefreshAction.self))
-            let progress = Element.progress(id: progressID, fraction: state.refreshing ? nil : state.pull, child: bubble)
-            surface = .layer(front: true, horizontal: "center", vertical: "start", child: scroll,
-                             decoration: .hitTestingDisabled(child: progress))
-        }
+        let surface = state.refreshPull.surface(above: scroll, refreshing: state.refreshing)
         return .gesture(id: pullID, spec: .pullToRefresh(scrollID: listID), priority: .normal, child: surface)
     }
 

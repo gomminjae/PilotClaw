@@ -69,7 +69,7 @@ final class PreviewListState {
     }
 
     var openRow: (id: UInt32, reveal: Reveal)?
-    var pull: Double?
+    var refreshPull = PreviewRefreshPull()
     var refreshing = false
 
     func refresh(_ action: RefreshAction, in environment: EnvironmentValues) {

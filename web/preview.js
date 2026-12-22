@@ -76,7 +76,6 @@ async function start(loadApp, embedded) {
     if (!scale || controls.hidden) return;
     for (const entry of scrolling) {
       const { position, viewport } = entry;
-      viewport.toggleAttribute("data-pull-at-top", entry.canRefresh && viewport.scrollTop <= 0);
       const animationFinished = entry.animating && viewport === finishedViewport;
       if (animationFinished) entry.animating = false;
       if (!position) continue;
@@ -107,6 +106,7 @@ async function start(loadApp, embedded) {
     const offsets = readScroll(scale);
     if (engine.setScrollOffsets(JSON.stringify(offsets))) app.onScrollGeometryChange?.();
     for (const [index, entry] of scrolling.entries()) {
+      entry.viewport.toggleAttribute("data-pull-at-top", entry.canRefresh && entry.viewport.scrollTop <= 0);
       if (!entry.position) continue;
       const offset = offsets[index];
       const finished = !entry.animating;

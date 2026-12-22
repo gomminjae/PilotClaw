@@ -307,7 +307,8 @@ private struct WindowSnapshot {
         into elements: inout [PositionedElement]
     ) throws {
         guard depth < 64 else { throw PreviewFailure("UIKit view hierarchy exceeds 64 levels.") }
-        guard !view.isHidden, !excludedViews.contains(ObjectIdentifier(view)) else { return }
+        // The owning scroll view renders its refresh control above the scrolling content.
+        guard !view.isHidden, !(view is UIRefreshControl), !excludedViews.contains(ObjectIdentifier(view)) else { return }
         let frame = view.frame.offsetBy(dx: origin.x, dy: origin.y)
         let enabled = enabled && view.isUserInteractionEnabled
         guard view.layer.cornerRadius.isFinite, view.layer.borderWidth.isFinite else {
@@ -385,14 +386,16 @@ private struct WindowSnapshot {
                 elements.append(PositionedElement(frame: frame, element: element))
             }
         }
-        if let scroll = view as? UIScrollView, scroll.isScrollEnabled, enabled, !frame.isEmpty,
-           scroll.contentSize.width > frame.width || scroll.contentSize.height > frame.height {
+        let scrollView = view as? UIScrollView
+        let refresh = scrollView?.visibleRefreshControl
+        if let scroll = scrollView, scroll.isScrollEnabled, enabled, !frame.isEmpty,
+           refresh != nil || scroll.contentSize.width > frame.width || scroll.contentSize.height > frame.height {
             let size = scroll.contentSize
             guard size.width.isFinite, size.height.isFinite else {
                 throw PreviewFailure("UIScrollView contentSize must be finite.")
             }
             let horizontal = size.width > frame.width
-            let vertical = size.height > frame.height
+            let vertical = size.height > frame.height || refresh != nil
             let axis = horizontal && vertical ? "both" : horizontal ? "horizontal" : "vertical"
             let id = Self.id(for: &scroll.previewScrollID)
             controls[id] = .scroll { [weak scroll] revision, offset, finished in
@@ -404,8 +407,26 @@ private struct WindowSnapshot {
             }
             let content = Element.positioned(width: max(frame.width, size.width),
                                              height: max(frame.height, size.height), children: children)
-            let position = scroll.previewScrollPosition
-            elements.append(PositionedElement(frame: frame, element: .scroll(id: id, axis: axis, position: position, child: content)))
+            let canPull = refresh.map { $0.isEnabled && $0.isUserInteractionEnabled && !$0.isRefreshing } ?? false
+            let gestures = canPull ? ListGestures(swipe: false, refresh: true) : nil
+            var surface = Element.scroll(id: id, axis: axis, position: scroll.previewScrollPosition,
+                                         listGestures: gestures, child: content)
+            if let refresh {
+                surface = refresh.previewPull.surface(above: surface, refreshing: refresh.isRefreshing)
+                if canPull {
+                    let pullID = Self.id(for: &refresh.previewGestureID)
+                    controls[pullID] = .gesture { [weak scroll, weak refresh] event in
+                        guard let scroll, let refresh, scroll.visibleRefreshControl === refresh else { return }
+                        guard scroll.isScrollEnabled, scroll.contentOffset.y <= 0 else {
+                            refresh.previewPull.reset()
+                            return
+                        }
+                        refresh.receivePull(event)
+                    }
+                    surface = .gesture(id: pullID, spec: .pullToRefresh(scrollID: id), priority: .normal, child: surface)
+                }
+            }
+            elements.append(PositionedElement(frame: frame, element: surface))
         } else {
             let childOrigin = CGPoint(x: frame.minX - view.bounds.minX, y: frame.minY - view.bounds.minY)
             for child in view.subviews {
