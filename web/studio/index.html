@@ -14,12 +14,26 @@
   <main class="workspace">
     <div class="author">
       <form id="build">
-        <div class="field-heading">
-          <label for="source">Swift code or GitHub file URL</label>
-          <button class="quiet" type="button" id="sample">Load example</button>
+        <div class="project-type">
+          <label for="kind">Project type</label>
+          <select id="kind" name="kind">
+            <option value="swift">Swift / iOS</option>
+            <option value="expo">React Native / Expo</option>
+          </select>
         </div>
-        <textarea id="source" name="source" required spellcheck="false" autocapitalize="off" aria-describedby="source-help"></textarea>
-        <p id="source-help" class="hint">Use a SwiftUI <code>ContentView</code>, a Swift app entry point, or a public GitHub <code>.swift</code> file.</p>
+        <div id="swift-fields">
+          <div class="field-heading">
+            <label for="source">Swift code or GitHub file URL</label>
+            <button class="quiet" type="button" id="sample">Load example</button>
+          </div>
+          <textarea id="source" name="source" required spellcheck="false" autocapitalize="off" aria-describedby="source-help"></textarea>
+          <p id="source-help" class="hint">Use a SwiftUI <code>ContentView</code>, a Swift app entry point, or a public GitHub <code>.swift</code> file.</p>
+        </div>
+        <div id="expo-fields" hidden>
+          <label for="project">Local Expo project folder</label>
+          <input id="project" name="project" required disabled type="text" placeholder="~/projects/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="project-help">
+          <p id="project-help" class="hint">Enter the path to a local Expo app you trust, with its dependencies installed.</p>
+        </div>
         <div class="actions">
           <button id="submit" type="submit">Build preview</button>
           <span id="status" role="status"></span>

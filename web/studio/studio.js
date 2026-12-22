@@ -16,7 +16,9 @@ struct ContentView: View {
 `;
 
 const form = document.getElementById("build");
+const kind = document.getElementById("kind");
 const source = document.getElementById("source");
+const project = document.getElementById("project");
 const submit = document.getElementById("submit");
 const status = document.getElementById("status");
 const error = document.getElementById("error");
@@ -39,24 +41,37 @@ document.getElementById("sample").addEventListener("click", () => {
   source.focus();
 });
 
+function updateProjectFields() {
+  const isExpo = kind.value === "expo";
+  document.getElementById("swift-fields").hidden = isExpo;
+  document.getElementById("expo-fields").hidden = !isExpo;
+  source.disabled = isExpo;
+  project.disabled = !isExpo;
+}
+
+kind.addEventListener("change", updateProjectFields);
+updateProjectFields();
+
 const width = 390;
 const height = 560;
 
-function previewURL(path) {
+function previewURL(path, isExpo) {
   const url = new URL(path);
-  url.searchParams.set("width", width);
-  url.searchParams.set("height", height);
+  if (!isExpo) {
+    url.searchParams.set("width", width);
+    url.searchParams.set("height", height);
+  }
   return url.href;
 }
 
-function showPreview(result) {
-  frame.src = previewURL(result.preview_url);
+function showPreview(result, isExpo) {
+  frame.src = previewURL(result.preview_url, isExpo);
   frame.hidden = false;
   empty.hidden = true;
   open.href = frame.src;
 
   const iframe = document.createElement("iframe");
-  iframe.setAttribute("src", previewURL(result.embed_url));
+  iframe.setAttribute("src", previewURL(result.embed_url, isExpo));
   iframe.setAttribute("title", "Interactive app preview");
   iframe.setAttribute("width", width);
   iframe.setAttribute("height", height);
@@ -73,6 +88,9 @@ function showPreview(result) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const isExpo = kind.value === "expo";
+  const value = isExpo ? project.value : source.value;
+  kind.disabled = true;
   submit.disabled = true;
   error.hidden = true;
   status.textContent = "Building preview…";
@@ -80,17 +98,18 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/previews", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: source.value }),
+      body: JSON.stringify({ kind: kind.value, source: value }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
-    showPreview(result);
+    showPreview(result, isExpo);
     status.textContent = "Preview ready";
   } catch (failure) {
     status.textContent = "Build failed";
     error.textContent = failure.message;
     error.hidden = false;
   } finally {
+    kind.disabled = false;
     submit.disabled = false;
   }
 });
