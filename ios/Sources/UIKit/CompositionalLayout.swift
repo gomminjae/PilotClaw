@@ -74,7 +74,7 @@ public final class NSCollectionLayoutSize: NSObject {
         self.heightDimension = heightDimension
     }
 
-    fileprivate func resolve(in size: CGSize) -> CGSize {
+    func resolve(in size: CGSize) -> CGSize {
         CGSize(width: widthDimension.resolve(in: size), height: heightDimension.resolve(in: size))
     }
 }
@@ -96,9 +96,18 @@ public final class NSCollectionLayoutSpacing: NSObject {
 @MainActor
 open class NSCollectionLayoutItem: NSObject {
     public let layoutSize: NSCollectionLayoutSize
+    public let supplementaryItems: [NSCollectionLayoutSupplementaryItem]
     open var contentInsets: NSDirectionalEdgeInsets = .zero
 
-    public init(layoutSize: NSCollectionLayoutSize) { self.layoutSize = layoutSize }
+    public init(layoutSize: NSCollectionLayoutSize) {
+        self.layoutSize = layoutSize
+        supplementaryItems = []
+    }
+
+    public init(layoutSize: NSCollectionLayoutSize, supplementaryItems: [NSCollectionLayoutSupplementaryItem]) {
+        self.layoutSize = layoutSize
+        self.supplementaryItems = supplementaryItems
+    }
 
     fileprivate func contentFrame(in frame: CGRect) -> CGRect {
         var insets = contentInsets
@@ -157,7 +166,7 @@ open class NSCollectionLayoutGroup: NSCollectionLayoutItem {
         vertical(layoutSize: layoutSize, repeatingSubitem: subitem, count: count)
     }
 
-    fileprivate func itemFrames(in frame: CGRect, limit: Int, depth: Int = 0) -> [CGRect] {
+    fileprivate func itemFrames(in frame: CGRect, limit: Int, depth: Int = 0) -> [CollectionItemTemplate] {
         guard limit > 0, depth < 64, !subitems.isEmpty else { return [] }
         let bounds = contentFrame(in: frame)
         let available = axis.primary(bounds.size)
@@ -186,7 +195,7 @@ open class NSCollectionLayoutGroup: NSCollectionLayoutItem {
             ? max(gap, (available - occupied) / CGFloat(count - 1)) : gap
         let equalLength = max(0, (available - CGFloat(count - 1) * spacing) / CGFloat(count))
         var cursor: CGFloat = 0
-        var frames: [CGRect] = []
+        var frames: [CollectionItemTemplate] = []
         let slots = subitems.count == 1 ? min(count, limit) : count
         for index in 0..<slots {
             let subitemIndex = subitems.count == 1 ? 0 : index
@@ -200,7 +209,8 @@ open class NSCollectionLayoutGroup: NSCollectionLayoutItem {
             if let group = item as? NSCollectionLayoutGroup {
                 frames += group.itemFrames(in: child, limit: limit - frames.count, depth: depth + 1)
             } else {
-                frames.append(item.contentFrame(in: child))
+                frames.append(.init(frame: item.contentFrame(in: child),
+                                    supplementary: item.supplementaryItems.map { CollectionItemSupplementary($0) }))
             }
             if frames.count >= limit { break }
             cursor += length + spacing
@@ -216,10 +226,20 @@ public enum NSRectAlignment: Int, Sendable {
 @MainActor
 open class NSCollectionLayoutSupplementaryItem: NSCollectionLayoutItem {
     public let elementKind: String
+    public let containerAnchor: NSCollectionLayoutAnchor
+    public let itemAnchor: NSCollectionLayoutAnchor?
     open var zIndex = 0
 
-    fileprivate init(layoutSize: NSCollectionLayoutSize, elementKind: String) {
+    public convenience init(layoutSize: NSCollectionLayoutSize, elementKind: String,
+                            containerAnchor: NSCollectionLayoutAnchor) {
+        self.init(layoutSize: layoutSize, elementKind: elementKind, containerAnchor: containerAnchor, itemAnchor: nil)
+    }
+
+    public init(layoutSize: NSCollectionLayoutSize, elementKind: String, containerAnchor: NSCollectionLayoutAnchor,
+                itemAnchor: NSCollectionLayoutAnchor?) {
         self.elementKind = elementKind
+        self.containerAnchor = containerAnchor
+        self.itemAnchor = itemAnchor
         super.init(layoutSize: layoutSize)
     }
 }
@@ -239,7 +259,8 @@ open class NSCollectionLayoutBoundarySupplementaryItem: NSCollectionLayoutSupple
                 absoluteOffset: CGPoint) {
         self.alignment = alignment
         offset = absoluteOffset
-        super.init(layoutSize: layoutSize, elementKind: elementKind)
+        super.init(layoutSize: layoutSize, elementKind: elementKind,
+                   containerAnchor: NSCollectionLayoutAnchor(edges: alignment.anchorEdges), itemAnchor: nil)
     }
 }
 
@@ -333,6 +354,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let extents: LayoutExtents
         let frames: [CGRect]
         let estimatedSlots: Set<Int>
+        let supplementarySlots: [[CollectionItemSupplementary]]
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
@@ -340,6 +362,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
     let supplementary: [CollectionSupplementaryLayout]
     private let sections: [Section?]
     private let heights: [IndexPath: CGFloat]
+    private let supplementaryBleed: CGSize?
 
     var hasEstimatedHeights: Bool { sections.contains { $0?.estimatedSlots.isEmpty == false } }
 
@@ -363,6 +386,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         var cursor = globalStart
         var hasSections = false
         var sections: [Section?] = []
+        var itemSupplementaryBleed: CGSize?
         var supplementary: [CollectionSupplementaryLayout] = []
         for (index, count) in counts.enumerated() {
             guard let layout = section(index) else {
@@ -391,7 +415,8 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             }
             let start = cursor + axis.primary(container.origin) + leadingLength
             let origin = axis.point(primary: 0, cross: axis.cross(container.origin))
-            let frames = group.itemFrames(in: CGRect(origin: origin, size: size), limit: count)
+            let templates = group.itemFrames(in: CGRect(origin: origin, size: size), limit: count)
+            let frames = templates.map(\.frame)
             let groups = frames.isEmpty ? 0 : (count - 1) / frames.count + 1
             guard groups > 0 || !boundaries.isEmpty else {
                 sections.append(nil)
@@ -429,8 +454,17 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 continue
             }
             if groups > 0 {
+                let measuredHeights = (bySection[index] ?? []).compactMap { heights[$0] }
+                let measuredRange = measuredHeights.min().flatMap { minimum in measuredHeights.max().map { minimum...$0 } }
+                for (slot, template) in templates.enumerated() where !template.supplementary.isEmpty {
+                    let range = estimatedSlots.contains(slot) ? measuredRange : nil
+                    let bleed = template.supplementaryBleed(measuredRange: range)
+                    let previous = itemSupplementaryBleed ?? .zero
+                    itemSupplementaryBleed = CGSize(width: max(previous.width, bleed.width),
+                                                    height: max(previous.height, bleed.height))
+                }
                 sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
-                                        estimatedSlots: estimatedSlots))
+                                        estimatedSlots: estimatedSlots, supplementarySlots: templates.map(\.supplementary)))
             } else {
                 sections.append(nil)
             }
@@ -450,6 +484,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         }
         self.sections = sections
         self.supplementary = supplementary
+        supplementaryBleed = itemSupplementaryBleed
         contentSize = axis.size(primary: contentEnd + globalFooter, cross: axis.cross(viewport))
     }
 
@@ -466,6 +501,23 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         var frame = section.frames[slot].offsetBy(dx: offset.x, dy: offset.y)
         if section.estimatedSlots.contains(slot), let height = heights[path] { frame.size.height = height }
         return frame
+    }
+
+    func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout? {
+        guard let frame = frame(for: key.path), let section = sections[key.path.section] else { return nil }
+        let templates = section.supplementarySlots[key.path.item % section.frames.count]
+        return templates.first { $0.kind == key.kind }?.layout(relativeTo: frame, path: key.path)
+    }
+
+    func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout] {
+        guard let bleed = supplementaryBleed, !bounds.isEmpty else { return [] }
+        let expanded = bounds.insetBy(dx: -bleed.width, dy: -bleed.height)
+        return visibleItems(in: expanded).flatMap { path, frame in
+            guard let section = sections[path.section] else { return [CollectionSupplementaryLayout]() }
+            return section.supplementarySlots[path.item % section.frames.count].compactMap {
+                $0.layout(relativeTo: frame, path: path)
+            }
+        }
     }
 
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)] {

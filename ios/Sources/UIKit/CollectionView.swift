@@ -407,9 +407,10 @@ open class UICollectionView: UIScrollView {
 
     open func layoutAttributesForSupplementaryElement(ofKind elementKind: String,
                                                       at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
-        guard let geometry, let item = geometry.supplementary.first(where: {
-            $0.key == CollectionSupplementaryKey(kind: elementKind, path: indexPath)
-        }) else { return nil }
+        let key = CollectionSupplementaryKey(kind: elementKind, path: indexPath)
+        guard let geometry,
+              let item = geometry.supplementary.first(where: { $0.key == key }) ?? geometry.itemSupplementaryLayout(for: key)
+        else { return nil }
         return item.attributes(for: item.frame(in: bounds, axis: geometry.axis))
     }
 
@@ -653,16 +654,24 @@ protocol CollectionLayoutGeometry {
     func estimatesHeight(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
+    func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout?
+    func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout]
 }
 
 extension CollectionLayoutGeometry {
     var supplementary: [CollectionSupplementaryLayout] { [] }
     var remeasuresContents: Bool { hasEstimatedHeights || supplementary.contains { !$0.estimatedDimensions.isEmpty } }
 
+    func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout? { nil }
+    func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout] { [] }
+
     func visibleSupplementary(in bounds: CGRect) -> [(item: CollectionSupplementaryLayout, frame: CGRect)] {
-        supplementary.enumerated().compactMap { offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in
+        var visited: Set<CollectionSupplementaryKey> = []
+        return (supplementary + itemSupplementary(in: bounds)).enumerated().compactMap {
+            offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in
             let frame = item.frame(in: bounds, axis: axis)
-            return frame.intersects(bounds) ? (offset, item, frame) : nil
+            guard frame.intersects(bounds), visited.insert(item.key).inserted else { return nil }
+            return (offset, item, frame)
         }.sorted {
             $0.1.zIndex == $1.1.zIndex ? $0.0 < $1.0 : $0.1.zIndex < $1.1.zIndex
         }.map { ($0.1, $0.2) }
