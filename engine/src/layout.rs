@@ -436,16 +436,18 @@ struct Layout<'a> {
 // unspecified axis. Its content receives the same proposal and cannot size it.
 const GEOMETRY_IDEAL_LENGTH: f64 = 10.0;
 
+// Keep nodes out of line so they do not inflate every layout temporary in
+// recursive measurement and placement.
 enum Content<'a> {
-    Leaf(Node),
+    Leaf(Box<Node>),
     Gesture {
-        node: Node,
+        node: Box<Node>,
         child: Box<Layout<'a>>,
     },
     PresentationAnchor(u32, Box<Layout<'a>>),
     Group(Vec<(f64, f64, Layout<'a>)>),
     Surface {
-        node: Node,
+        node: Box<Node>,
         edges: Vec<Edge>,
         child: Box<Layout<'a>>,
     },
@@ -483,7 +485,7 @@ enum Content<'a> {
         child: Box<Layout<'a>>,
     },
     Progress {
-        node: Node,
+        node: Box<Node>,
         child: Box<Layout<'a>>,
     },
     UiView {
@@ -495,7 +497,7 @@ enum Content<'a> {
         children: Vec<Layout<'a>>,
     },
     Button {
-        node: Node,
+        node: Box<Node>,
         child: Box<Layout<'a>>,
         inset: (f64, f64),
         plain: bool,
@@ -606,7 +608,7 @@ impl Element {
                     width: child.width,
                     height: child.height,
                     content: Content::Progress {
-                        node,
+                        node: Box::new(node),
                         child: Box::new(child),
                     },
                 }
@@ -621,7 +623,7 @@ impl Element {
                 Layout {
                     width,
                     height,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Image {
@@ -669,7 +671,7 @@ impl Element {
                 Layout {
                     width,
                     height,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::AspectRatio {
@@ -711,7 +713,7 @@ impl Element {
                 Layout {
                     width: proposal.width.unwrap_or(10.0),
                     height: proposal.height.unwrap_or(10.0),
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Clip {
@@ -843,13 +845,13 @@ impl Element {
                 Layout {
                     width,
                     height,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Color { id, rgba } => Layout {
                 width: proposal.width.unwrap_or(10.0),
                 height: proposal.height.unwrap_or(10.0),
-                content: Content::Leaf(decoration(id, rgba)),
+                content: Content::Leaf(Box::new(decoration(id, rgba))),
             },
             Self::Foreground { rgba, child } => child.measure(Proposal {
                 foreground: Some(rgba),
@@ -861,7 +863,7 @@ impl Element {
                 let background = Layout {
                     width,
                     height,
-                    content: Content::Leaf(decoration(id, rgba)),
+                    content: Content::Leaf(Box::new(decoration(id, rgba))),
                 };
                 Layout {
                     width,
@@ -884,7 +886,7 @@ impl Element {
                     width: child.width,
                     height: child.height,
                     content: Content::Surface {
-                        node,
+                        node: Box::new(node),
                         edges,
                         child: Box::new(child),
                     },
@@ -960,7 +962,7 @@ impl Element {
                 Layout {
                     width,
                     height,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Text {
@@ -1030,7 +1032,7 @@ impl Element {
                     Layout {
                         width,
                         height,
-                        content: Content::Leaf(node),
+                        content: Content::Leaf(Box::new(node)),
                     }
                 } else {
                     leaf(node, proposal, font.as_ref())
@@ -1064,7 +1066,7 @@ impl Element {
                     width,
                     height,
                     content: Content::Button {
-                        node,
+                        node: Box::new(node),
                         inset: ((width - child.width) / 2.0, (height - child.height) / 2.0),
                         child: Box::new(child),
                         plain,
@@ -1124,7 +1126,7 @@ impl Element {
                 Layout {
                     width: proposal.width.unwrap_or(160.0),
                     height: proposal.height.unwrap_or(96.0),
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Picker {
@@ -1140,7 +1142,7 @@ impl Element {
                 Layout {
                     width: proposal.width.unwrap_or(160.0),
                     height: proposal.height.unwrap_or(44.0).min(44.0),
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::Padding {
@@ -1292,7 +1294,7 @@ impl Element {
                     width: child.width,
                     height: child.height,
                     content: Content::Gesture {
-                        node,
+                        node: Box::new(node),
                         child: Box::new(child),
                     },
                 }
@@ -1330,7 +1332,7 @@ impl Element {
                 Layout {
                     width,
                     height,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::PickerInput {
@@ -1346,7 +1348,7 @@ impl Element {
                 Layout {
                     width: width.min(proposal.width.unwrap_or(width)),
                     height: 44.0,
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::WebView { id, document } => {
@@ -1355,7 +1357,7 @@ impl Element {
                 Layout {
                     width: proposal.width.unwrap_or(0.0),
                     height: proposal.height.unwrap_or(0.0),
-                    content: Content::Leaf(node),
+                    content: Content::Leaf(Box::new(node)),
                 }
             }
             Self::UiView {
@@ -1484,7 +1486,7 @@ fn measured_leaf<'a>(node: Node, available: Option<f64>) -> Layout<'a> {
     Layout {
         width: width.min(available.unwrap_or(width)),
         height,
-        content: Content::Leaf(node),
+        content: Content::Leaf(Box::new(node)),
     }
 }
 
@@ -2411,7 +2413,7 @@ impl Layout<'_> {
                     label.top += top;
                     label.bottom += top;
                 }
-                scene.nodes.push(node);
+                scene.nodes.push(*node);
             }
             Content::Surface {
                 mut node,
@@ -2429,7 +2431,7 @@ impl Layout<'_> {
                     node.scroll_index = scroll_index;
                     node.scope = placement.scope;
                     node.opacity_group = placement.opacity;
-                    scene.nodes.push(node);
+                    scene.nodes.push(*node);
                 }
                 child.place(left, top, scene, placement)?;
             }
@@ -2440,7 +2442,7 @@ impl Layout<'_> {
                 node.scroll_index = scroll_index;
                 node.scope = placement.scope;
                 node.hit_regions = child.hit_regions(left, top, placement.inside_content_shape);
-                scene.nodes.push(node);
+                scene.nodes.push(*node);
                 let first_child = scene.nodes.len();
                 child.place(left, top, scene, placement)?;
                 if context_menu {
@@ -2708,7 +2710,7 @@ impl Layout<'_> {
                 node.opacity_group = placement.opacity;
                 node.hit_testing_disabled = true;
                 let index = scene.nodes.len();
-                scene.nodes.push(node);
+                scene.nodes.push(*node);
                 child.place(left, top, scene, placement)?;
                 let (progress, children) = scene.nodes[index..].split_at_mut(1);
                 let labels: Vec<_> = children
@@ -2846,7 +2848,7 @@ impl Layout<'_> {
                     );
                 }
                 let button_index = scene.nodes.len();
-                scene.nodes.push(node);
+                scene.nodes.push(*node);
                 child.place(left + inset.0, top + inset.1, scene, placement)?;
                 let (button, label) = scene.nodes[button_index..].split_at_mut(1);
                 let mut text = Vec::new();
