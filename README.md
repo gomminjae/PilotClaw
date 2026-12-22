@@ -15,12 +15,14 @@ Paste Swift code or a public GitHub Swift file URL, try the app in your browser,
 On an Apple silicon Mac with macOS 14 or later, install [Swift.org 6.4.3](https://www.swift.org/install/macos/), then install Inlay and its Swift WebAssembly SDK.
 
 ```sh
+brew tap gomminjae/tap
+brew trust --formula gomminjae/tap/inlay
 brew install gomminjae/tap/inlay
 inlay setup
 inlay studio
 ```
 
-The Homebrew package includes both WebAssembly engines and the browser adapter. It runs from any directory. If your Homebrew version asks you to trust the formula, run `brew trust --formula gomminjae/tap/inlay` and retry the install.
+The Homebrew package includes both WebAssembly engines and the browser adapter. It runs from any directory. Homebrew 7 requires the explicit formula trust step.
 
 ### From source
 
@@ -75,7 +77,7 @@ Leave the command running and open <http://127.0.0.1:8000/?app=ios>. Enter **Ada
 
 ## Run an iOS preview
 
-The `pilotclaw` command is also available for existing scripts.
+Source builds also provide the `pilotclaw` command for existing scripts.
 
 | Command | When to use it |
 | --- | --- |
