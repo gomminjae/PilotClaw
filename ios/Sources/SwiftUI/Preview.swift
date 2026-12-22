@@ -2361,12 +2361,12 @@ private struct Render {
     private mutating func renderNavigationSearch(_ search: PreviewSearchField, chrome: NavigationChrome) -> Element {
         let path = chrome.path.appending(.child(1))
         let identity = ViewIdentity(path: path, type: TextField.self)
-        let fieldID = id(for: identity)
+        let accessibilityID = id(for: ViewIdentity(path: path, type: PreviewSearchField.self))
         let field = withPreviewEnvironment(chrome.environment) {
             renderTextField(search.prompt, text: search.text, identity: identity, enabled: chrome.enabled,
                             typography: chrome.typography)
         }
-        return .accessibility(id: fieldID, modifier: .traits(adding: AccessibilityTraits.isSearchField.rawValue, removing: 0),
+        return .accessibility(id: accessibilityID, modifier: .traits(adding: AccessibilityTraits.isSearchField.rawValue, removing: 0),
                               child: field)
     }
 
