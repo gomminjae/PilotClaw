@@ -93,6 +93,8 @@ export default defineConfig({
     previewProject("uikit-collection-view", 8973),
     previewProject("uikit-collection-view", 8974, { exported: true }),
     previewProject("uikit-compositional-layout", 8981),
+    previewProject("uikit-self-sizing", 8984),
+    previewProject("uikit-self-sizing", 8985, { exported: true }),
     previewProject("uikit-diffable-data-source", 8977),
     previewProject("uikit-cell-configuration", 8982),
     previewProject("uikit-cell-configuration", 8983, { exported: true }),

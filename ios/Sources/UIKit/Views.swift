@@ -289,6 +289,13 @@ open class UIView: UIResponder {
         try? root.layoutHierarchy()
     }
 
+    var remeasuresPreviewContent: Bool { false }
+
+    func invalidatePreviewMeasurements() {
+        if remeasuresPreviewContent { setNeedsLayout() }
+        for subview in subviews { subview.invalidatePreviewMeasurements() }
+    }
+
     package func layoutHierarchy() throws {
         guard needsLayout, !isPerformingLayout else { return }
         isPerformingLayout = true
@@ -309,6 +316,20 @@ open class UIView: UIResponder {
     }
 
     open func layoutSubviews() {}
+
+    open func sizeThatFits(_ size: CGSize) -> CGSize { bounds.size }
+
+    open func systemLayoutSizeFitting(_ targetSize: CGSize) -> CGSize {
+        systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: .fittingSizeLevel,
+                                verticalFittingPriority: .fittingSizeLevel)
+    }
+
+    open func systemLayoutSizeFitting(_ targetSize: CGSize, withHorizontalFittingPriority horizontal: UILayoutPriority,
+                                      verticalFittingPriority vertical: UILayoutPriority) -> CGSize {
+        var layout = AutoLayout()
+        return (try? layout.fittingSize(of: self, target: targetSize, horizontal: horizontal, vertical: vertical))
+            ?? .zero
+    }
 
     open func setContentHuggingPriority(_ priority: UILayoutPriority, for axis: NSLayoutConstraint.Axis) {
         layoutHugging[axis.rawValue] = priority
@@ -454,6 +475,19 @@ open class UIScrollView: UIView {
 open class UILabel: UIView {
     open var text: String? { didSet { if oldValue != text { setNeedsLayout() } } }
     open var textColor: UIColor = .label
+    open var numberOfLines = 1 {
+        didSet { if oldValue != numberOfLines { setNeedsLayout() } }
+    }
+
+    var previewTextLayout: TextLayoutSpec? {
+        numberOfLines == 1 ? nil : TextLayoutSpec(lineLimit: numberOfLines > 0 ? numberOfLines : nil)
+    }
+
+    open override func sizeThatFits(_ size: CGSize) -> CGSize {
+        guard let text, !text.isEmpty else { return .zero }
+        return (try? PreviewLayout.measure(.text(id: 0, label: text, font: previewFont, layout: previewTextLayout),
+                                           in: size)) ?? .zero
+    }
 
     private var assignedFont: UIFont?
     open var font: UIFont! {

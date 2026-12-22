@@ -118,6 +118,20 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
         selectionBackground.isHidden = !isSelected || selectionStyle == .none
     }
 
+    open override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let width = size.width
+        let height = configuredContent.fittedHeight(width: width) ?? {
+            let contentSize = contentView.systemLayoutSizeFitting(
+                CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel)
+            if contentSize.height > 0 { return contentSize.height }
+            let proposal = CGSize(width: max(0, width - 32), height: .infinity)
+            return max(44, primaryLabel.sizeThatFits(proposal).height +
+                       (secondaryLabel?.sizeThatFits(proposal).height ?? 0) + 16)
+        }()
+        return CGSize(width: width, height: height)
+    }
+
     open override func layoutSubviews() {
         super.layoutSubviews()
         contentView.frame = bounds
@@ -125,10 +139,18 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
         configuredContent.layout(in: contentView)
         selectionBackground.frame = bounds
         let width = max(0, bounds.width - 32)
-        let lineHeight = min(bounds.height, 24)
+        let automatic = (superview as? UITableView)?.rowHeight == UITableView.automaticDimension
+        if automatic, contentConfiguration == nil {
+            var contentLayout = AutoLayout()
+            try? contentLayout.apply(to: contentView)
+        }
+        let proposal = CGSize(width: width, height: .infinity)
+        let lineHeight = min(bounds.height, automatic && primaryLabel.numberOfLines != 1
+                             ? primaryLabel.sizeThatFits(proposal).height : 24)
         var top = (bounds.height - lineHeight) / 2
         if let secondaryLabel, secondaryLabel.text?.isEmpty == false {
-            let detailHeight = min(16, max(0, bounds.height - lineHeight))
+            let detailHeight = min(max(0, bounds.height - lineHeight), automatic && secondaryLabel.numberOfLines != 1
+                                   ? secondaryLabel.sizeThatFits(proposal).height : 16)
             top -= detailHeight / 2
             secondaryLabel.frame = CGRect(x: 16, y: top + lineHeight, width: width, height: detailHeight)
         } else {
@@ -166,12 +188,16 @@ open class UITableView: UIScrollView {
     public enum Style: Int { case plain }
     public enum ScrollPosition: Int { case none, top, middle, bottom }
 
+    public static let automaticDimension: CGFloat = -1
     public let style: Style
     open weak var dataSource: (any UITableViewDataSource)? {
         didSet { reloadData() }
     }
     open var rowHeight: CGFloat = 44 {
-        didSet { if rowHeight != oldValue { setNeedsLayout() } }
+        didSet { if rowHeight != oldValue { invalidateRowHeights() } }
+    }
+    open var estimatedRowHeight: CGFloat = UITableView.automaticDimension {
+        didSet { if estimatedRowHeight != oldValue { invalidateRowHeights() } }
     }
     open var separatorColor: UIColor? = .systemGray4 {
         didSet { setNeedsLayout() }
@@ -196,7 +222,26 @@ open class UITableView: UIScrollView {
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
 
-    private var rowExtent: CGFloat { rowHeight.isFinite && rowHeight > 0 ? rowHeight : 44 }
+    private var measuredHeights: [IndexPath: CGFloat] = [:]
+    private var measuredWidth: CGFloat?
+    private var usesAutomaticHeight: Bool { rowHeight == Self.automaticDimension }
+    private var rowExtent: CGFloat {
+        let height = usesAutomaticHeight ? estimatedRowHeight : rowHeight
+        return height.isFinite && height > 0 ? height : 44
+    }
+
+    private func invalidateRowHeights() {
+        measuredHeights.removeAll()
+        measuredWidth = nil
+        setNeedsLayout()
+    }
+
+    private var rowGeometry: TableRowGeometry {
+        .init(counts: sections, width: bounds.width, estimate: rowExtent,
+              heights: measuredWidth == bounds.width ? measuredHeights : [:])
+    }
+
+    override var remeasuresPreviewContent: Bool { usesAutomaticHeight }
 
     private var sections: [Int] {
         if let sectionRows { return sectionRows }
@@ -263,24 +308,19 @@ open class UITableView: UIScrollView {
     open func reloadData() {
         reloadRevision &+= 1
         sectionRows = nil
+        invalidateRowHeights()
         indexPathForSelectedRow = nil
         for indexPath in Array(displayedCells.keys) { recycleCell(at: indexPath) }
         setNeedsLayout()
     }
 
     open func rectForRow(at indexPath: IndexPath) -> CGRect {
-        guard indexPath.count == 2 else { return .zero }
-        let rows = sections
-        guard rows.indices.contains(indexPath.section), (0..<rows[indexPath.section]).contains(indexPath.row) else {
-            return .zero
-        }
-        let prior = rows.prefix(indexPath.section).reduce(CGFloat(0)) { $0 + CGFloat($1) }
-        return CGRect(x: 0, y: (prior + CGFloat(indexPath.row)) * rowExtent,
-                      width: bounds.width, height: rowExtent)
+        rowGeometry.frame(for: indexPath)
     }
 
     open func scrollToRow(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {
-        let rect = rectForRow(at: indexPath)
+        let geometry = rowGeometry
+        let rect = geometry.frame(for: indexPath)
         guard !rect.isEmpty else { return }
         let offset: CGFloat
         switch scrollPosition {
@@ -292,8 +332,7 @@ open class UITableView: UIScrollView {
         case .middle: offset = rect.midY - bounds.height / 2
         case .bottom: offset = rect.maxY - bounds.height
         }
-        let height = sections.reduce(CGFloat(0)) { $0 + CGFloat($1) * rowExtent }
-        setContentOffset(CGPoint(x: 0, y: min(max(0, height - bounds.height), max(0, offset))), animated: animated)
+        setContentOffset(CGPoint(x: 0, y: min(max(0, geometry.height - bounds.height), max(0, offset))), animated: animated)
     }
 
     open func selectRow(at indexPath: IndexPath?, animated: Bool, scrollPosition: ScrollPosition) {
@@ -328,60 +367,58 @@ open class UITableView: UIScrollView {
     open override func layoutSubviews() {
         super.layoutSubviews()
         let revision = reloadRevision
-        let rows = sections
-        let height = rowExtent
-        let total = rows.reduce(CGFloat(0)) { $0 + CGFloat($1) * height }
-        guard reloadRevision == revision, total.isFinite else { return }
-        contentSize = CGSize(width: bounds.width, height: total)
-        let offset = min(max(0, contentOffset.y), max(0, total - bounds.height))
-        if contentOffset.y != offset { contentOffset = CGPoint(x: 0, y: offset) }
-        guard reloadRevision == revision else { return }
-
-        let visible = visibleRows(sections: rows, rowHeight: height)
-        let visiblePaths = Set(visible.map(\.path))
-        for indexPath in Array(displayedCells.keys) where !visiblePaths.contains(indexPath) {
-            recycleCell(at: indexPath)
+        if usesAutomaticHeight, measuredWidth != bounds.width {
+            measuredHeights.removeAll()
+            measuredWidth = bounds.width
         }
-        for (indexPath, frame) in visible {
-            if let cell = displayedCells[indexPath] {
+        var geometry = rowGeometry
+        guard reloadRevision == revision, geometry.height.isFinite else { return }
+        var measured: Set<IndexPath> = []
+        let anchor = geometry.visibleRows(in: bounds).first
+        // Recompute after estimates change so shrinking rows can expose more rows in this frame.
+        for _ in 0..<8 {
+            contentSize = CGSize(width: bounds.width, height: geometry.height)
+            let correction = anchor.map { geometry.frame(for: $0.path).minY - $0.frame.minY } ?? 0
+            let offset = min(max(0, (anchor?.viewportTop ?? contentOffset.y) + correction),
+                             max(0, geometry.height - bounds.height))
+            if contentOffset.y != offset { contentOffset = CGPoint(x: 0, y: offset) }
+            guard reloadRevision == revision else { return }
+            let visible = geometry.visibleRows(in: bounds)
+            let visiblePaths = Set(visible.map(\.path))
+            for path in Array(displayedCells.keys) where !visiblePaths.contains(path) { recycleCell(at: path) }
+            var resized = false
+            for (path, frame, _) in visible {
+                let cell: UITableViewCell
+                if let displayed = displayedCells[path] {
+                    cell = displayed
+                } else if let dataSource {
+                    cell = dataSource.tableView(self, cellForRowAt: path)
+                    guard reloadRevision == revision else { return }
+                    precondition(cell.superview == nil, "Provide a separate UITableViewCell for each visible row.")
+                    cell.displayedIndexPath = path
+                    cell.setSelected(indexPathForSelectedRow == path, animated: false)
+                    displayedCells[path] = cell
+                    addSubview(cell)
+                } else {
+                    continue
+                }
                 cell.frame = frame
                 cell.setSeparator(separatorStyle == .none ? nil : separatorColor)
-            } else if let dataSource {
-                let cell = dataSource.tableView(self, cellForRowAt: indexPath)
-                guard reloadRevision == revision else { return }
-                precondition(cell.superview == nil, "Provide a separate UITableViewCell for each visible row.")
-                cell.frame = frame
-                cell.displayedIndexPath = indexPath
-                cell.setSelected(indexPathForSelectedRow == indexPath, animated: false)
-                cell.setSeparator(separatorStyle == .none ? nil : separatorColor)
-                displayedCells[indexPath] = cell
-                addSubview(cell)
+                if usesAutomaticHeight, measured.insert(path).inserted {
+                    let height = cell.sizeThatFits(CGSize(width: frame.width, height: .infinity)).height
+                    guard reloadRevision == revision else { return }
+                    if height.isFinite, height > 0 {
+                        let rounded = max(1, ceil(height))
+                        resized = resized || rounded != frame.height
+                        measuredHeights[path] = rounded
+                    }
+                }
             }
+            if reusableCells.count > visible.count { reusableCells.removeFirst(reusableCells.count - visible.count) }
+            guard resized else { return }
+            geometry = rowGeometry
         }
-        if reusableCells.count > visible.count {
-            reusableCells.removeFirst(reusableCells.count - visible.count)
-        }
-    }
-
-    private func visibleRows(sections: [Int], rowHeight: CGFloat) -> [(path: IndexPath, frame: CGRect)] {
-        guard !bounds.isEmpty else { return [] }
-        var result: [(IndexPath, CGRect)] = []
-        var sectionTop: CGFloat = 0
-        for (section, count) in sections.enumerated() {
-            let top = sectionTop
-            sectionTop += CGFloat(count) * rowHeight
-            guard sectionTop > bounds.minY else { continue }
-            guard top < bounds.maxY else { break }
-            let start = Int(exactly: max(0, (bounds.minY - top) / rowHeight).rounded(.down)) ?? count
-            let end = min(count, Int(exactly: ((bounds.maxY - top) / rowHeight).rounded(.up)) ?? count)
-            guard start < end else { continue }
-            for row in start..<end {
-                let path = IndexPath(row: row, section: section)
-                let frame = CGRect(x: 0, y: top + CGFloat(row) * rowHeight, width: bounds.width, height: rowHeight)
-                result.append((path, frame))
-            }
-        }
-        return result
+        setNeedsLayout()
     }
 
     private func recycleCell(at path: IndexPath) {
@@ -390,6 +427,60 @@ open class UITableView: UIScrollView {
         cell.previewContentID = nil
         cell.removeFromSuperview()
         if cell.reuseIdentifier != nil { reusableCells.append(cell) }
+    }
+}
+
+private struct TableRowGeometry {
+    private struct Section {
+        let start: CGFloat
+        let end: CGFloat
+        let extents: LayoutExtents
+    }
+
+    private let sections: [Section]
+    private let heights: [IndexPath: CGFloat]
+    private let width: CGFloat
+    private let estimate: CGFloat
+    let height: CGFloat
+
+    init(counts: [Int], width: CGFloat, estimate: CGFloat, heights: [IndexPath: CGFloat]) {
+        self.width = width
+        self.estimate = estimate
+        self.heights = heights
+        let bySection = Dictionary(grouping: heights.keys, by: \.section)
+        var end: CGFloat = 0
+        sections = counts.enumerated().map { section, count in
+            let measured = Dictionary(uniqueKeysWithValues: (bySection[section] ?? []).compactMap { path in
+                heights[path].map { (path.row, $0) }
+            })
+            let extents = LayoutExtents(count: count, estimate: estimate, measured: measured)
+            let start = end
+            end += extents.offset(at: count)
+            return Section(start: start, end: end, extents: extents)
+        }
+        height = end
+    }
+
+    func frame(for path: IndexPath) -> CGRect {
+        guard path.count == 2, sections.indices.contains(path.section),
+              (0..<sections[path.section].extents.count).contains(path.row) else { return .zero }
+        let section = sections[path.section]
+        return CGRect(x: 0, y: section.start + section.extents.offset(at: path.row),
+                      width: width, height: heights[path] ?? estimate)
+    }
+
+    func visibleRows(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect, viewportTop: CGFloat)] {
+        guard !bounds.isEmpty else { return [] }
+        var result: [(IndexPath, CGRect, CGFloat)] = []
+        for (sectionIndex, section) in sections.enumerated() {
+            guard section.end > bounds.minY else { continue }
+            guard section.start < bounds.maxY else { break }
+            for row in section.extents.intersecting(from: bounds.minY - section.start, to: bounds.maxY - section.start) {
+                let path = IndexPath(row: row, section: sectionIndex)
+                result.append((path, frame(for: path), bounds.minY))
+            }
+        }
+        return result
     }
 }
 #endif

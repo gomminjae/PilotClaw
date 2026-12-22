@@ -34,6 +34,7 @@ public struct UIListContentConfiguration: UIContentConfiguration {
     public struct TextProperties {
         public var font: UIFont
         public var color: UIColor = .label
+        public var numberOfLines = 1
 
         fileprivate init(font: UIFont) { self.font = font }
     }
@@ -104,9 +105,11 @@ open class UIListContentView: UIView, UIContentView {
     private func configure() {
         primary.text = listConfiguration.text
         primary.font = listConfiguration.textProperties.font
+        primary.numberOfLines = listConfiguration.textProperties.numberOfLines
         primary.textColor = listConfiguration.textProperties.color
         secondary.text = listConfiguration.secondaryText
         secondary.font = listConfiguration.secondaryTextProperties.font
+        secondary.numberOfLines = listConfiguration.secondaryTextProperties.numberOfLines
         secondary.textColor = listConfiguration.secondaryTextProperties.color
         secondary.isHidden = listConfiguration.secondaryText?.isEmpty != false
         image.image = listConfiguration.image
@@ -114,20 +117,47 @@ open class UIListContentView: UIView, UIContentView {
         setNeedsLayout()
     }
 
+    open override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let margins = listConfiguration.directionalLayoutMargins
+        let width = max(0, size.width - margins.leading - margins.trailing)
+        let imageSize = fittedImage(width: width, height: .infinity)
+        let textWidth = width - imageWidthWithPadding(imageSize.width, within: width)
+        let heights = textHeights(width: textWidth)
+        let textHeight = listConfiguration.stacksSecondaryText && !secondary.isHidden
+            ? heights.primary + textGap + heights.secondary : max(heights.primary, heights.secondary)
+        return CGSize(width: size.width, height: margins.top + max(textHeight, imageSize.height) + margins.bottom)
+    }
+
+    private var textGap: CGFloat { max(0, listConfiguration.textToSecondaryTextVerticalPadding) }
+
+    private func textHeights(width: CGFloat) -> (primary: CGFloat, secondary: CGFloat) {
+        let alongside = !secondary.isHidden && !listConfiguration.stacksSecondaryText
+        let primaryWidth = alongside ? width * 0.6 : width
+        let secondaryWidth = alongside ? width - primaryWidth : width
+        let first = primary.sizeThatFits(CGSize(width: primaryWidth, height: .infinity)).height
+        let second = secondary.isHidden ? 0 : secondary.sizeThatFits(CGSize(width: secondaryWidth, height: .infinity)).height
+        return (first, second)
+    }
+
+    private func fittedImage(width: CGFloat, height: CGFloat) -> CGSize {
+        guard let size = image.image?.size, size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(1, height / size.height, width / size.width)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
+    private func imageWidthWithPadding(_ imageWidth: CGFloat, within width: CGFloat) -> CGFloat {
+        imageWidth > 0 ? min(width, imageWidth + max(0, listConfiguration.imageToTextPadding)) : 0
+    }
+
     open override func layoutSubviews() {
         super.layoutSubviews()
         var textFrame = listConfiguration.directionalLayoutMargins.inset(bounds)
-        if let source = image.image, source.size.width > 0, source.size.height > 0 {
-            let scale = min(1, textFrame.height / source.size.height, textFrame.width / source.size.width)
-            let width = source.size.width * scale
-            let height = source.size.height * scale
-            image.frame = CGRect(x: textFrame.minX, y: textFrame.midY - height / 2, width: width, height: height)
-            let consumed = min(textFrame.width, width + max(0, listConfiguration.imageToTextPadding))
-            textFrame.origin.x += consumed
-            textFrame.size.width -= consumed
-        } else {
-            image.frame = .zero
-        }
+        let imageSize = fittedImage(width: textFrame.width, height: textFrame.height)
+        image.frame = CGRect(origin: CGPoint(x: textFrame.minX, y: textFrame.midY - imageSize.height / 2),
+                             size: imageSize)
+        let consumed = imageWidthWithPadding(imageSize.width, within: textFrame.width)
+        textFrame.origin.x += consumed
+        textFrame.size.width -= consumed
 
         guard !secondary.isHidden else {
             primary.frame = textFrame
@@ -136,9 +166,10 @@ open class UIListContentView: UIView, UIContentView {
         }
 
         if listConfiguration.stacksSecondaryText {
-            let gap = max(0, listConfiguration.textToSecondaryTextVerticalPadding)
-            let textHeight = min(textFrame.height, primary.font.pointSize + secondary.font.pointSize + 6 + gap)
-            let primaryHeight = min(textHeight, primary.font.pointSize + 3)
+            let gap = textGap
+            let heights = textHeights(width: textFrame.width)
+            let textHeight = min(textFrame.height, heights.primary + heights.secondary + gap)
+            let primaryHeight = min(textHeight, heights.primary)
             let top = textFrame.midY - textHeight / 2
             primary.frame = CGRect(x: textFrame.minX, y: top, width: textFrame.width, height: primaryHeight)
             secondary.frame = CGRect(x: textFrame.minX, y: top + primaryHeight + gap,
@@ -186,6 +217,12 @@ final class ConfiguredCellContent {
             view = content
         }
         layout(in: container)
+    }
+
+    func fittedHeight(width: CGFloat) -> CGFloat? {
+        guard let view else { return nil }
+        let size = view.sizeThatFits(CGSize(width: width, height: .infinity))
+        return size.height.isFinite && size.height > 0 ? size.height : nil
     }
 
     func layout(in container: UIView) { view?.frame = container.bounds }

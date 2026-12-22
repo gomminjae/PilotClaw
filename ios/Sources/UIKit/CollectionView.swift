@@ -45,10 +45,22 @@ extension UICollectionViewDelegate {
 }
 
 @MainActor
+open class UICollectionViewLayoutAttributes: NSObject {
+    public let indexPath: IndexPath
+    open var frame = CGRect.zero
+    open var size: CGSize {
+        get { frame.size }
+        set { frame.size = newValue }
+    }
+
+    public init(forCellWith indexPath: IndexPath) { self.indexPath = indexPath }
+}
+
+@MainActor
 open class UICollectionViewLayout: NSObject {
     public fileprivate(set) weak var collectionView: UICollectionView?
 
-    open func invalidateLayout() { collectionView?.setNeedsLayout() }
+    open func invalidateLayout() { collectionView?.invalidateMeasuredItems() }
 }
 
 open class UICollectionViewFlowLayout: UICollectionViewLayout {
@@ -85,9 +97,31 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
         addSubview(contentView)
     }
 
+    open override func sizeThatFits(_ size: CGSize) -> CGSize {
+        if let height = configuredContent.fittedHeight(width: size.width) {
+            return CGSize(width: size.width, height: height)
+        }
+        let fitted = contentView.systemLayoutSizeFitting(
+            CGSize(width: size.width, height: 0), withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel)
+        return fitted.height > 0 ? fitted : super.sizeThatFits(size)
+    }
+
+    open func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
+        -> UICollectionViewLayoutAttributes {
+        let size = sizeThatFits(CGSize(width: layoutAttributes.size.width, height: .infinity))
+        if size.height.isFinite, size.height > 0 { layoutAttributes.size.height = size.height }
+        return layoutAttributes
+    }
+
     open override func layoutSubviews() {
         super.layoutSubviews()
         contentView.frame = bounds
+        if contentConfiguration == nil, let collection = superview as? UICollectionView,
+           let path = displayedIndexPath, collection.measuredItemHeights[path] != nil {
+            var contentLayout = AutoLayout()
+            try? contentLayout.apply(to: contentView)
+        }
         updateContentConfiguration(force: false)
         configuredContent.layout(in: contentView)
     }
@@ -159,6 +193,18 @@ open class UICollectionView: UIScrollView {
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
+    fileprivate var measuredItemHeights: [IndexPath: CGFloat] = [:]
+    private var measuredViewport: CGSize?
+
+    func invalidateMeasuredItems() {
+        measuredItemHeights.removeAll()
+        measuredViewport = nil
+        setNeedsLayout()
+    }
+
+    override var remeasuresPreviewContent: Bool {
+        geometry?.hasEstimatedHeights == true
+    }
 
     private var sections: [Int] {
         guard let dataSource else { return [] }
@@ -187,6 +233,7 @@ open class UICollectionView: UIScrollView {
         guard layout !== newLayout, newLayout.collectionView == nil else { return }
         layout.collectionView = nil
         layout = newLayout
+        invalidateMeasuredItems()
         newLayout.collectionView = self
         setNeedsLayout()
     }
@@ -239,6 +286,7 @@ open class UICollectionView: UIScrollView {
     open func reloadData() {
         reloadRevision &+= 1
         counts = nil
+        invalidateMeasuredItems()
         selected = nil
         for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
         setNeedsLayout()
@@ -294,40 +342,70 @@ open class UICollectionView: UIScrollView {
     open override func layoutSubviews() {
         super.layoutSubviews()
         let revision = reloadRevision
-        guard let geometry else {
+        if measuredViewport != bounds.size {
+            measuredItemHeights.removeAll()
+            measuredViewport = bounds.size
+        }
+        guard var geometry else {
             contentSize = bounds.size
             for indexPath in Array(displayed.keys) { recycleCell(at: indexPath) }
             return
         }
         guard reloadRevision == revision else { return }
-        contentSize = geometry.contentSize
-        let offset = geometry.offset(at: geometry.axis.primary(contentOffset), viewport: bounds.size)
-        if offset != contentOffset { contentOffset = offset }
-        guard reloadRevision == revision else { return }
-
-        let visible = geometry.visibleItems(in: bounds)
-        let paths = Set(visible.map(\.path))
-        for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
-        for (path, frame) in visible {
-            if let cell = displayed[path] {
+        var measured: Set<IndexPath> = []
+        let viewportOrigin = geometry.axis.primary(contentOffset)
+        let anchor = geometry.hasEstimatedHeights ? geometry.visibleItems(in: bounds).first : nil
+        for _ in 0..<8 {
+            contentSize = geometry.contentSize
+            let correction = anchor.flatMap { item in
+                geometry.frame(for: item.path).map { geometry.axis.primary($0.origin) - geometry.axis.primary(item.frame.origin) }
+            } ?? 0
+            let offset = geometry.offset(at: viewportOrigin + correction, viewport: bounds.size)
+            if offset != contentOffset { contentOffset = offset }
+            guard reloadRevision == revision else { return }
+            let visible = geometry.visibleItems(in: bounds)
+            let paths = Set(visible.map(\.path))
+            for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
+            var resized = false
+            for (path, frame) in visible {
+                let cell: UICollectionViewCell
+                if let existing = displayed[path] {
+                    cell = existing
+                } else if let dataSource {
+                    cell = dataSource.collectionView(self, cellForItemAt: path)
+                    guard reloadRevision == revision else { return }
+                    precondition(cell.superview == nil, "Provide a separate UICollectionViewCell for each visible item.")
+                    cell.displayedIndexPath = path
+                    cell.isSelected = selected == path
+                    displayed[path] = cell
+                    addSubview(cell)
+                } else {
+                    continue
+                }
                 cell.frame = frame
-            } else if let dataSource {
-                let cell = dataSource.collectionView(self, cellForItemAt: path)
-                guard reloadRevision == revision else { return }
-                precondition(cell.superview == nil, "Provide a separate UICollectionViewCell for each visible item.")
-                cell.frame = frame
-                cell.displayedIndexPath = path
-                cell.isSelected = selected == path
-                displayed[path] = cell
-                addSubview(cell)
+                if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
+                    let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
+                    attributes.frame = frame
+                    let height = cell.preferredLayoutAttributesFitting(attributes).size.height
+                    guard reloadRevision == revision else { return }
+                    if height.isFinite, height > 0 {
+                        let rounded = max(1, ceil(height))
+                        resized = resized || rounded != frame.height
+                        measuredItemHeights[path] = rounded
+                    }
+                }
             }
+            if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
+            guard resized, let updated = self.geometry else { return }
+            geometry = updated
         }
-        if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
+        setNeedsLayout()
     }
 
     private var geometry: (any CollectionLayoutGeometry)? {
         if let compositional = layout as? UICollectionViewCompositionalLayout {
-            return compositional.geometry(counts: sections, viewport: bounds.size)
+            return compositional.geometry(counts: sections, viewport: bounds.size,
+                                          heights: measuredViewport == bounds.size ? measuredItemHeights : [:])
         }
         guard let flow = layout as? UICollectionViewFlowLayout else { return nil }
         return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size)
@@ -345,11 +423,16 @@ open class UICollectionView: UIScrollView {
 protocol CollectionLayoutGeometry {
     var axis: UICollectionViewFlowLayout.ScrollDirection { get }
     var contentSize: CGSize { get }
+    var hasEstimatedHeights: Bool { get }
+    func estimatesHeight(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
 }
 
 extension CollectionLayoutGeometry {
+    var hasEstimatedHeights: Bool { false }
+    func estimatesHeight(at path: IndexPath) -> Bool { false }
+
     func offset(at value: CGFloat, viewport: CGSize) -> CGPoint {
         let maximum = max(0, axis.primary(contentSize) - axis.primary(viewport))
         return axis.point(primary: min(max(0, value), maximum), cross: 0)

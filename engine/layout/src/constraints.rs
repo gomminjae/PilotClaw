@@ -10,6 +10,8 @@ use serde::Deserialize;
 pub struct Layout {
     items: Vec<Item>,
     constraints: Vec<Constraint>,
+    #[serde(default)]
+    fitting: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +29,7 @@ struct Intrinsic {
     padding: f64,
     minimum_width: f64,
     height: f64,
+    measured_height: Option<f64>,
     font: Option<LabelStyle>,
     hugging: [f64; 2],
     compression: [f64; 2],
@@ -106,7 +109,12 @@ impl Layout {
                 width.into(),
                 height.into(),
             ];
-            if item.fixed || item.parent.is_none() {
+            if self.fitting && index == 0 {
+                base.push(x | EQ(REQUIRED) | item.frame[0]);
+                base.push(y | EQ(REQUIRED) | item.frame[1]);
+                base.push(width | GE(REQUIRED) | 0.0);
+                base.push(height | GE(REQUIRED) | 0.0);
+            } else if item.fixed || item.parent.is_none() {
                 for (value, original) in local.into_iter().zip(item.frame) {
                     base.push(value | EQ(REQUIRED) | original);
                 }
@@ -124,11 +132,13 @@ impl Layout {
                     let shaped = shape_with_style(&intrinsic.label, intrinsic.font.as_ref(), None);
                     let content_width =
                         (shaped.advance + intrinsic.padding).max(intrinsic.minimum_width);
-                    let content_height = if intrinsic.font.is_some() {
-                        shaped.height
-                    } else {
-                        intrinsic.height
-                    };
+                    let content_height = intrinsic.measured_height.unwrap_or_else(|| {
+                        if intrinsic.font.is_some() {
+                            shaped.height
+                        } else {
+                            intrinsic.height
+                        }
+                    });
                     for (axis, (size, content)) in
                         [(width, content_width), (height, content_height)]
                             .into_iter()

@@ -238,6 +238,7 @@ open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
         let traits: UITraitCollection
         let axis: UICollectionViewFlowLayout.ScrollDirection
         let spacing: CGFloat
+        let heights: [IndexPath: CGFloat]
     }
     private var cache: (Key, CompositionalGeometry)?
 
@@ -264,15 +265,17 @@ open class UICollectionViewCompositionalLayout: UICollectionViewLayout {
         super.invalidateLayout()
     }
 
-    func geometry(counts: [Int], viewport: CGSize) -> any CollectionLayoutGeometry {
+    func geometry(counts: [Int], viewport: CGSize, heights: [IndexPath: CGFloat]) -> any CollectionLayoutGeometry {
         let traits = UITraitCollection(previewSize: viewport)
         let spacing = configuration.interSectionSpacing
         let key = Key(counts: counts, viewport: viewport, traits: traits,
-                      axis: configuration.scrollDirection, spacing: spacing.isFinite ? max(0, spacing) : 0)
+                      axis: configuration.scrollDirection, spacing: spacing.isFinite ? max(0, spacing) : 0,
+                      heights: heights)
         if let cache, key == cache.0 { return cache.1 }
         let environment = PreviewCollectionEnvironment(size: viewport, traits: traits)
         let result = CompositionalGeometry(counts: counts, viewport: viewport, axis: key.axis,
-                                           spacing: key.spacing, section: { provider($0, environment) })
+                                           spacing: key.spacing, heights: heights,
+                                           section: { provider($0, environment) })
         cache = (key, result)
         return result
     }
@@ -283,18 +286,31 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let count: Int
         let start: CGFloat
         let end: CGFloat
-        let stride: CGFloat
+        let extents: LayoutExtents
         let frames: [CGRect]
+        let estimatedSlots: Set<Int>
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
     let contentSize: CGSize
     private let sections: [Section?]
+    private let heights: [IndexPath: CGFloat]
+
+    var hasEstimatedHeights: Bool { sections.contains { $0?.estimatedSlots.isEmpty == false } }
+
+    func estimatesHeight(at path: IndexPath) -> Bool {
+        guard path.count == 2, sections.indices.contains(path.section), let section = sections[path.section] else {
+            return false
+        }
+        return section.estimatedSlots.contains(path.item % section.frames.count)
+    }
 
     @MainActor
     init(counts: [Int], viewport: CGSize, axis: UICollectionViewFlowLayout.ScrollDirection, spacing: CGFloat,
-         section: (Int) -> NSCollectionLayoutSection?) {
+         heights: [IndexPath: CGFloat], section: (Int) -> NSCollectionLayoutSection?) {
         self.axis = axis
+        self.heights = heights
+        let bySection = Dictionary(grouping: heights.keys, by: \.section)
         var cursor: CGFloat = 0
         var sections: [Section?] = []
         for (index, count) in counts.enumerated() {
@@ -320,14 +336,39 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 continue
             }
             let groups = (count - 1) / frames.count + 1
-            let end = start + CGFloat(groups - 1) * stride + length
+            var estimatedSlots: Set<Int> = []
+            if axis == .vertical, group.layoutSize.heightDimension.isEstimated,
+               group.axis == .horizontal || frames.count == 1,
+               group.subitems.allSatisfy({ !($0 is NSCollectionLayoutGroup) }) {
+                for slot in frames.indices {
+                    let item = group.subitems[group.subitems.count == 1 ? 0 : slot]
+                    if item.layoutSize.heightDimension.isEstimated { estimatedSlots.insert(slot) }
+                }
+            }
+            var measuredGroups: [Int: CGFloat] = [:]
+            if !estimatedSlots.isEmpty {
+                let paths = (bySection[index] ?? []).filter { estimatedSlots.contains($0.item % frames.count) }
+                for groupIndex in Set(paths.map { $0.item / frames.count }) {
+                    let first = groupIndex * frames.count
+                    var bottom: CGFloat = 0
+                    for slot in 0..<min(frames.count, count - first) {
+                        let path = IndexPath(item: first + slot, section: index)
+                        let height = estimatedSlots.contains(slot) ? heights[path] ?? frames[slot].height : frames[slot].height
+                        bottom = max(bottom, frames[slot].minY + height)
+                    }
+                    measuredGroups[groupIndex] = bottom + max(0, group.contentInsets.bottom) + gap
+                }
+            }
+            let extents = LayoutExtents(count: groups, estimate: stride, measured: measuredGroups)
+            let end = start + extents.offset(at: groups) - gap
             let endInset = axis == .vertical ? layout.contentInsets.bottom : layout.contentInsets.trailing
             let next = end + endInset + spacing
             guard next.isFinite, start.isFinite, end >= start else {
                 sections.append(nil)
                 continue
             }
-            sections.append(Section(count: count, start: start, end: end, stride: stride, frames: frames))
+            sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
+                                    estimatedSlots: estimatedSlots))
             cursor = next
         }
         self.sections = sections
@@ -337,13 +378,16 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
     func frame(for path: IndexPath) -> CGRect? {
         guard path.count == 2, sections.indices.contains(path.section), let section = sections[path.section],
               (0..<section.count).contains(path.item) else { return nil }
-        return frame(for: path.item, in: section)
+        return frame(for: path, in: section)
     }
 
-    private func frame(for item: Int, in section: Section) -> CGRect {
-        let group = item / section.frames.count
-        let offset = axis.point(primary: section.start + CGFloat(group) * section.stride, cross: 0)
-        return section.frames[item % section.frames.count].offsetBy(dx: offset.x, dy: offset.y)
+    private func frame(for path: IndexPath, in section: Section) -> CGRect {
+        let group = path.item / section.frames.count
+        let slot = path.item % section.frames.count
+        let offset = axis.point(primary: section.start + section.extents.offset(at: group), cross: 0)
+        var frame = section.frames[slot].offsetBy(dx: offset.x, dy: offset.y)
+        if section.estimatedSlots.contains(slot), let height = heights[path] { frame.size.height = height }
+        return frame
     }
 
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)] {
@@ -353,16 +397,13 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         var items: [(IndexPath, CGRect)] = []
         for (index, candidate) in sections.enumerated() {
             guard let section = candidate, section.end > start, section.start < end else { continue }
-            let groups = (section.count - 1) / section.frames.count + 1
-            let first = Int(exactly: max(0, ((start - section.start) / section.stride).rounded(.down))) ?? groups
-            let last = min(groups, Int(exactly: ((end - section.start) / section.stride).rounded(.up)) ?? groups)
-            guard first < last else { continue }
-            for group in first..<last {
+            for group in section.extents.intersecting(from: start - section.start, to: end - section.start) {
                 let firstItem = group * section.frames.count
                 let count = min(section.frames.count, section.count - firstItem)
                 for item in firstItem..<(firstItem + count) {
-                    let rect = frame(for: item, in: section)
-                    if rect.intersects(bounds) { items.append((IndexPath(item: item, section: index), rect)) }
+                    let path = IndexPath(item: item, section: index)
+                    let rect = frame(for: path, in: section)
+                    if rect.intersects(bounds) { items.append((path, rect)) }
                 }
             }
         }

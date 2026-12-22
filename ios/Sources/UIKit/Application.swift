@@ -288,6 +288,7 @@ extension UIView {
     package func previewTree(
         size: CGSize, enabled: Bool, origin: CGPoint = .zero, excluding: Set<ObjectIdentifier> = []
     ) throws -> (Element, [UInt32: Control]) {
+        invalidatePreviewMeasurements()
         try layoutHierarchy()
         var snapshot = WindowSnapshot(excludedViews: excluding)
         var elements: [PositionedElement] = []
@@ -429,7 +430,7 @@ private struct WindowSnapshot {
             let id = Self.id(for: &view.previewContentID)
             let text = Element.text(
                 id: id, label: label.text ?? "", ink: Array(label.textColor.rgba.prefix(3)),
-                font: label.previewFont
+                font: label.previewFont, layout: label.previewTextLayout
             )
             if enabled, let cell = label.superview?.superview as? UITableViewCell, cell.previewSelection != nil,
                label === cell.textLabel || label === cell.detailTextLabel {

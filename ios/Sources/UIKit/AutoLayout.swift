@@ -11,13 +11,54 @@ struct AutoLayout {
 
     mutating func apply(to root: UIView) throws {
         try collect(root, parent: nil, depth: 0)
-        let constraints = try views.flatMap { view in
+        let constraints = try collectConstraints()
+        guard !constraints.isEmpty else { return }
+        let frames = try resolve(constraints)
+
+        for (index, view) in views.enumerated() where !items[index].fixed {
+            let origin = view.superview?.bounds.origin ?? .zero
+            let i = index * 4
+            view.frame = CGRect(x: frames[i] + origin.x, y: frames[i + 1] + origin.y,
+                                width: frames[i + 2], height: frames[i + 3])
+        }
+    }
+
+    mutating func fittingSize(of root: UIView, target: CGSize, horizontal: UILayoutPriority,
+                              vertical: UILayoutPriority) throws -> CGSize {
+        try collect(root, parent: nil, depth: 0)
+        var constraints = try collectConstraints()
+        for (attribute, length, priority) in [(LayoutAttribute.width, target.width, horizontal),
+                                                (.height, target.height, vertical)] where length.isFinite {
+            constraints.append(Constraint(first: Anchor(item: 0, attribute: attribute), second: nil,
+                                          relation: .equal, priority: Double(priority.rawValue),
+                                          multiplier: 1, constant: max(0, length), identifier: nil))
+        }
+        let frames = try resolve(constraints, fitting: true)
+        return CGSize(width: frames[2], height: frames[3])
+    }
+
+    private func collectConstraints() throws -> [Constraint] {
+        try views.flatMap { view in
             let arrangement = (view as? UIStackView)?.arrangementConstraints() ?? []
             return try (view.constraints + arrangement).map { try encode($0) }
         }
-        guard !constraints.isEmpty else { return }
+    }
 
-        let data = try JSONEncoder().encode(Input(items: items, constraints: constraints))
+    private mutating func resolve(_ constraints: [Constraint], fitting: Bool = false) throws -> [Double] {
+        let frames = try solve(constraints, fitting: fitting)
+        var measured = false
+        for (index, view) in views.enumerated() where !items[index].fixed {
+            guard let label = view as? UILabel, label.numberOfLines != 1, frames[index * 4 + 2] > 0 else { continue }
+            let height = label.sizeThatFits(CGSize(width: frames[index * 4 + 2], height: .infinity)).height
+            guard height > 0 else { continue }
+            items[index].intrinsic?.measuredHeight = height
+            measured = true
+        }
+        return measured ? try solve(constraints, fitting: fitting) : frames
+    }
+
+    private func solve(_ constraints: [Constraint], fitting: Bool) throws -> [Double] {
+        let data = try JSONEncoder().encode(Input(items: items, constraints: constraints, fitting: fitting))
         var frames = [Double](repeating: 0, count: items.count * 4)
         var message = [UInt8](repeating: 0, count: 2048)
         let status = data.withUnsafeBytes { source in
@@ -35,14 +76,7 @@ struct AutoLayout {
             throw PreviewFailure(reason.isEmpty ? "UIKit Auto Layout failed." : reason)
         }
 
-        for (index, view) in views.enumerated() where !items[index].fixed {
-            let origin = view.superview?.bounds.origin ?? .zero
-            let i = index * 4
-            view.frame = CGRect(
-                x: frames[i] + origin.x, y: frames[i + 1] + origin.y,
-                width: frames[i + 2], height: frames[i + 3]
-            )
-        }
+        return frames
     }
 
     private mutating func collect(_ view: UIView, parent: Int?, depth: Int) throws {
@@ -101,13 +135,14 @@ struct AutoLayout {
 private struct Input: Encodable {
     let items: [Item]
     let constraints: [Constraint]
+    let fitting: Bool
 }
 
 private struct Item: Encodable {
     let parent: Int?
     let frame: [Double]
     let fixed: Bool
-    let intrinsic: Intrinsic?
+    var intrinsic: Intrinsic?
 }
 
 private struct Intrinsic: Encodable {
@@ -116,6 +151,7 @@ private struct Intrinsic: Encodable {
     let minimumWidth: Double
     let height: Double
     let font: FontSpec?
+    var measuredHeight: Double? = nil
     let hugging: [Double]
     let compression: [Double]
 }
