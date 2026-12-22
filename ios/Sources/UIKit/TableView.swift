@@ -41,13 +41,24 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     public let contentView = UIView()
     open var textLabel: UILabel? { primaryLabel }
     open var detailTextLabel: UILabel? { secondaryLabel }
+    open var contentConfiguration: (any UIContentConfiguration)? {
+        didSet { updateContentConfiguration() }
+    }
+    open var isHighlighted = false {
+        didSet { updateContentConfiguration() }
+    }
+
     open var selectionStyle: SelectionStyle = .default {
         didSet { updateSelectionAppearance() }
     }
     open var isSelected = false {
-        didSet { updateSelectionAppearance() }
+        didSet {
+            updateSelectionAppearance()
+            updateContentConfiguration()
+        }
     }
 
+    private let configuredContent = ConfiguredCellContent()
     private let primaryLabel = UILabel()
     private var secondaryLabel: UILabel?
     private let selectionBackground = UIView()
@@ -86,6 +97,21 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
 
     open func prepareForReuse() {
         isSelected = false
+        isHighlighted = false
+        configuredContent.reset()
+    }
+
+    open func defaultContentConfiguration() -> UIListContentConfiguration {
+        secondaryLabel == nil ? .cell() : .subtitleCell()
+    }
+
+    private func updateContentConfiguration(force: Bool = true) {
+        primaryLabel.isHidden = contentConfiguration != nil
+        secondaryLabel?.isHidden = contentConfiguration != nil
+        var state = UICellConfigurationState(traitCollection: .current)
+        state.isSelected = isSelected
+        state.isHighlighted = isHighlighted
+        configuredContent.update(contentConfiguration, in: contentView, state: state, force: force)
     }
 
     private func updateSelectionAppearance() {
@@ -95,6 +121,8 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     open override func layoutSubviews() {
         super.layoutSubviews()
         contentView.frame = bounds
+        updateContentConfiguration(force: false)
+        configuredContent.layout(in: contentView)
         selectionBackground.frame = bounds
         let width = max(0, bounds.width - 32)
         let lineHeight = min(bounds.height, 24)
@@ -130,7 +158,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
 
     private var previewRowLabel: String? {
         let title = [textLabel?.text, detailTextLabel?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-        return accessibilityLabel ?? (title.isEmpty ? nil : title)
+        return accessibilityLabel ?? configuredContent.previewText ?? (title.isEmpty ? nil : title)
     }
 }
 

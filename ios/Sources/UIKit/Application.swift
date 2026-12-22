@@ -435,6 +435,10 @@ private struct WindowSnapshot {
                label === cell.textLabel || label === cell.detailTextLabel {
                 return .accessibilityHidden(child: text)
             }
+            if enabled, let list = label.superview as? UIListContentView, list.ownsLabel(label),
+               let cell = list.superview?.superview as? any PreviewSelectableCell, cell.previewTap() != nil {
+                return .accessibilityHidden(child: text)
+            }
             return text
         }
         guard let control = view as? UIControl else { return nil }

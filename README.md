@@ -398,6 +398,8 @@ Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horiz
 
 Use `NSDiffableDataSourceSnapshot` with table or collection diffable data sources to apply section and item identities. The preview applies updates immediately and keeps the selected item when its identifier remains in the new snapshot. Try [the snapshot example](examples/uikit-diffable-data-source/DiffableApp.swift) with `pilotclaw run examples/uikit-diffable-data-source`.
 
+Assign `UIListContentConfiguration` for text, secondary text, and images, or use `UIHostingConfiguration` for interactive SwiftUI content in a UIKit cell. The preview also supports collection cell registrations and configured dequeue. Run `pilotclaw run examples/uikit-cell-configuration` to try [the cell example](examples/uikit-cell-configuration/CellApp.swift).
+
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
 ```sh

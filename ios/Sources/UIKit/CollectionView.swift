@@ -72,7 +72,12 @@ open class UICollectionReusableView: UIView {
 
 open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell {
     public let contentView = UIView()
-    open var isSelected = false
+    open var isSelected = false { didSet { updateContentConfiguration() } }
+    open var isHighlighted = false { didSet { updateContentConfiguration() } }
+    open var contentConfiguration: (any UIContentConfiguration)? {
+        didSet { updateContentConfiguration() }
+    }
+    private let configuredContent = ConfiguredCellContent()
     fileprivate var displayedIndexPath: IndexPath?
 
     public required init(frame: CGRect) {
@@ -83,17 +88,28 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     open override func layoutSubviews() {
         super.layoutSubviews()
         contentView.frame = bounds
+        updateContentConfiguration(force: false)
+        configuredContent.layout(in: contentView)
     }
 
     open override func prepareForReuse() {
         super.prepareForReuse()
         isSelected = false
+        isHighlighted = false
+        configuredContent.reset()
+    }
+
+    private func updateContentConfiguration(force: Bool = true) {
+        var state = UICellConfigurationState(traitCollection: .current)
+        state.isSelected = isSelected
+        state.isHighlighted = isHighlighted
+        configuredContent.update(contentConfiguration, in: contentView, state: state, force: force)
     }
 
     func previewTap() -> (label: String, action: @MainActor () -> Void)? {
         guard let collection = superview as? UICollectionView, collection.allowsSelection,
               let indexPath = displayedIndexPath else { return nil }
-        let label = accessibilityLabel ?? "Section \(indexPath.section + 1), item \(indexPath.item + 1)"
+        let label = accessibilityLabel ?? configuredContent.previewText ?? "Section \(indexPath.section + 1), item \(indexPath.item + 1)"
         return (label, { [weak self, weak collection] in
             guard let self else { return }
             collection?.selectPreviewCell(self, at: indexPath)
@@ -101,7 +117,19 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     }
 }
 
+open class UICollectionViewListCell: UICollectionViewCell {
+    open func defaultContentConfiguration() -> UIListContentConfiguration { .cell() }
+}
+
 open class UICollectionView: UIScrollView {
+    public struct CellRegistration<Cell: UICollectionViewCell, Item> {
+        public typealias Handler = (Cell, IndexPath, Item) -> Void
+        fileprivate let identifier = UUID().uuidString
+        fileprivate let handler: Handler
+
+        public init(handler: @escaping Handler) { self.handler = handler }
+    }
+
     public struct ScrollPosition: OptionSet, Sendable {
         public let rawValue: UInt
         public init(rawValue: UInt) { self.rawValue = rawValue }
@@ -186,6 +214,19 @@ open class UICollectionView: UIScrollView {
         }
         let cell = type.init(frame: .zero)
         cell.reuseIdentifier = identifier
+        return cell
+    }
+
+    public func dequeueConfiguredReusableCell<Cell: UICollectionViewCell, Item>(
+        using registration: CellRegistration<Cell, Item>, for indexPath: IndexPath, item: Item?
+    ) -> Cell {
+        if registered[registration.identifier] == nil {
+            register(Cell.self, forCellWithReuseIdentifier: registration.identifier)
+        }
+        guard let cell = dequeueReusableCell(withReuseIdentifier: registration.identifier, for: indexPath) as? Cell else {
+            preconditionFailure("A cell registration must dequeue its own cell class.")
+        }
+        if let item { registration.handler(cell, indexPath, item) }
         return cell
     }
 
