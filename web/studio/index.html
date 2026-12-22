@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inlay Preview Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/studio.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <h1>Inlay</h1>
+  </header>
+  <main class="workspace">
+    <div class="author">
+      <form id="build">
+        <div class="field-heading">
+          <label for="source">Swift code or GitHub file URL</label>
+          <button class="quiet" type="button" id="sample">Load example</button>
+        </div>
+        <textarea id="source" name="source" required spellcheck="false" autocapitalize="off" aria-describedby="source-help"></textarea>
+        <p id="source-help" class="hint">Use a SwiftUI <code>ContentView</code>, a Swift app entry point, or a public GitHub <code>.swift</code> file.</p>
+        <div class="actions">
+          <button id="submit" type="submit">Build preview</button>
+          <span id="status" role="status"></span>
+        </div>
+        <pre id="error" role="alert" hidden></pre>
+      </form>
+      <section id="share" aria-labelledby="embed-label" hidden>
+        <label id="embed-label" for="embed">Embed code</label>
+        <textarea id="embed" readonly spellcheck="false" rows="4"></textarea>
+        <p id="hosting" class="hint"></p>
+        <p id="folder" class="hint"></p>
+        <div class="actions">
+          <button id="copy" type="button">Copy embed code</button>
+          <a id="open" target="_blank" rel="noopener">Open preview</a>
+          <span id="copy-status" role="status"></span>
+        </div>
+      </section>
+    </div>
+    <section class="preview" aria-label="Interactive preview">
+      <p id="empty">Build a preview to try your app here.</p>
+      <iframe id="preview" title="Interactive app preview" hidden></iframe>
+    </section>
+  </main>
+</body>
+</html>

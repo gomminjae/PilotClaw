@@ -41,7 +41,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: pilotclaw <run|build> <source> [port] [--target <name>]\n       pilotclaw compat <source> [--json] [--target <name>]\n       pilotclaw export <source> <output directory> [--target <name>]\n\nUse --static-kingfisher to select PilotClaw's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/>] [--no-open]\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
@@ -301,6 +301,19 @@ finally:
         if operation == "--help" || operation == "-h" {
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
+        }
+        if operation == "studio" {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/preview_studio.py");
+            let status = Command::new("python3")
+                .arg(script)
+                .arg(env::current_exe()?)
+                .args(arguments)
+                .status()?;
+            return Ok(if status.success() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
         let source = PathBuf::from(arguments.next().ok_or(USAGE)?);
         let mut option = if operation == "export" {
