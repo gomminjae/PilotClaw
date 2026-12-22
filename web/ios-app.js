@@ -259,6 +259,7 @@ export async function loadIOSApp(width, height, engine) {
       navigationPages: frame.navigationPages,
       presentationOverlay: frame.presentationOverlay,
       animation,
+      motionCompletion: frame.motionCompletion,
       didRender: () => {
         currentPage = frame.navigationPages?.at(-1);
         currentOverlay = frame.presentationOverlay;
@@ -294,6 +295,7 @@ export async function loadIOSApp(width, height, engine) {
   }
   return {
     ...await appFrame(guest.run("pilotclaw_app_mount", width, height)),
+    finishMotion: (id) => appFrame(guest.run("pilotclaw_app_finish_motion", id), true),
     tap: (id) => appFrame(guest.run("pilotclaw_app_tap", id)),
     recordScroll: (id, revision, x, y, finished) => appFrame(
       guest.run("pilotclaw_app_record_scroll", id, revision, x, y, Number(finished)), true),

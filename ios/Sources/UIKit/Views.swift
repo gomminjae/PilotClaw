@@ -202,6 +202,23 @@ open class UIView: UIResponder {
     var previewContentID: UInt32?
     var previewBackgroundID: UInt32?
     var previewBorderID: UInt32?
+    var previewListTransitionID: UInt32?
+
+    func resetPreviewListIdentity() {
+        previewListTransitionID = nil
+        previewContentID = nil
+        previewBackgroundID = nil
+        previewBorderID = nil
+        for child in subviews { child.resetPreviewListIdentity() }
+    }
+
+    func orderListCells(_ cells: [UIView]) {
+        let identities = Set(cells.map(ObjectIdentifier.init))
+        var ordered = cells.makeIterator()
+        for index in subviews.indices where identities.contains(ObjectIdentifier(subviews[index])) {
+            if let cell = ordered.next() { subviews[index] = cell }
+        }
+    }
 
     public required override init() {
         frame = .zero

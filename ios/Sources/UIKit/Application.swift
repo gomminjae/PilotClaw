@@ -317,7 +317,8 @@ private struct WindowSnapshot {
         }
         let shape = ShapeSpec(radius: max(0, view.layer.cornerRadius), continuous: view.layer.cornerCurve == .continuous)
         let recognizers = enabled ? view.previewGestureRecognizers.filter(\.isEnabled) : []
-        if view.clipsToBounds || !recognizers.isEmpty || swipeRow != nil {
+        let listMotion = (view as? UITableView)?.listMotion ?? (view as? UICollectionView)?.listMotion
+        if view.clipsToBounds || !recognizers.isEmpty || swipeRow != nil || view.previewListTransitionID != nil || listMotion != nil {
             guard !frame.isEmpty else { return }
             var children: [PositionedElement] = []
             try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
@@ -339,6 +340,10 @@ private struct WindowSnapshot {
                 content = .gesture(id: id, spec: spec, priority: priority, child: content)
             }
             if view.clipsToBounds { content = .clip(spec: shape, child: content) }
+            if let id = view.previewListTransitionID {
+                content = .transition(id: "uikit-list-cell-\(id)", spec: .init(x: 0, y: 0, fades: true), child: content)
+            }
+            if let listMotion { content = listMotion.scope(content) }
             elements.append(PositionedElement(frame: frame, element: content))
         } else {
             try collectContents(view, in: frame, shape: shape, enabled: enabled, depth: depth, into: &elements)

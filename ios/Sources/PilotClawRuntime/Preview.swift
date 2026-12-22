@@ -739,6 +739,20 @@ package enum Preview {
     private static var embedded: [UInt32: EmbeddedContent] = [:]
     private static var nextEmbedded: [UInt32: EmbeddedContent] = [:]
     private static var nextViewID: UInt32 = 1
+    // The renderer acknowledges all completions through the last ID in its committed frame.
+    private static var motionCompletions: [(id: UInt32, completion: () -> Void)] = []
+
+    package static func afterMotion(_ completion: @escaping () -> Void) {
+        motionCompletions.append((allocateViewID(), completion))
+    }
+
+    fileprivate static func finishMotion(through id: UInt32) -> Bool {
+        guard let end = motionCompletions.lastIndex(where: { $0.id <= id }) else { return false }
+        let ready = Array(motionCompletions[...end])
+        motionCompletions.removeFirst(ready.count)
+        for entry in ready { entry.completion() }
+        return true
+    }
     private static var uiViewProposals: [UInt32: UIViewProposal] = [:]
     private static var geometry: [UInt32: PreviewGeometry] = [:]
     package private(set) static var hostedViewLayouts: [HostedViewLayout] = []
@@ -800,6 +814,7 @@ package enum Preview {
         hostedViewLayouts = []
         openURLs.withLock { $0.removeAll() }
         lastPublished = nil
+        motionCompletions.removeAll()
     }
 
     fileprivate static func publish(onlyIfChanged: Bool = false) -> Int32 {
@@ -819,6 +834,7 @@ package enum Preview {
             frame.remoteImages = PreviewRemoteImages.finishFrame()
             frame.bitmapIDs = bitmaps.ids
             frame.httpRequests = PreviewHTTP.requests()
+            frame.motionCompletion = motionCompletions.last?.id
             frame.openURLs = openURLs.withLock { urls in
                 guard !urls.isEmpty else { return nil }
                 let pending = urls
@@ -871,6 +887,7 @@ private struct Frame: Encodable {
     var bitmapUploads: [BitmapUpload]?
     var httpRequests: [HTTPRequest]?
     var openURLs: [String]?
+    var motionCompletion: UInt32?
 }
 
 @c(pilotclaw_app_web_event)
@@ -1011,6 +1028,13 @@ public func recordScrollApp(_ id: UInt32, _ revision: UInt32, _ x: Double, _ y: 
             return Preview.publish(onlyIfChanged: true)
         }
         return 0
+    }
+}
+
+@c(pilotclaw_app_finish_motion)
+public func finishAppMotion(_ id: UInt32) -> Int32 {
+    MainActor.assumeIsolated {
+        Preview.finishMotion(through: id) ? Preview.publish(onlyIfChanged: true) : 0
     }
 }
 

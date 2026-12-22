@@ -8,6 +8,8 @@ public struct NSDiffableDataSourceSnapshot<SectionIdentifierType: Hashable & Sen
     }
 
     private var sections: [Section] = []
+    public private(set) var reloadedSectionIdentifiers: [SectionIdentifierType] = []
+    public private(set) var reloadedItemIdentifiers: [ItemIdentifierType] = []
 
     public init() {}
 
@@ -46,7 +48,57 @@ public struct NSDiffableDataSourceSnapshot<SectionIdentifierType: Hashable & Sen
 
     public mutating func deleteSections(_ identifiers: [SectionIdentifierType]) {
         let removed = Set(identifiers)
+        let removedItems = Set(sections.filter { removed.contains($0.identifier) }.flatMap(\.items))
+        reloadedItemIdentifiers.removeAll(where: removedItems.contains)
         sections.removeAll { removed.contains($0.identifier) }
+        reloadedSectionIdentifiers.removeAll(where: removed.contains)
+    }
+
+    public mutating func insertSections(_ identifiers: [SectionIdentifierType], beforeSection toIdentifier: SectionIdentifierType) {
+        insertSections(identifiers, relativeTo: toIdentifier, after: false)
+    }
+
+    public mutating func insertSections(_ identifiers: [SectionIdentifierType], afterSection toIdentifier: SectionIdentifierType) {
+        insertSections(identifiers, relativeTo: toIdentifier, after: true)
+    }
+
+    public mutating func moveSection(_ identifier: SectionIdentifierType, beforeSection toIdentifier: SectionIdentifierType) {
+        moveSection(identifier, relativeTo: toIdentifier, after: false)
+    }
+
+    public mutating func moveSection(_ identifier: SectionIdentifierType, afterSection toIdentifier: SectionIdentifierType) {
+        moveSection(identifier, relativeTo: toIdentifier, after: true)
+    }
+
+    public mutating func reloadSections(_ identifiers: [SectionIdentifierType]) {
+        let existing = Set(sectionIdentifiers)
+        precondition(identifiers.allSatisfy(existing.contains), "Reload existing sections in the snapshot.")
+        var marked = Set(reloadedSectionIdentifiers)
+        reloadedSectionIdentifiers += identifiers.filter { marked.insert($0).inserted }
+    }
+
+    public mutating func reloadItems(_ identifiers: [ItemIdentifierType]) {
+        let existing = Set(itemIdentifiers)
+        precondition(identifiers.allSatisfy(existing.contains), "Reload existing items in the snapshot.")
+        var marked = Set(reloadedItemIdentifiers)
+        reloadedItemIdentifiers += identifiers.filter { marked.insert($0).inserted }
+    }
+
+    private mutating func insertSections(_ identifiers: [SectionIdentifierType], relativeTo target: SectionIdentifierType, after: Bool) {
+        let existing = Set(sectionIdentifiers)
+        precondition(Set(identifiers).count == identifiers.count && existing.isDisjoint(with: identifiers),
+                     "Section identifiers must be unique in the snapshot.")
+        guard let index = indexOfSection(target) else { preconditionFailure("Insert relative to an existing section.") }
+        sections.insert(contentsOf: identifiers.map { Section(identifier: $0) }, at: index + (after ? 1 : 0))
+    }
+
+    private mutating func moveSection(_ identifier: SectionIdentifierType, relativeTo target: SectionIdentifierType, after: Bool) {
+        guard identifier != target else { return }
+        guard let source = indexOfSection(identifier), indexOfSection(target) != nil else {
+            preconditionFailure("Move between existing sections.")
+        }
+        let entry = sections.remove(at: source)
+        if let index = indexOfSection(target) { sections.insert(entry, at: index + (after ? 1 : 0)) }
     }
 
     public mutating func appendItems(_ identifiers: [ItemIdentifierType], toSection sectionIdentifier: SectionIdentifierType? = nil) {
@@ -67,6 +119,7 @@ public struct NSDiffableDataSourceSnapshot<SectionIdentifierType: Hashable & Sen
     public mutating func deleteItems(_ identifiers: [ItemIdentifierType]) {
         let removed = Set(identifiers)
         for index in sections.indices { sections[index].items.removeAll { removed.contains($0) } }
+        reloadedItemIdentifiers.removeAll(where: removed.contains)
     }
 
     public mutating func moveItem(_ identifier: ItemIdentifierType, beforeItem toIdentifier: ItemIdentifierType) {
@@ -126,6 +179,43 @@ public struct NSDiffableDataSourceSnapshot<SectionIdentifierType: Hashable & Sen
         }
         return nil
     }
+
+    fileprivate var counts: [Int] { sections.map { $0.items.count } }
+
+    fileprivate var withoutReloads: Self {
+        var snapshot = self
+        snapshot.reloadedItemIdentifiers = []
+        snapshot.reloadedSectionIdentifiers = []
+        return snapshot
+    }
+
+    fileprivate func mapping(to next: Self) -> ListUpdateMapping {
+        let sectionIndices = Dictionary(uniqueKeysWithValues: next.sections.enumerated().map { ($0.element.identifier, $0.offset) })
+        let nextPaths = next.itemPaths
+        let reloadedSections = Set(next.reloadedSectionIdentifiers)
+        let reloadedItems = Set(next.reloadedItemIdentifiers)
+        return ListUpdateMapping(section: { index in
+            sectionIdentifier(at: index).flatMap { sectionIndices[$0] }
+        }, item: { path in
+            itemIdentifier(at: path).flatMap { nextPaths[$0] }
+        }, reloadedSections: Set(sections.indices.filter { reloadedSections.contains(sections[$0].identifier) }),
+           reloadedItems: Set(itemPaths(in: reloadedItems)))
+    }
+
+    private var itemPaths: [ItemIdentifierType: IndexPath] {
+        var paths: [ItemIdentifierType: IndexPath] = [:]
+        for (section, entry) in sections.enumerated() {
+            for (item, identifier) in entry.items.enumerated() {
+                paths[identifier] = IndexPath(item: item, section: section)
+            }
+        }
+        return paths
+    }
+
+    private func itemPaths(in identifiers: Set<ItemIdentifierType>) -> [IndexPath] {
+        guard !identifiers.isEmpty else { return [] }
+        return itemPaths.compactMap { identifiers.contains($0.key) ? $0.value : nil }
+    }
 }
 
 @MainActor
@@ -154,23 +244,33 @@ open class UITableViewDiffableDataSource<SectionIdentifierType: Hashable & Senda
         animatingDifferences: Bool = true,
         completion: (() -> Void)? = nil
     ) {
-        let selection = tableView?.indexPathForSelectedRow.flatMap { current.itemIdentifier(at: $0) }
-        current = snapshot
-        if let tableView, tableView.dataSource === self {
+        let previous = current
+        current = snapshot.withoutReloads
+        guard let tableView, tableView.dataSource === self else {
+            completion?()
+            return
+        }
+        if animatingDifferences {
+            let animates = tableView.applyListUpdate(previous.mapping(to: snapshot), counts: snapshot.counts, animated: true)
+            ListUpdateMotion.complete(animated: animates, completion)
+        } else {
+            let selection = tableView.indexPathForSelectedRow.flatMap { previous.itemIdentifier(at: $0) }
             tableView.reloadData()
             if let selection, let path = snapshot.indexPath(for: selection) {
                 tableView.selectRow(at: path, animated: false, scrollPosition: .none)
             }
             tableView.layoutIfNeeded()
+            completion?()
         }
-        completion?()
     }
 
     open func apply(
         _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
         animatingDifferences: Bool = true
     ) async {
-        apply(snapshot, animatingDifferences: animatingDifferences, completion: nil)
+        await withCheckedContinuation { continuation in
+            apply(snapshot, animatingDifferences: animatingDifferences) { continuation.resume() }
+        }
     }
 
     open func applySnapshotUsingReloadData(
@@ -232,7 +332,7 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
         let retained = sectionSnapshots.filter { section, tree in
             snapshot.indexOfSection(section) != nil && snapshot.itemIdentifiers(inSection: section) == tree.visibleItems
         }
-        update(snapshot, sectionSnapshots: retained, completion: completion)
+        update(snapshot, sectionSnapshots: retained, animatingDifferences: animatingDifferences, completion: completion)
     }
 
     public func snapshot(for section: SectionIdentifierType) -> NSDiffableDataSourceSectionSnapshot<ItemIdentifierType> {
@@ -252,7 +352,7 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
         next.replaceItems(snapshot.visibleItems, in: section)
         var trees = sectionSnapshots
         trees[section] = snapshot
-        update(next, sectionSnapshots: trees, completion: completion)
+        update(next, sectionSnapshots: trees, animatingDifferences: animatingDifferences, completion: completion)
     }
 
     public func apply(
@@ -260,12 +360,15 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
         to section: SectionIdentifierType,
         animatingDifferences: Bool = true
     ) async {
-        apply(snapshot, to: section, animatingDifferences: animatingDifferences, completion: nil)
+        await withCheckedContinuation { continuation in
+            apply(snapshot, to: section, animatingDifferences: animatingDifferences) { continuation.resume() }
+        }
     }
 
     private func update(
         _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
         sectionSnapshots: [SectionIdentifierType: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>],
+        animatingDifferences: Bool,
         completion: (() -> Void)?
     ) {
         if !sectionSnapshots.isEmpty {
@@ -277,24 +380,34 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
             }
         }
 
-        let selection = collectionView?.indexPathsForSelectedItems?.first.flatMap { current.itemIdentifier(at: $0) }
-        current = snapshot
+        let previous = current
+        current = snapshot.withoutReloads
         self.sectionSnapshots = sectionSnapshots
-        if let collectionView, collectionView.dataSource === self {
+        guard let collectionView, collectionView.dataSource === self else {
+            completion?()
+            return
+        }
+        if animatingDifferences {
+            let animates = collectionView.applyListUpdate(previous.mapping(to: snapshot), counts: snapshot.counts, animated: true)
+            ListUpdateMotion.complete(animated: animates, completion)
+        } else {
+            let selection = collectionView.indexPathsForSelectedItems?.first.flatMap { previous.itemIdentifier(at: $0) }
             collectionView.reloadData()
             collectionView.layoutIfNeeded()
             if let selection, let path = snapshot.indexPath(for: selection) {
                 collectionView.selectItem(at: path, animated: false, scrollPosition: [])
             }
+            completion?()
         }
-        completion?()
     }
 
     open func apply(
         _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
         animatingDifferences: Bool = true
     ) async {
-        apply(snapshot, animatingDifferences: animatingDifferences, completion: nil)
+        await withCheckedContinuation { continuation in
+            apply(snapshot, animatingDifferences: animatingDifferences) { continuation.resume() }
+        }
     }
 
     open func applySnapshotUsingReloadData(

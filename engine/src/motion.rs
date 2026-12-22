@@ -88,6 +88,7 @@ struct ScopeAnimations {
     global: Option<AnimationSpec>,
     active: HashMap<u32, Option<AnimationSpec>>,
     next: Vec<Option<AnimationSpec>>,
+    suppressed: Vec<bool>,
 }
 
 impl ScopeAnimations {
@@ -102,19 +103,24 @@ impl ScopeAnimations {
             global,
             active: HashMap::new(),
             next: Vec::new(),
+            suppressed: Vec::new(),
         };
         for scope in &next.animation_scopes {
-            let selected = if scope.revision.is_none()
+            let changed = scope.revision.is_none()
                 || revisions
                     .get(&scope.id)
-                    .is_some_and(|previous| *previous != scope.revision)
-            {
+                    .is_some_and(|previous| *previous != scope.revision);
+            let (selected, suppressed) = if changed {
                 let animation = scope.animation.filter(|spec| spec.valid());
                 resolved.active.insert(scope.id, animation);
-                animation
+                (animation, animation.is_none())
             } else {
-                resolved.for_scope(scope.parent)
+                (
+                    resolved.for_scope(scope.parent),
+                    resolved.suppresses(scope.parent),
+                )
             };
+            resolved.suppressed.push(suppressed);
             resolved.next.push(selected);
         }
         resolved
@@ -122,6 +128,10 @@ impl ScopeAnimations {
 
     fn for_scope(&self, scope: Option<usize>) -> Option<AnimationSpec> {
         scope.map_or(self.global, |index| self.next[index])
+    }
+
+    fn suppresses(&self, scope: Option<usize>) -> bool {
+        scope.is_some_and(|index| self.suppressed[index])
     }
 
     fn for_departure(&self, previous: &Scene, mut scope: Option<usize>) -> Option<AnimationSpec> {
@@ -221,7 +231,7 @@ impl SceneMotion {
         for (part, bounds, scope) in parts(next) {
             let target = *bounds;
             let track = Track::resolve(
-                self.tracks.get(&part),
+                self.tracks.get(&part).filter(|_| !scopes.suppresses(scope)),
                 previous.get(&part).copied(),
                 target,
                 scopes.for_scope(scope),
