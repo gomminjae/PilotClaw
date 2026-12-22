@@ -56,6 +56,18 @@ Inlay uses the project's installed Expo CLI to run a Metro web export in a tempo
 
 For a public iframe, set `--base-url` before building. Upload the output directory to that address and keep the generated folder names so the app can find its bundled assets. When using Expo Router, configure your static host for the app's [web output mode](https://docs.expo.dev/guides/publishing-websites/).
 
+### Publish previews to GitHub Pages
+
+In a static site repository you can push to, configure public GitHub Pages to **Deploy from a branch** and put an empty `.nojekyll` file in its publishing folder. Use the repo's root or its `docs/` folder. GitHub Pages uses this file to serve bundles such as Expo's `_expo` directory. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
+Sign in with `gh auth login`, configure your Git commit identity, and start Studio with that site's repository.
+
+```sh
+inlay studio --pages owner/preview-site
+```
+
+Build a Swift or Expo preview and select **Publish to GitHub Pages**. Studio adds that export to `inlay-previews/` on the publishing branch and switches the embed code to its public URL. Copy the iframe code or use **Open public preview** once GitHub Pages finishes deploying.
+
 ## UIKit guest list quickstart
 
 ### Prerequisites

@@ -7,12 +7,15 @@ from unittest.mock import patch
 
 from scripts.preview_studio import (
     PreviewError,
+    PagesSite,
     expo_project,
     export_expo,
     export_github_expo,
     github_raw_url,
     github_repo_url,
+    github_pages_site,
     https_base,
+    publish_to_pages,
     stage_source,
 )
 
@@ -87,6 +90,37 @@ class PreviewSourceTests(unittest.TestCase):
         for value in ("http://example.org/", "https://example.org/?q=1", "https://user@example.org/"):
             with self.subTest(value=value), self.assertRaises(ArgumentTypeError):
                 https_base(value)
+
+    def test_pages_base_preserves_the_site_subpath(self):
+        site = {
+            "build_type": "legacy",
+            "public": True,
+            "html_url": "https://example.github.io/project/",
+            "source": {"branch": "gh-pages", "path": "/docs"},
+        }
+        with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site)):
+            self.assertEqual(
+                github_pages_site("example/project"),
+                PagesSite("example/project", "gh-pages", "/docs", "https://example.github.io/project/inlay-previews/"),
+            )
+        for overrides in ({"build_type": "workflow"}, {"public": False}):
+            with patch("scripts.preview_studio.run_project_command", return_value=json.dumps(site | overrides)):
+                with self.assertRaisesRegex(PreviewError, "public GitHub Pages site"):
+                    github_pages_site("example/project")
+
+    def test_pages_publish_refuses_symlinks_in_export(self):
+        site = PagesSite("example/project", "gh-pages", "/", "https://example.github.io/project/inlay-previews/")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            export = root / ("a" * 32)
+            export.mkdir()
+            (export / "index.html").write_text("<p>Preview</p>")
+            (export / "external.txt").symlink_to(root / "external.txt")
+            with patch("scripts.preview_studio.github_pages_site", return_value=site):
+                with patch("scripts.preview_studio.pages_git") as git:
+                    with self.assertRaisesRegex(PreviewError, "symbolic links"):
+                        publish_to_pages(site, export)
+                    git.assert_not_called()
 
     def test_expo_project_reports_missing_dependencies(self):
         with TemporaryDirectory() as directory:
