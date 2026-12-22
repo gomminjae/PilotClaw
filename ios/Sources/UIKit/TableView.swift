@@ -29,6 +29,8 @@ extension UITableViewDataSource {
 public protocol UITableViewDelegate: UIScrollViewDelegate {
     func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath?
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration?
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration?
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?
@@ -42,6 +44,8 @@ public protocol UITableViewDelegate: UIScrollViewDelegate {
 extension UITableViewDelegate {
     public func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? { indexPath }
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {}
+    public func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { nil }
+    public func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { nil }
     public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { tableView.sectionHeaderHeight }
     public func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { tableView.sectionFooterHeight }
     public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? { nil }
@@ -84,6 +88,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     private let selectionBackground = UIView()
     private let separator = UIView()
     fileprivate var displayedIndexPath: IndexPath?
+    var previewSwipeIDs: TableSwipeIDs?
 
     public required init(style: CellStyle, reuseIdentifier: String?) {
         self.reuseIdentifier = reuseIdentifier
@@ -215,7 +220,11 @@ open class UITableView: UIScrollView {
     }
     open override var delegate: (any UIScrollViewDelegate)? {
         didSet {
-            if oldValue !== delegate { invalidateSectionAccessories() }
+            if oldValue !== delegate {
+                previewRowSwipes.close()
+                for cell in displayedCells.values { cell.previewSwipeIDs = nil }
+                invalidateSectionAccessories()
+            }
         }
     }
     open var tableHeaderView: UIView? {
@@ -266,6 +275,7 @@ open class UITableView: UIScrollView {
     private var registeredCells: [String: UITableViewCell.Type] = [:]
     private var reusableCells: [UITableViewCell] = []
     private var displayedCells: [IndexPath: UITableViewCell] = [:]
+    let previewRowSwipes = TableRowSwipes()
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
 
@@ -443,6 +453,7 @@ open class UITableView: UIScrollView {
 
     func selectPreviewCell(_ cell: UITableViewCell, at indexPath: IndexPath) {
         guard allowsSelection, displayedCells[indexPath] === cell else { return }
+        previewRowSwipes.close()
         let tableDelegate = delegate as? any UITableViewDelegate
         let revision = reloadRevision
         let selection = tableDelegate == nil ? indexPath : tableDelegate?.tableView(self, willSelectRowAt: indexPath)
@@ -649,6 +660,8 @@ open class UITableView: UIScrollView {
 
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayedCells.removeValue(forKey: path) else { return }
+        previewRowSwipes.close(for: cell)
+        cell.previewSwipeIDs = nil
         cell.displayedIndexPath = nil
         cell.previewContentID = nil
         cell.removeFromSuperview()
