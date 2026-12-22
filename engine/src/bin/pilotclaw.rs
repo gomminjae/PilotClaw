@@ -1074,6 +1074,11 @@ let package = Package(
                 "-Xclang-linker",
                 "-Xswiftc",
                 "-mexec-model=reactor",
+                // Recursive SwiftUI rendering and frame encoding need more than the default Wasm stack.
+                "-Xlinker",
+                "-z",
+                "-Xlinker",
+                "stack-size=1048576",
                 "-Xlinker",
                 "--export=__main_argc_argv",
                 "-Xlinker",
