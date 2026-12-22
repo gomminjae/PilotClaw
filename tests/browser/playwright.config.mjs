@@ -125,6 +125,8 @@ export default defineConfig({
       previewProject("xcode-preview", 8020, { target: "TargetPreview" }),
       previewProject("xcode-fixture-entry", 8986, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj" }),
       previewProject("xcode-fixture-entry", 8987, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj", exported: true }),
+      previewProject("ios-trail-catalog", 8998, { target: "TrailCatalogPreview" }),
+      previewProject("ios-trail-catalog", 8999, { target: "TrailCatalogPreview", exported: true, exportPath: "demos/trail-catalog" }),
       previewProject("xcode-dependencies", 8026, { target: "DependencyPreview" }),
       previewProject("xcode-workspace", 8027, {
         target: "WorkspacePreview",
@@ -237,14 +239,16 @@ export default defineConfig({
   ].filter((_, index) => browserGroup === undefined || index % browserGroupCount + 1 === Number(browserGroup)),
 });
 
-function previewProject(example, port, { exported = false, target, input, staticKingfisher = false, alternateInput } = {}) {
+function previewProject(example, port, { exported = false, target, input, staticKingfisher = false, alternateInput, exportPath = "" } = {}) {
   const baseURL = `http://127.0.0.1:${port}`;
   const source = input ?? (target ? `examples/${example}/${target}.xcodeproj` : `examples/${example}`);
   const selectTarget = target ? ` --target ${target}` : "";
   const compatibility = staticKingfisher ? " --static-kingfisher" : "";
   const output = `"$PILOTCLAW_SMOKE_TMPDIR/export-${example}"`;
+  const destination = exportPath ? `${output}/${exportPath}` : output;
+  const exportURL = exportPath ? `${baseURL}/${exportPath}/` : `${baseURL}/`;
   const cli = 'TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin pilotclaw --';
-  const alternate = alternateInput ? ` && ${cli} export ${alternateInput} ${output}/other` : "";
+  const alternate = alternateInput ? ` && ${cli} export ${alternateInput} ${destination}/other` : "";
   return {
     name: exported ? `${example}-export` : example,
     testMatch: `**/${example}.spec.mjs`,
@@ -252,10 +256,10 @@ function previewProject(example, port, { exported = false, target, input, static
     webServer: {
       name: `${example} startup`,
       command: exported
-        ? `${cli} export ${source} ${output}${selectTarget}${compatibility}${alternate} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
+        ? `${cli} export ${source} ${destination}${selectTarget}${compatibility}${alternate} && python3 -m http.server --bind 127.0.0.1 --directory ${output} ${port}`
         : `${cli} run ${source} ${port}${selectTarget}${compatibility}`,
       cwd: workspace,
-      url: exported ? `${baseURL}/` : `${baseURL}/?app=ios`,
+      url: exported ? exportURL : `${baseURL}/?app=ios`,
       reuseExistingServer: false,
       stdout: "pipe",
       timeout: 300_000,
