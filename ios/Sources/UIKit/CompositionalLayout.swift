@@ -264,11 +264,16 @@ open class NSCollectionLayoutBoundarySupplementaryItem: NSCollectionLayoutSupple
     }
 }
 
+public enum UICollectionLayoutSectionOrthogonalScrollingBehavior: Int, Sendable {
+    case none, continuous, continuousGroupLeadingBoundary, paging, groupPaging, groupPagingCentered
+}
+
 @MainActor
 open class NSCollectionLayoutSection: NSObject {
     public let group: NSCollectionLayoutGroup
     open var contentInsets: NSDirectionalEdgeInsets = .zero
     open var interGroupSpacing: CGFloat = 0
+    open var orthogonalScrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior = .none
     open var boundarySupplementaryItems: [NSCollectionLayoutBoundarySupplementaryItem] = []
 
     public init(group: NSCollectionLayoutGroup) { self.group = group }
@@ -355,6 +360,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let frames: [CGRect]
         let estimatedSlots: Set<Int>
         let supplementarySlots: [[CollectionItemSupplementary]]
+        let orthogonal: OrthogonalCollectionSection?
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
@@ -406,7 +412,9 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             }
             let group = layout.group
             let size = group.layoutSize.resolve(in: container.size)
-            let length = axis.primary(size)
+            let behavior = layout.orthogonalScrollingBehavior
+            let groupAxis = behavior == .none ? axis : axis.perpendicular
+            let length = groupAxis.primary(size)
             let gap = layout.interGroupSpacing.isFinite ? max(0, layout.interGroupSpacing) : 0
             let stride = length + gap
             guard size.width > 0, size.height > 0, stride.isFinite else {
@@ -414,7 +422,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 continue
             }
             let start = cursor + axis.primary(container.origin) + leadingLength
-            let origin = axis.point(primary: 0, cross: axis.cross(container.origin))
+            let origin = behavior == .none ? axis.point(primary: 0, cross: axis.cross(container.origin)) : .zero
             let templates = group.itemFrames(in: CGRect(origin: origin, size: size), limit: count)
             let frames = templates.map(\.frame)
             let groups = frames.isEmpty ? 0 : (count - 1) / frames.count + 1
@@ -423,7 +431,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 continue
             }
             var estimatedSlots: Set<Int> = []
-            if axis == .vertical, group.layoutSize.heightDimension.isEstimated,
+            if behavior == .none, axis == .vertical, group.layoutSize.heightDimension.isEstimated,
                group.axis == .horizontal || frames.count == 1,
                group.subitems.allSatisfy({ !($0 is NSCollectionLayoutGroup) }) {
                 for slot in frames.indices {
@@ -446,7 +454,13 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 }
             }
             let extents = LayoutExtents(count: groups, estimate: stride, measured: measuredGroups)
-            let end = start + (groups > 0 ? extents.offset(at: groups) - gap : 0)
+            let itemsLength = groups > 0 ? extents.offset(at: groups) - gap : 0
+            let orthogonal = groups > 0 && behavior != .none ? OrthogonalCollectionSection(
+                frame: CGRect(origin: axis.point(primary: start, cross: axis.cross(container.origin)),
+                              size: axis.size(primary: axis.primary(size), cross: axis.cross(container.size))),
+                axis: groupAxis, groupLength: length, stride: stride, itemsLength: itemsLength, behavior: behavior
+            ) : nil
+            let end = start + (orthogonal.map { axis.primary($0.frame.size) } ?? itemsLength)
             let endInset = axis == .vertical ? layout.contentInsets.bottom : layout.contentInsets.trailing
             let next = end + trailingLength + endInset + spacing
             guard next.isFinite, start.isFinite, end >= start else {
@@ -464,7 +478,8 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                                                     height: max(previous.height, bleed.height))
                 }
                 sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
-                                        estimatedSlots: estimatedSlots, supplementarySlots: templates.map(\.supplementary)))
+                                        estimatedSlots: estimatedSlots, supplementarySlots: templates.map(\.supplementary),
+                                        orthogonal: orthogonal))
             } else {
                 sections.append(nil)
             }
@@ -488,16 +503,28 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         contentSize = axis.size(primary: contentEnd + globalFooter, cross: axis.cross(viewport))
     }
 
+    func orthogonalSection(at index: Int) -> OrthogonalCollectionSection? {
+        sections.indices.contains(index) ? sections[index]?.orthogonal : nil
+    }
+
+    func visibleOrthogonalSections(in bounds: CGRect) -> [Int] {
+        sections.indices.filter { sections[$0]?.orthogonal?.frame.intersects(bounds) == true }
+    }
+
     func frame(for path: IndexPath) -> CGRect? {
         guard path.count == 2, sections.indices.contains(path.section), let section = sections[path.section],
               (0..<section.count).contains(path.item) else { return nil }
-        return frame(for: path, in: section)
+        let frame = itemFrame(for: path, in: section)
+        guard let viewport = section.orthogonal?.frame else { return frame }
+        return frame.offsetBy(dx: viewport.minX, dy: viewport.minY)
     }
 
-    private func frame(for path: IndexPath, in section: Section) -> CGRect {
+    private func itemFrame(for path: IndexPath, in section: Section) -> CGRect {
         let group = path.item / section.frames.count
         let slot = path.item % section.frames.count
-        let offset = axis.point(primary: section.start + section.extents.offset(at: group), cross: 0)
+        let itemAxis = section.orthogonal?.axis ?? axis
+        let origin = section.orthogonal?.leadingPadding ?? section.start
+        let offset = itemAxis.point(primary: origin + section.extents.offset(at: group), cross: 0)
         var frame = section.frames[slot].offsetBy(dx: offset.x, dy: offset.y)
         if section.estimatedSlots.contains(slot), let height = heights[path] { frame.size.height = height }
         return frame
@@ -511,8 +538,16 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
 
     func itemSupplementary(in bounds: CGRect) -> [CollectionSupplementaryLayout] {
         guard let bleed = supplementaryBleed, !bounds.isEmpty else { return [] }
-        let expanded = bounds.insetBy(dx: -bleed.width, dy: -bleed.height)
-        return visibleItems(in: expanded).flatMap { path, frame in
+        return itemSupplementary(for: visibleItems(in: bounds.insetBy(dx: -bleed.width, dy: -bleed.height)))
+    }
+
+    func orthogonalSupplementary(in bounds: CGRect, section: Int) -> [CollectionSupplementaryLayout] {
+        guard let bleed = supplementaryBleed, !bounds.isEmpty else { return [] }
+        return itemSupplementary(for: orthogonalItems(in: bounds.insetBy(dx: -bleed.width, dy: -bleed.height), section: section))
+    }
+
+    private func itemSupplementary(for items: [CollectionItemFrame]) -> [CollectionSupplementaryLayout] {
+        items.flatMap { path, frame in
             guard let section = sections[path.section] else { return [CollectionSupplementaryLayout]() }
             return section.supplementarySlots[path.item % section.frames.count].compactMap {
                 $0.layout(relativeTo: frame, path: path)
@@ -520,21 +555,36 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         }
     }
 
-    func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)] {
+    func visibleItems(in bounds: CGRect) -> [CollectionItemFrame] {
         guard !bounds.isEmpty else { return [] }
         let start = axis.primary(bounds.origin)
         let end = start + axis.primary(bounds.size)
-        var items: [(IndexPath, CGRect)] = []
-        for (index, candidate) in sections.enumerated() {
-            guard let section = candidate, section.end > start, section.start < end else { continue }
-            for group in section.extents.intersecting(from: start - section.start, to: end - section.start) {
-                let firstItem = group * section.frames.count
-                let count = min(section.frames.count, section.count - firstItem)
-                for item in firstItem..<(firstItem + count) {
-                    let path = IndexPath(item: item, section: index)
-                    let rect = frame(for: path, in: section)
-                    if rect.intersects(bounds) { items.append((path, rect)) }
-                }
+        return sections.enumerated().flatMap { index, candidate -> [CollectionItemFrame] in
+            guard let section = candidate, section.orthogonal == nil,
+                  section.end > start, section.start < end else { return [] }
+            return visibleItems(in: bounds, section: section, index: index, origin: section.start, axis: axis)
+        }
+    }
+
+    func orthogonalItems(in bounds: CGRect, section index: Int) -> [CollectionItemFrame] {
+        guard sections.indices.contains(index), let section = sections[index], let orthogonal = section.orthogonal,
+              !bounds.isEmpty else { return [] }
+        return visibleItems(in: bounds, section: section, index: index,
+                            origin: orthogonal.leadingPadding, axis: orthogonal.axis)
+    }
+
+    private func visibleItems(in bounds: CGRect, section: Section, index: Int, origin: CGFloat,
+                              axis: UICollectionViewFlowLayout.ScrollDirection) -> [CollectionItemFrame] {
+        let start = axis.primary(bounds.origin)
+        let end = start + axis.primary(bounds.size)
+        var items: [CollectionItemFrame] = []
+        for group in section.extents.intersecting(from: start - origin, to: end - origin) {
+            let first = group * section.frames.count
+            let count = min(section.frames.count, section.count - first)
+            for item in first..<(first + count) {
+                let path = IndexPath(item: item, section: index)
+                let rect = itemFrame(for: path, in: section)
+                if rect.intersects(bounds) { items.append((path, rect)) }
             }
         }
         return items

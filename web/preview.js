@@ -81,6 +81,12 @@ async function start(loadApp, embedded) {
       if (animationFinished) entry.animating = false;
       if (!position) continue;
       if (entry.appliedRevision === position.revision) {
+        if (viewport === finishedViewport) {
+          if (entry.scrollEnabled && !entry.skipSnap && !animationFinished) {
+            snapScrollPosition(viewport, position.snapInterval, scale);
+          }
+          entry.skipSnap = false;
+        }
         if (!entry.scrollEnabled && !entry.animating && !animationFinished) {
           // A focused descendant can move an overflow:hidden viewport. Keep the last accepted offset.
           const { x, y } = entry.reportedOffset ?? position;
@@ -92,7 +98,9 @@ async function start(loadApp, embedded) {
         }
         continue;
       }
+      const { scrollLeft, scrollTop } = viewport;
       entry.animating = applyScrollPosition(viewport, position, scale);
+      entry.skipSnap = entry.animating || scrollLeft !== viewport.scrollLeft || scrollTop !== viewport.scrollTop;
       entry.appliedRevision = position.revision;
       entry.reportedOffset = undefined;
     }
@@ -467,6 +475,19 @@ function applyScrollPosition(element, { x, y, animated }, scale = 1) {
   const smooth = animated === true && moves && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   element.scrollTo({ left, top, behavior: smooth ? "smooth" : "instant" });
   return smooth;
+}
+
+function snapScrollPosition(element, interval, scale) {
+  const stride = interval * scale;
+  if (!Number.isFinite(stride) || stride < 1) return;
+  const horizontal = element.dataset.axis === "horizontal";
+  const offset = horizontal ? element.scrollLeft : element.scrollTop;
+  const limit = horizontal ? element.scrollWidth - element.clientWidth : element.scrollHeight - element.clientHeight;
+  const nearest = Math.min(limit, Math.max(0, Math.round(offset / stride) * stride));
+  // The final content edge can be closer than the last full page.
+  const target = Math.abs(limit - offset) < Math.abs(nearest - offset) ? limit : nearest;
+  if (Math.abs(target - offset) < 1) return;
+  element.scrollTo(horizontal ? { left: target, behavior: "instant" } : { top: target, behavior: "instant" });
 }
 
 function setBounds(element, bounds, layer) {

@@ -49,4 +49,19 @@ struct CollectionSupplementaryLayout {
         return CGRect(origin: origin, size: naturalFrame.size)
     }
 }
+
+extension CollectionSupplementaryLayout {
+    static func elements(_ items: [CollectionSupplementaryLayout], in bounds: CGRect,
+                         axis: UICollectionViewFlowLayout.ScrollDirection)
+        -> [(item: CollectionSupplementaryLayout, frame: CGRect)] {
+        var visited: Set<CollectionSupplementaryKey> = []
+        return items.enumerated().compactMap { offset, item -> (Int, CollectionSupplementaryLayout, CGRect)? in
+            let frame = item.frame(in: bounds, axis: axis)
+            guard frame.intersects(bounds), visited.insert(item.key).inserted else { return nil }
+            return (offset, item, frame)
+        }.sorted {
+            $0.1.zIndex == $1.1.zIndex ? $0.0 < $1.0 : $0.1.zIndex < $1.1.zIndex
+        }.map { ($0.1, $0.2) }
+    }
+}
 #endif

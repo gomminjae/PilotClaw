@@ -193,6 +193,12 @@ struct ScrollPosition {
     y: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     animated: Option<bool>,
+    #[serde(
+        default,
+        rename = "snapInterval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    snap_interval: Option<f64>,
 }
 
 #[derive(Serialize)]

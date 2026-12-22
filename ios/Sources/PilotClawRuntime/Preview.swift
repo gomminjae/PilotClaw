@@ -97,12 +97,14 @@ package struct ScrollPosition: Encodable {
     let x: Double
     let y: Double
     let animated: Bool?
+    let snapInterval: Double?
 
-    package init(revision: UInt32, offset: CGPoint, animated: Bool) {
+    package init(revision: UInt32, offset: CGPoint, animated: Bool, snapInterval: Double? = nil) {
         self.revision = revision
         x = offset.x
         y = offset.y
         self.animated = animated ? true : nil
+        self.snapInterval = snapInterval
     }
 }
 
