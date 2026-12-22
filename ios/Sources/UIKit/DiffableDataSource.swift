@@ -98,6 +98,15 @@ public struct NSDiffableDataSourceSnapshot<SectionIdentifierType: Hashable & Sen
         insert([identifier], relativeTo: target, after: after)
     }
 
+    fileprivate mutating func replaceItems(_ identifiers: [ItemIdentifierType], in section: SectionIdentifierType) {
+        if let index = indexOfSection(section) {
+            sections[index].items.removeAll()
+        } else {
+            appendSections([section])
+        }
+        appendItems(identifiers, toSection: section)
+    }
+
     fileprivate func sectionIdentifier(at index: Int) -> SectionIdentifierType? {
         sections.indices.contains(index) ? sections[index].identifier : nil
     }
@@ -200,6 +209,7 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
     private weak var collectionView: UICollectionView?
     private let cellProvider: CellProvider
     private var current = NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>()
+    private var sectionSnapshots: [SectionIdentifierType: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>] = [:]
 
     public init(collectionView: UICollectionView, cellProvider: @escaping CellProvider) {
         self.collectionView = collectionView
@@ -219,14 +229,63 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
         animatingDifferences: Bool = true,
         completion: (() -> Void)? = nil
     ) {
+        let retained = sectionSnapshots.filter { section, tree in
+            snapshot.indexOfSection(section) != nil && snapshot.itemIdentifiers(inSection: section) == tree.visibleItems
+        }
+        update(snapshot, sectionSnapshots: retained, completion: completion)
+    }
+
+    public func snapshot(for section: SectionIdentifierType) -> NSDiffableDataSourceSectionSnapshot<ItemIdentifierType> {
+        if let snapshot = sectionSnapshots[section] { return snapshot }
+        var snapshot = NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>()
+        snapshot.append(current.itemIdentifiers(inSection: section))
+        return snapshot
+    }
+
+    public func apply(
+        _ snapshot: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>,
+        to section: SectionIdentifierType,
+        animatingDifferences: Bool = true,
+        completion: (() -> Void)? = nil
+    ) {
+        var next = current
+        next.replaceItems(snapshot.visibleItems, in: section)
+        var trees = sectionSnapshots
+        trees[section] = snapshot
+        update(next, sectionSnapshots: trees, completion: completion)
+    }
+
+    public func apply(
+        _ snapshot: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>,
+        to section: SectionIdentifierType,
+        animatingDifferences: Bool = true
+    ) async {
+        apply(snapshot, to: section, animatingDifferences: animatingDifferences, completion: nil)
+    }
+
+    private func update(
+        _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
+        sectionSnapshots: [SectionIdentifierType: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>],
+        completion: (() -> Void)?
+    ) {
+        if !sectionSnapshots.isEmpty {
+            var identifiers = Set<ItemIdentifierType>()
+            for section in snapshot.sectionIdentifiers {
+                for item in sectionSnapshots[section]?.items ?? snapshot.itemIdentifiers(inSection: section) {
+                    precondition(identifiers.insert(item).inserted, "Item identifiers must be unique across all sections.")
+                }
+            }
+        }
+
         let selection = collectionView?.indexPathsForSelectedItems?.first.flatMap { current.itemIdentifier(at: $0) }
         current = snapshot
+        self.sectionSnapshots = sectionSnapshots
         if let collectionView, collectionView.dataSource === self {
             collectionView.reloadData()
+            collectionView.layoutIfNeeded()
             if let selection, let path = snapshot.indexPath(for: selection) {
                 collectionView.selectItem(at: path, animated: false, scrollPosition: [])
             }
-            collectionView.layoutIfNeeded()
         }
         completion?()
     }
