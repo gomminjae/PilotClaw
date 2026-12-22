@@ -18,9 +18,11 @@ mod cli {
     mod apple_host_macros;
     #[cfg(target_os = "macos")]
     mod asset_catalog;
+    mod distribution;
     #[cfg(target_os = "macos")]
     mod xcode;
 
+    use distribution::swift_command;
     use pilotclaw_engine::{Scene, raster};
     use pilotclaw_layout::text::FontResources;
     use serde::{Deserialize, Serialize};
@@ -41,7 +43,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/>] [--no-open]\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
@@ -302,8 +304,29 @@ finally:
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
         }
+        if operation == "--version" {
+            println!("inlay {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        if operation == "setup" {
+            if arguments.next().is_some() {
+                return Err(USAGE.into());
+            }
+            distribution::setup()?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if operation == "package" {
+            let output = arguments
+                .next()
+                .ok_or("Usage: inlay package <output directory>")?;
+            if arguments.next().is_some() {
+                return Err("Usage: inlay package <output directory>".into());
+            }
+            distribution::package(Path::new(&output))?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if operation == "studio" {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/preview_studio.py");
+            let script = distribution::workspace()?.join("scripts/preview_studio.py");
             let status = Command::new("python3")
                 .arg(script)
                 .arg(env::current_exe()?)
@@ -387,9 +410,7 @@ finally:
                     .retain(|module| module.name != "Kingfisher");
             }
             phase = "swift-build";
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .canonicalize()?;
+            let workspace = distribution::workspace()?;
             let app = build_guest(&workspace, &scratch.0, &sources, static_kingfisher)?;
             phase = "first-screen";
             let mut images = stage_assets(&sources, &scratch.0)?;
@@ -648,7 +669,7 @@ finally:
         }
 
         let (root, entries, exclude, target_name) = if input.join("Package.swift").is_file() {
-            let output = Command::new("swift")
+            let output = swift_command("swift")
                 .args(["package", "--package-path"])
                 .arg(input)
                 .arg("dump-package")
@@ -882,18 +903,26 @@ finally:
         build(&manifest, &target)
     }
 
-    fn build_guest(
-        workspace: &Path,
-        scratch: &Path,
-        sources: &Sources,
-        static_kingfisher: bool,
-    ) -> Result<PathBuf> {
-        let swift_scratch = Scratch::in_directory(scratch)?;
-        let package = &swift_scratch.0;
-        #[cfg(target_os = "macos")]
-        let host_executables =
-            xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
-        let layout = package.join("libpilotclaw_engine.a");
+    fn swift_open_ui(workspace: &Path) -> Result<PathBuf> {
+        let prebuilt = workspace.join("prebuilt");
+        if prebuilt.is_dir() {
+            return Ok(prebuilt.join("SwiftOpenUI"));
+        }
+        let path = checked(
+            Command::new("python3")
+                .arg(workspace.join("scripts/prepare_swift_open_ui.py"))
+                .output()?,
+            "Preparing PilotClaw's SwiftOpenUI dependency",
+        )?;
+        Ok(PathBuf::from(path.trim_end_matches('\n')))
+    }
+
+    fn build_guest_layout(workspace: &Path, layout: &Path) -> Result<()> {
+        let prebuilt = workspace.join("prebuilt");
+        if prebuilt.is_dir() {
+            fs::copy(prebuilt.join("libpilotclaw_engine.a"), layout)?;
+            return Ok(());
+        }
         with_wasm_target(workspace, "wasm32-wasip1", |manifest, target| {
             checked(
                 cargo_command()
@@ -914,10 +943,25 @@ finally:
             )?;
             fs::copy(
                 target.join("wasm32-wasip1/release/libpilotclaw_engine.a"),
-                &layout,
+                layout,
             )?;
             Ok(())
-        })?;
+        })
+    }
+
+    fn build_guest(
+        workspace: &Path,
+        scratch: &Path,
+        sources: &Sources,
+        static_kingfisher: bool,
+    ) -> Result<PathBuf> {
+        let swift_scratch = Scratch::in_directory(scratch)?;
+        let package = &swift_scratch.0;
+        #[cfg(target_os = "macos")]
+        let host_executables =
+            xcode::build_host_tools(&sources.root, package, &sources.host_tools)?;
+        let layout = package.join("libpilotclaw_engine.a");
+        build_guest_layout(workspace, &layout)?;
         let mut modules = sources
             .libraries
             .iter()
@@ -1045,20 +1089,12 @@ let package = Package(
             ),
         )?;
 
-        let swift_open_ui = checked(
-            Command::new("python3")
-                .arg(workspace.join("scripts/prepare_swift_open_ui.py"))
-                .output()?,
-            "Preparing PilotClaw's SwiftOpenUI dependency",
-        )?;
+        let swift_open_ui = swift_open_ui(workspace)?;
         let swift_build = || {
-            let mut command = Command::new("swift");
+            let mut command = swift_command("swift");
             command
                 .env("TMPDIR", package)
-                .env(
-                    "PILOTCLAW_SWIFTOPENUI_PATH",
-                    swift_open_ui.trim_end_matches('\n'),
-                )
+                .env("PILOTCLAW_SWIFTOPENUI_PATH", &swift_open_ui)
                 .args(["build", "--package-path"])
                 .arg(package)
                 .arg("--scratch-path")
@@ -1291,6 +1327,63 @@ let package = Package(
         }
     }
 
+    fn build_browser_renderer(workspace: &Path, assets: &Path) -> Result<()> {
+        let prebuilt = workspace.join("prebuilt");
+        if prebuilt.is_dir() {
+            return copy_tree(&prebuilt.join("browser"), assets);
+        }
+        with_wasm_target(workspace, "wasm32-unknown-unknown", |manifest, target| {
+            checked(
+                cargo_command()
+                    .args(["build", "--lib", "--locked", "--manifest-path"])
+                    .arg(manifest)
+                    .arg("--target-dir")
+                    .arg(target)
+                    .args(["--target", "wasm32-unknown-unknown", "--release"])
+                    .output()?,
+                "Building the Rust renderer",
+            )?;
+            checked(
+                Command::new("wasm-bindgen")
+                    .args(["--target", "web", "--out-dir"])
+                    .arg(assets)
+                    .arg(target.join("wasm32-unknown-unknown/release/pilotclaw_engine.wasm"))
+                    .output()?,
+                "Generating browser bindings",
+            )?;
+            Ok(())
+        })
+    }
+
+    fn build_browser_wasi(workspace: &Path, scratch: &Path, destination: &Path) -> Result<()> {
+        let prebuilt = workspace.join("prebuilt");
+        if prebuilt.is_dir() {
+            return copy_tree(&prebuilt.join("wasi"), destination);
+        }
+        let wasi_package = scratch.join("wasi");
+        fs::create_dir(&wasi_package)?;
+        for file in ["package.json", "package-lock.json"] {
+            fs::copy(
+                workspace.join("examples/swift-counter").join(file),
+                wasi_package.join(file),
+            )?;
+        }
+        checked(
+            Command::new("npm")
+                .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+                .env("TMPDIR", &wasi_package)
+                .current_dir(&wasi_package)
+                .output()?,
+            "Installing the browser WASI adapter",
+        )?;
+        let adapter = wasi_package.join("node_modules/@bjorn3/browser_wasi_shim");
+        copy_tree(&adapter.join("dist"), destination)?;
+        for name in ["LICENSE-APACHE", "LICENSE-MIT"] {
+            fs::copy(adapter.join(name), destination.join(name))?;
+        }
+        Ok(())
+    }
+
     fn build_browser_assets(
         workspace: &Path,
         preview: &Path,
@@ -1310,48 +1403,8 @@ let package = Package(
         ] {
             fs::copy(engine.join("assets").join(notice), assets.join(notice))?;
         }
-        with_wasm_target(workspace, "wasm32-unknown-unknown", |manifest, target| {
-            checked(
-                cargo_command()
-                    .args(["build", "--lib", "--locked", "--manifest-path"])
-                    .arg(manifest)
-                    .arg("--target-dir")
-                    .arg(target)
-                    .args(["--target", "wasm32-unknown-unknown", "--release"])
-                    .output()?,
-                "Building the Rust renderer",
-            )?;
-            checked(
-                Command::new("wasm-bindgen")
-                    .args(["--target", "web", "--out-dir"])
-                    .arg(&assets)
-                    .arg(target.join("wasm32-unknown-unknown/release/pilotclaw_engine.wasm"))
-                    .output()?,
-                "Generating browser bindings",
-            )?;
-            Ok(())
-        })?;
-
-        let wasi_package = scratch.join("wasi");
-        fs::create_dir(&wasi_package)?;
-        for file in ["package.json", "package-lock.json"] {
-            fs::copy(
-                workspace.join("examples/swift-counter").join(file),
-                wasi_package.join(file),
-            )?;
-        }
-        checked(
-            Command::new("npm")
-                .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
-                .env("TMPDIR", &wasi_package)
-                .current_dir(&wasi_package)
-                .output()?,
-            "Installing the browser WASI adapter",
-        )?;
-        copy_tree(
-            &wasi_package.join("node_modules/@bjorn3/browser_wasi_shim/dist"),
-            &ios.join("wasi"),
-        )?;
+        build_browser_renderer(workspace, &assets)?;
+        build_browser_wasi(workspace, scratch, &ios.join("wasi"))?;
         copy_tree(&scratch.join(APP_BUNDLE), &ios.join(APP_BUNDLE))?;
         for path in images
             .iter()

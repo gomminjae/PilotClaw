@@ -209,8 +209,7 @@ fn stage_pdf(
 ) -> Result<raster::Raster> {
     if renderer.is_none() {
         let binary = scratch.join("rasterize-catalog-pdf");
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ios/Tools/RasterizeCatalogPDF.swift");
+        let script = super::distribution::workspace()?.join("ios/Tools/RasterizeCatalogPDF.swift");
         checked(
             Command::new("/usr/bin/xcrun")
                 .args(["--sdk", "macosx", "swiftc", "-O"])
