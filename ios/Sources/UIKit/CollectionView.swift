@@ -284,7 +284,10 @@ open class UICollectionView: UIScrollView {
         if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
     }
 
-    private var geometry: CollectionGeometry? {
+    private var geometry: (any CollectionLayoutGeometry)? {
+        if let compositional = layout as? UICollectionViewCompositionalLayout {
+            return compositional.geometry(counts: sections, viewport: bounds.size)
+        }
         guard let flow = layout as? UICollectionViewFlowLayout else { return nil }
         return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size)
     }
@@ -298,10 +301,25 @@ open class UICollectionView: UIScrollView {
     }
 }
 
-private extension UICollectionViewFlowLayout.ScrollDirection {
+protocol CollectionLayoutGeometry {
+    var axis: UICollectionViewFlowLayout.ScrollDirection { get }
+    var contentSize: CGSize { get }
+    func frame(for path: IndexPath) -> CGRect?
+    func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
+}
+
+extension CollectionLayoutGeometry {
+    func offset(at value: CGFloat, viewport: CGSize) -> CGPoint {
+        let maximum = max(0, axis.primary(contentSize) - axis.primary(viewport))
+        return axis.point(primary: min(max(0, value), maximum), cross: 0)
+    }
+}
+
+extension UICollectionViewFlowLayout.ScrollDirection {
     func primary(_ size: CGSize) -> CGFloat { self == .vertical ? size.height : size.width }
     func primary(_ point: CGPoint) -> CGFloat { self == .vertical ? point.y : point.x }
     func cross(_ size: CGSize) -> CGFloat { self == .vertical ? size.width : size.height }
+    func cross(_ point: CGPoint) -> CGFloat { self == .vertical ? point.x : point.y }
     func point(primary: CGFloat, cross: CGFloat) -> CGPoint {
         self == .vertical ? CGPoint(x: cross, y: primary) : CGPoint(x: primary, y: cross)
     }
@@ -310,7 +328,7 @@ private extension UICollectionViewFlowLayout.ScrollDirection {
     }
 }
 
-private struct CollectionGeometry {
+private struct CollectionGeometry: CollectionLayoutGeometry {
     private struct Section {
         let count: Int
         let start: CGFloat
@@ -360,11 +378,6 @@ private struct CollectionGeometry {
         self.itemStride = width + gap
         self.crossInset = crossInset
         self.sections = sectionsAndEnd.sections
-    }
-
-    func offset(at value: CGFloat, viewport: CGSize) -> CGPoint {
-        let maximum = max(0, axis.primary(contentSize) - axis.primary(viewport))
-        return axis.point(primary: min(max(0, value), maximum), cross: 0)
     }
 
     func frame(for path: IndexPath) -> CGRect? {
