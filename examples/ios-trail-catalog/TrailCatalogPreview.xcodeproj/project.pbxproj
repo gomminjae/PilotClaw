@@ -1,0 +1,94 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A10000000000000000000001 /* TrailCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001; };
+		A10000000000000000000002 /* TrailCatalogPreviewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002; };
+		A10000000000000000000003 /* Trails.json in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003; };
+		A10000000000000000000004 /* TrailArt.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004; };
+
+		A20000000000000000000001 /* TrailCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrailCatalog.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* TrailCatalogPreviewApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrailCatalogPreviewApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* Trails.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Trails.json; sourceTree = "<group>"; };
+		A20000000000000000000004 /* TrailArt.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = TrailArt.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000005 /* TrailCatalogPreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TrailCatalogPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		A30000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A10000000000000000000001, A10000000000000000000002);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A10000000000000000000003, A10000000000000000000004);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A40000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* TrailCatalog.swift */,
+				A20000000000000000000002 /* TrailCatalogPreviewApp.swift */,
+				A20000000000000000000003 /* Trails.json */,
+				A20000000000000000000004 /* TrailArt.xcassets */,
+				A40000000000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (A20000000000000000000005 /* TrailCatalogPreview.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		A50000000000000000000001 /* TrailCatalogPreview */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000002;
+			buildPhases = (A30000000000000000000001 /* Sources */, A30000000000000000000002 /* Resources */);
+			buildRules = ();
+			dependencies = ();
+			name = TrailCatalogPreview;
+			productName = TrailCatalogPreview;
+			productReference = A20000000000000000000005 /* TrailCatalogPreview.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A60000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = A80000000000000000000001;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A40000000000000000000001;
+			productRefGroup = A40000000000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A50000000000000000000001 /* TrailCatalogPreview */);
+		};
+
+		A70000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };
+		A70000000000000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.pilotclaw.TrailCatalogPreview;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A80000000000000000000001 /* Project configurations */ = {isa = XCConfigurationList; buildConfigurations = (A70000000000000000000001 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A80000000000000000000002 /* Target configurations */ = {isa = XCConfigurationList; buildConfigurations = (A70000000000000000000002 /* Debug */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+	};
+	rootObject = A60000000000000000000001 /* Project object */;
+}

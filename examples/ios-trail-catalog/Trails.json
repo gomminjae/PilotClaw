@@ -1,0 +1,86 @@
+[
+  {
+    "id": "willow-bend",
+    "name": "Willow Bend",
+    "distance": "1.4 km · Easy",
+    "description": "Follow the river past a stand of willows to a quiet gravel bank.",
+    "illustration": "River"
+  },
+  {
+    "id": "golden-field",
+    "name": "Golden Field",
+    "distance": "2.1 km · Easy",
+    "description": "A mown path crosses an open meadow and loops back along a hedgerow.",
+    "illustration": "Meadow"
+  },
+  {
+    "id": "stone-saddle",
+    "name": "Stone Saddle",
+    "distance": "5.2 km · Moderate",
+    "description": "Climb old stone steps to a low pass between two rounded peaks.",
+    "illustration": "Ridge"
+  },
+  {
+    "id": "otter-pool",
+    "name": "Otter Pool",
+    "distance": "2.7 km · Easy",
+    "description": "The shaded river path opens onto a bend with a deep, still pool.",
+    "illustration": "River"
+  },
+  {
+    "id": "clover-loop",
+    "name": "Clover Loop",
+    "distance": "1.8 km · Easy",
+    "description": "Take the short loop around the field for a view across the valley.",
+    "illustration": "Meadow"
+  },
+  {
+    "id": "north-bluff",
+    "name": "North Bluff",
+    "distance": "4.5 km · Moderate",
+    "description": "Open switchbacks lead to a rocky bluff above the river.",
+    "illustration": "Ridge"
+  },
+  {
+    "id": "ferry-crossing",
+    "name": "Ferry Crossing",
+    "distance": "3.6 km · Easy",
+    "description": "Walk the floodplain to the stone landing of a former ferry.",
+    "illustration": "River"
+  },
+  {
+    "id": "juniper-ridge",
+    "name": "Juniper Ridge",
+    "distance": "6.4 km · Moderate",
+    "description": "A steady climb through junipers leads to a broad overlook.",
+    "illustration": "Ridge"
+  },
+  {
+    "id": "larkspur-meadow",
+    "name": "Larkspur Meadow",
+    "distance": "2.9 km · Easy",
+    "description": "Follow the meadow edge where larkspurs flower in early summer.",
+    "illustration": "Meadow"
+  },
+  {
+    "id": "heron-creek",
+    "name": "Heron Creek",
+    "distance": "3.2 km · Easy",
+    "description": "Cross two footbridges beside reeds and shallow riffles.",
+    "illustration": "River"
+  },
+  {
+    "id": "pinyon-pass",
+    "name": "Pinyon Pass",
+    "distance": "7.1 km · Strenuous",
+    "description": "A narrow trail climbs through pinyons before reaching the pass.",
+    "illustration": "Ridge"
+  },
+  {
+    "id": "south-pasture",
+    "name": "South Pasture",
+    "distance": "2.4 km · Easy",
+    "description": "The path follows a fence line to an open hill with a bench.",
+    "illustration": "Meadow"
+  }
+]
