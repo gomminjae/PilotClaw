@@ -304,6 +304,7 @@ private struct WindowSnapshot {
 
     mutating func collect(
         _ view: UIView, at origin: CGPoint, enabled: Bool, depth: Int = 0,
+        swipeRow: TableSwipeRow? = nil,
         into elements: inout [PositionedElement]
     ) throws {
         guard depth < 64 else { throw PreviewFailure("UIKit view hierarchy exceeds 64 levels.") }
@@ -316,12 +317,17 @@ private struct WindowSnapshot {
         }
         let shape = ShapeSpec(radius: max(0, view.layer.cornerRadius), continuous: view.layer.cornerCurve == .continuous)
         let recognizers = enabled ? view.previewGestureRecognizers.filter(\.isEnabled) : []
-        if view.clipsToBounds || !recognizers.isEmpty {
+        if view.clipsToBounds || !recognizers.isEmpty || swipeRow != nil {
             guard !frame.isEmpty else { return }
             var children: [PositionedElement] = []
             try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
                                 enabled: enabled, depth: depth, into: &children)
             var content = Element.positioned(width: frame.width, height: frame.height, children: children)
+            if let swipeRow, let cell = view as? UITableViewCell, let table = cell.superview as? UITableView,
+               let scrollID = table.previewScrollID {
+                content = try table.previewRowSwipes.render(swipeRow, cell: cell, scrollID: scrollID,
+                                                          size: frame.size, content: content, controls: &controls)
+            }
             for recognizer in recognizers.reversed() {
                 guard let spec = try recognizer.previewSpec() else { continue }
                 try validatePreviewGesture(spec)
@@ -386,10 +392,17 @@ private struct WindowSnapshot {
                 elements.append(PositionedElement(frame: frame, element: element))
             }
         }
+        let swipeRows: [ObjectIdentifier: TableSwipeRow]
+        if enabled, !frame.isEmpty, let table = view as? UITableView {
+            swipeRows = table.previewRowSwipes.rows(in: table)
+        } else {
+            swipeRows = [:]
+        }
         let scrollView = view as? UIScrollView
-        let refresh = scrollView?.visibleRefreshControl
-        if let scroll = scrollView, scroll.isScrollEnabled, enabled, !frame.isEmpty,
-           refresh != nil || scroll.contentSize.width > frame.width || scroll.contentSize.height > frame.height {
+        let refresh = scrollView.flatMap { $0.isScrollEnabled ? $0.visibleRefreshControl : nil }
+        if let scroll = scrollView, enabled, !frame.isEmpty,
+           !swipeRows.isEmpty || (scroll.isScrollEnabled &&
+                                  (refresh != nil || scroll.contentSize.width > frame.width || scroll.contentSize.height > frame.height)) {
             let size = scroll.contentSize
             guard size.width.isFinite, size.height.isFinite else {
                 throw PreviewFailure("UIScrollView contentSize must be finite.")
@@ -403,14 +416,17 @@ private struct WindowSnapshot {
             }
             var children: [PositionedElement] = []
             for child in view.subviews {
-                try collect(child, at: .zero, enabled: enabled, depth: depth + 1, into: &children)
+                try collect(child, at: .zero, enabled: enabled, depth: depth + 1,
+                            swipeRow: swipeRows[ObjectIdentifier(child)], into: &children)
             }
             let content = Element.positioned(width: max(frame.width, size.width),
                                              height: max(frame.height, size.height), children: children)
+            let canSwipe = !swipeRows.isEmpty
             let canPull = refresh.map { $0.isEnabled && $0.isUserInteractionEnabled && !$0.isRefreshing } ?? false
-            let gestures = canPull ? ListGestures(swipe: false, refresh: true) : nil
+            let gestures = canSwipe || canPull ? ListGestures(swipe: canSwipe, refresh: canPull) : nil
             var surface = Element.scroll(id: id, axis: axis, position: scroll.previewScrollPosition,
-                                         listGestures: gestures, child: content)
+                                         listGestures: gestures, scrollEnabled: scroll.isScrollEnabled ? nil : false,
+                                         child: content)
             if let refresh {
                 surface = refresh.previewPull.surface(above: surface, refreshing: refresh.isRefreshing)
                 if canPull {

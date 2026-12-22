@@ -90,6 +90,8 @@ export default defineConfig({
     previewProject("uikit-scroll", 8117, { exported: true }),
     previewProject("uikit-table-view", 8971),
     previewProject("uikit-table-view", 8972, { exported: true }),
+    previewProject("uikit-table-swipe-actions", 9005),
+    previewProject("uikit-table-swipe-actions", 9006, { exported: true }),
     previewProject("uikit-collection-view", 8973),
     previewProject("uikit-collection-view", 8974, { exported: true }),
     previewProject("uikit-compositional-layout", 8981),
