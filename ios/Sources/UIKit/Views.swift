@@ -194,6 +194,33 @@ open class UIView: UIResponder {
     open var window: UIWindow? { (self as? UIWindow) ?? superview?.window }
     public private(set) var subviews: [UIView] = []
     var previewGestureRecognizers: [UIGestureRecognizer] = []
+    private var installedInteractions: [any UIInteraction] = []
+    open var interactions: [any UIInteraction] {
+        get { installedInteractions }
+        set {
+            for interaction in installedInteractions where !newValue.contains(where: { $0 === interaction }) {
+                removeInteraction(interaction)
+            }
+            for interaction in newValue { addInteraction(interaction) }
+        }
+    }
+
+    open func addInteraction(_ interaction: any UIInteraction) {
+        guard !installedInteractions.contains(where: { $0 === interaction }) else { return }
+        interaction.view?.removeInteraction(interaction)
+        interaction.willMove(to: self)
+        installedInteractions.append(interaction)
+        interaction.didMove(to: self)
+        setNeedsLayout()
+    }
+
+    open func removeInteraction(_ interaction: any UIInteraction) {
+        guard let index = installedInteractions.firstIndex(where: { $0 === interaction }) else { return }
+        installedInteractions.remove(at: index)
+        interaction.willMove(to: nil)
+        interaction.didMove(to: nil)
+        setNeedsLayout()
+    }
     private var boundsOrigin = CGPoint.zero
     private(set) var needsLayout = true
     private var isPerformingLayout = false

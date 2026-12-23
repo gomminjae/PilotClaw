@@ -111,6 +111,8 @@ export default defineConfig({
     previewProject("uikit-list-reconfigure", 9024, { exported: true }),
     previewProject("uikit-list-reordering", 9029),
     previewProject("uikit-list-reordering", 9030, { exported: true }),
+    previewProject("uikit-view-drop", 9031),
+    previewProject("uikit-view-drop", 9032, { exported: true }),
     previewProject("uikit-orthogonal-sections", 8996),
     previewProject("uikit-orthogonal-sections", 8997, { exported: true }),
     previewProject("uikit-table-sections", 8988),

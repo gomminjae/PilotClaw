@@ -290,15 +290,19 @@ extension UIView {
     ) throws -> (Element, [UInt32: Control]) {
         invalidatePreviewMeasurements()
         try layoutHierarchy()
-        var snapshot = WindowSnapshot(excludedViews: excluding)
+        var snapshot = WindowSnapshot(root: self, excludedViews: excluding)
         var elements: [PositionedElement] = []
         try snapshot.collect(self, at: origin, enabled: enabled, into: &elements)
+        if UIDragInteraction.validateSource(in: self, controls: snapshot.controls) {
+            return try previewTree(size: size, enabled: enabled, origin: origin, excluding: excluding)
+        }
         return (.positioned(width: size.width, height: size.height, children: elements), snapshot.controls)
     }
 }
 
 @MainActor
 private struct WindowSnapshot {
+    let root: UIView
     let excludedViews: Set<ObjectIdentifier>
     var controls: [UInt32: Control] = [:]
 
@@ -317,8 +321,10 @@ private struct WindowSnapshot {
         }
         let shape = ShapeSpec(radius: max(0, view.layer.cornerRadius), continuous: view.layer.cornerCurve == .continuous)
         let recognizers = enabled ? view.previewGestureRecognizers.filter(\.isEnabled) : []
+        let drag = enabled ? view.interactions.compactMap { $0 as? UIDragInteraction }.first { $0.isEnabled } : nil
         let listMotion = (view as? UITableView)?.listMotion ?? (view as? UICollectionView)?.listMotion
-        if view.clipsToBounds || !recognizers.isEmpty || swipeRow != nil || view.previewListTransitionID != nil || listMotion != nil {
+        if view.clipsToBounds || !recognizers.isEmpty || drag != nil || swipeRow != nil ||
+           view.previewListTransitionID != nil || listMotion != nil {
             guard !frame.isEmpty else { return }
             var children: [PositionedElement] = []
             try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
@@ -337,6 +343,15 @@ private struct WindowSnapshot {
                 controls[id] = .gesture { [weak recognizer] event in recognizer?.receive(event) }
                 let priority: GesturePriority = recognizer.cancelsTouchesInView ? .high : .passive
                 content = .gesture(id: id, spec: spec, priority: priority, child: content)
+            }
+            if let drag {
+                controls[drag.previewDragID] = .gesture { [weak drag, weak root, excludedViews] event in
+                    guard let root else { return }
+                    drag?.receive(event, in: root, excluding: excludedViews)
+                }
+                let spec = GestureSpec.longPress(minimumDuration: 0.35, maximumDistance: 10,
+                                                 reportsPressing: true, reportsMovement: true)
+                content = .gesture(id: drag.previewDragID, spec: spec, priority: .high, child: content)
             }
             if view.clipsToBounds { content = .clip(spec: shape, child: content) }
             if let id = view.previewListTransitionID {
