@@ -212,7 +212,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       return;
     }
     for (const candidate of sequence.candidates) {
-      if (candidate.recognized && (candidate.spec.drag || candidate.spec.pullToRefresh)) {
+      if (candidate.recognized && (candidate.spec.drag || candidate.spec.pullToRefresh || candidate.spec.longPress?.reportsMovement)) {
         send(candidate, "changed", sequence.start, sequence.current, sequence.velocity);
       }
     }
@@ -288,7 +288,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
       }
     }
     if (!sequence.pair && !sequence.candidates.some(({ recognized, spec }) =>
-      recognized && (spec.drag || listGesture(spec)))) return;
+      recognized && (spec.drag || listGesture(spec) || spec.longPress?.reportsMovement))) return;
     event.preventDefault();
     sequence.pending = true;
     sequence.frame ??= requestAnimationFrame(() => sendPending(sequence));

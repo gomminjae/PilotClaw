@@ -384,7 +384,7 @@ package enum GestureSpec: Encodable {
     case swipe(directions: UInt8)
     case rowSwipe(scrollID: UInt32, left: Bool, right: Bool)
     case pullToRefresh(scrollID: UInt32)
-    case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool)
+    case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool, reportsMovement: Bool? = nil)
     case magnify(minimumScaleDelta: Double)
     case rotate(minimumAngleDelta: Double)
 
@@ -395,7 +395,7 @@ package enum GestureSpec: Encodable {
         case .tap(let count): return count > 0 && count <= Int(Int32.max)
         case .swipe(let directions): return (1...15).contains(directions)
         case .rowSwipe, .pullToRefresh: return true
-        case .longPress(let duration, let distance, _): return nonnegative(duration) && nonnegative(distance)
+        case .longPress(let duration, let distance, _, _): return nonnegative(duration) && nonnegative(distance)
         case .magnify(let delta), .rotate(let delta): return nonnegative(delta)
         }
     }

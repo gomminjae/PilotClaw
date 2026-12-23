@@ -354,7 +354,8 @@ private struct WindowSnapshot {
         into elements: inout [PositionedElement]
     ) throws {
         if !frame.isEmpty {
-            if let color = view.backgroundColor, color.rgbaComponents.w != 0 {
+            let color = view.backgroundColor ?? (view.previewIsMoving ? .systemBackground : nil)
+            if let color, color.rgbaComponents.w != 0 {
                 let id = Self.id(for: &view.previewBackgroundID)
                 let fill = view.layer.cornerRadius > 0
                     ? Element.shape(id: id, spec: shape, rgba: color.rgba, stroke: nil)

@@ -131,6 +131,8 @@ enum GestureSpec {
         minimum_duration: f64,
         maximum_distance: f64,
         reports_pressing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reports_movement: Option<bool>,
     },
     Magnify {
         minimum_scale_delta: f64,

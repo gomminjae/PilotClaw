@@ -36,7 +36,8 @@ open class UIGestureRecognizer {
         guard let view else { return CGPoint(x: event.x, y: event.y) }
         let source = self.view?.previewWindowOrigin ?? .zero
         let target = view.previewWindowOrigin
-        return CGPoint(x: event.location.x + source.x - target.x, y: event.location.y + source.y - target.y)
+        return CGPoint(x: event.location.x + source.x - target.x + view.bounds.minX,
+                       y: event.location.y + source.y - target.y + view.bounds.minY)
     }
 
     func previewSpec() throws -> GestureSpec? { nil }
@@ -86,7 +87,8 @@ open class UILongPressGestureRecognizer: UIGestureRecognizer {
         guard numberOfTapsRequired == 0, numberOfTouchesRequired == 1 else {
             throw PreviewFailure("UILongPressGestureRecognizer requires one touch and zero preceding taps.")
         }
-        return .longPress(minimumDuration: minimumPressDuration, maximumDistance: allowableMovement, reportsPressing: true)
+        return .longPress(minimumDuration: minimumPressDuration, maximumDistance: allowableMovement,
+                          reportsPressing: true, reportsMovement: true)
     }
 }
 
@@ -181,7 +183,7 @@ open class UISwipeGestureRecognizer: UIGestureRecognizer {
 }
 
 extension UIView {
-    fileprivate var previewWindowOrigin: CGPoint {
+    var previewWindowOrigin: CGPoint {
         guard let superview else { return .zero }
         let parent = superview.previewWindowOrigin
         return CGPoint(x: parent.x + frame.minX - superview.bounds.minX,

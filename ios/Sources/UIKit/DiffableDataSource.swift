@@ -300,6 +300,12 @@ open class UITableViewDiffableDataSource<SectionIdentifierType: Hashable & Senda
 
     open func numberOfSections(in tableView: UITableView) -> Int { current.numberOfSections }
 
+    open func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool { false }
+
+    open func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        tableView.declinedPreviewMove = true
+    }
+
     open func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         current.itemCount(at: section)
     }
@@ -313,17 +319,44 @@ open class UITableViewDiffableDataSource<SectionIdentifierType: Hashable & Senda
     }
 }
 
+public struct NSDiffableDataSourceSectionTransaction<SectionIdentifierType: Hashable & Sendable, ItemIdentifierType: Hashable & Sendable>: Sendable {
+    public let sectionIdentifier: SectionIdentifierType
+    public let initialSnapshot: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>
+    public let finalSnapshot: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>
+    public var difference: CollectionDifference<ItemIdentifierType> {
+        finalSnapshot.items.difference(from: initialSnapshot.items).inferringMoves()
+    }
+}
+
+public struct NSDiffableDataSourceTransaction<SectionIdentifierType: Hashable & Sendable, ItemIdentifierType: Hashable & Sendable>: Sendable {
+    public let initialSnapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>
+    public let finalSnapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>
+    public let sectionTransactions: [NSDiffableDataSourceSectionTransaction<SectionIdentifierType, ItemIdentifierType>]
+    public var difference: CollectionDifference<ItemIdentifierType> {
+        finalSnapshot.itemIdentifiers.difference(from: initialSnapshot.itemIdentifiers).inferringMoves()
+    }
+}
+
 @MainActor
 open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & Sendable, ItemIdentifierType: Hashable & Sendable>: NSObject, UICollectionViewDataSource {
     public typealias CellProvider = (_ collectionView: UICollectionView, _ indexPath: IndexPath, _ itemIdentifier: ItemIdentifierType) -> UICollectionViewCell?
     public typealias SupplementaryViewProvider = (UICollectionView, String, IndexPath) -> UICollectionReusableView?
 
+    public struct ReorderingHandlers {
+        public var canReorderItem: ((ItemIdentifierType) -> Bool)?
+        public var willReorder: ((NSDiffableDataSourceTransaction<SectionIdentifierType, ItemIdentifierType>) -> Void)?
+        public var didReorder: ((NSDiffableDataSourceTransaction<SectionIdentifierType, ItemIdentifierType>) -> Void)?
+        public init() {}
+    }
+
+    public var reorderingHandlers = ReorderingHandlers()
     open var supplementaryViewProvider: SupplementaryViewProvider?
 
     private weak var collectionView: UICollectionView?
     private let cellProvider: CellProvider
     private var current = NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>()
     private var sectionSnapshots: [SectionIdentifierType: NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>] = [:]
+    private var snapshotRevision: UInt = 0
 
     public init(collectionView: UICollectionView, cellProvider: @escaping CellProvider) {
         self.collectionView = collectionView
@@ -397,6 +430,7 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
         let previous = current
         current = snapshot.withoutUpdateMarkers
         self.sectionSnapshots = sectionSnapshots
+        snapshotRevision &+= 1
         guard let collectionView, collectionView.dataSource === self else {
             completion?()
             return
@@ -437,6 +471,52 @@ open class UICollectionViewDiffableDataSource<SectionIdentifierType: Hashable & 
     }
 
     open func numberOfSections(in collectionView: UICollectionView) -> Int { current.numberOfSections }
+
+    open func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool {
+        guard let section = sectionIdentifier(for: indexPath.section), sectionSnapshots[section] == nil,
+              let item = itemIdentifier(for: indexPath), reorderingHandlers.didReorder != nil else { return false }
+        return reorderingHandlers.canReorderItem?(item) == true
+    }
+
+    open func collectionView(_ collectionView: UICollectionView, moveItemAt sourceIndexPath: IndexPath,
+                             to destinationIndexPath: IndexPath) {
+        let handlers = reorderingHandlers
+        let revision = snapshotRevision
+        guard collectionView.dataSource === self, let didReorder = handlers.didReorder,
+              let source = sectionIdentifier(for: sourceIndexPath.section), sectionSnapshots[source] == nil,
+              let destination = sectionIdentifier(for: destinationIndexPath.section), sectionSnapshots[destination] == nil,
+              let item = itemIdentifier(for: sourceIndexPath), handlers.canReorderItem?(item) == true,
+              snapshotRevision == revision, collectionView.dataSource === self else {
+            collectionView.declinedPreviewMove = true
+            return
+        }
+        var next = current
+        next.deleteItems([item])
+        let siblings = next.itemIdentifiers(inSection: destination)
+        if siblings.indices.contains(destinationIndexPath.item) {
+            next.insertItems([item], beforeItem: siblings[destinationIndexPath.item])
+        } else if destinationIndexPath.item == siblings.count {
+            next.appendItems([item], toSection: destination)
+        } else {
+            collectionView.declinedPreviewMove = true
+            return
+        }
+        let involved = source == destination ? [source] : [source, destination]
+        let changes = involved.map { section in
+            var final = NSDiffableDataSourceSectionSnapshot<ItemIdentifierType>()
+            final.append(next.itemIdentifiers(inSection: section))
+            return NSDiffableDataSourceSectionTransaction(sectionIdentifier: section,
+                                                          initialSnapshot: snapshot(for: section), finalSnapshot: final)
+        }
+        let transaction = NSDiffableDataSourceTransaction(initialSnapshot: current, finalSnapshot: next, sectionTransactions: changes)
+        handlers.willReorder?(transaction)
+        guard snapshotRevision == revision, collectionView.dataSource === self else {
+            collectionView.declinedPreviewMove = true
+            return
+        }
+        apply(next)
+        didReorder(transaction)
+    }
 
     open func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         current.itemCount(at: section)
