@@ -301,6 +301,7 @@ open class UITableView: UIScrollView {
     private var reusableCells: [UITableViewCell] = []
     private var displayedCells: [IndexPath: UITableViewCell] = [:]
     private let sectionBackgrounds = ListSectionBackgrounds()
+    private var reconfiguringRow: IndexPath?
     let previewRowSwipes = TableRowSwipes()
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
@@ -378,6 +379,9 @@ open class UITableView: UIScrollView {
     }
 
     open func dequeueReusableCell(withIdentifier identifier: String) -> UITableViewCell? {
+        if let path = reconfiguringRow, let cell = displayedCells[path], cell.reuseIdentifier == identifier {
+            return cell
+        }
         if let index = reusableCells.lastIndex(where: { $0.reuseIdentifier == identifier }) {
             let cell = reusableCells.remove(at: index)
             cell.prepareForReuse()
@@ -489,6 +493,10 @@ open class UITableView: UIScrollView {
         updateRows(.reload(indexPaths), animation: animation)
     }
 
+    open func reconfigureRows(at indexPaths: [IndexPath]) {
+        updateRows(.reconfigure(indexPaths), animation: .automatic)
+    }
+
     open func moveRow(at indexPath: IndexPath, to newIndexPath: IndexPath) {
         updateRows(.move(indexPath, newIndexPath), animation: .automatic)
     }
@@ -554,10 +562,28 @@ open class UITableView: UIScrollView {
         displayedAccessories = remapListEntries(displayedAccessories, by: accessoryPath)
         accessoryHeights = remapListEntries(accessoryHeights, by: accessoryPath)
         accessoryDescriptions = nil
+        for path in mapping.reconfiguredDestinations {
+            reconfigureVisibleRow(at: path, revision: revision)
+            guard revision == reloadRevision else { return false }
+        }
         let animates = listMotion.start(animated: animated)
         setNeedsLayout()
         layoutIfNeeded()
         return animates && reloadRevision == revision
+    }
+
+    private func reconfigureVisibleRow(at path: IndexPath, revision: UInt) {
+        guard let cell = displayedCells[path], let dataSource else {
+            measuredHeights[path] = nil
+            return
+        }
+        let previous = reconfiguringRow
+        reconfiguringRow = path
+        defer { reconfiguringRow = previous }
+        let updated = dataSource.tableView(self, cellForRowAt: path)
+        guard revision == reloadRevision else { return }
+        precondition(updated === cell, "Return the existing table cell when reconfiguring a row.")
+        cell.setNeedsLayout()
     }
 
     open func rectForRow(at indexPath: IndexPath) -> CGRect {

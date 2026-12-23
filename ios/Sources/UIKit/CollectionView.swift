@@ -267,6 +267,7 @@ open class UICollectionView: UIScrollView {
 
     private var layout: UICollectionViewLayout
     private var displayed: [IndexPath: UICollectionViewCell] = [:]
+    private var reconfiguringItem: IndexPath?
     private var reusable: [UICollectionViewCell] = []
     private var registered: [String: UICollectionViewCell.Type] = [:]
     private var supplementaryClasses: [String: [String: UICollectionReusableView.Type]] = [:]
@@ -353,6 +354,10 @@ open class UICollectionView: UIScrollView {
     open func dequeueReusableCell(withReuseIdentifier identifier: String, for indexPath: IndexPath) -> UICollectionViewCell {
         guard let type = registered[identifier] else {
             preconditionFailure("Register a UICollectionViewCell for \(identifier) before dequeuing it.")
+        }
+        if reconfiguringItem == indexPath, let cell = displayed[indexPath],
+           cell.reuseIdentifier == identifier, Swift.type(of: cell) == type {
+            return cell
         }
         if let index = reusable.lastIndex(where: { $0.reuseIdentifier == identifier && Swift.type(of: $0) == type }) {
             let cell = reusable.remove(at: index)
@@ -484,6 +489,10 @@ open class UICollectionView: UIScrollView {
     open func deleteItems(at indexPaths: [IndexPath]) { updateItems(.delete(indexPaths)) }
     open func reloadItems(at indexPaths: [IndexPath]) { updateItems(.reload(indexPaths)) }
 
+    open func reconfigureItems(at indexPaths: [IndexPath]) {
+        updateItems(.reconfigure(indexPaths))
+    }
+
     open func moveItem(at indexPath: IndexPath, to newIndexPath: IndexPath) {
         updateItems(.move(indexPath, newIndexPath))
     }
@@ -559,10 +568,28 @@ open class UICollectionView: UIScrollView {
             measuredSupplementarySizes.filter { displayedSupplementary[$0.key] != nil }, by: supplementaryPath)
         displayedSupplementary = remapListEntries(displayedSupplementary, by: supplementaryPath)
         displayedItemSupplementary = Set(itemKeys.compactMap(supplementaryPath))
+        for path in mapping.reconfiguredDestinations {
+            reconfigureVisibleItem(at: path, revision: revision)
+            guard revision == reloadRevision else { return false }
+        }
         let animates = listMotion.start(animated: animated)
         setNeedsLayout()
         layoutIfNeeded()
         return animates && reloadRevision == revision
+    }
+
+    private func reconfigureVisibleItem(at path: IndexPath, revision: UInt) {
+        guard let cell = displayed[path], let dataSource else {
+            measuredItemHeights[path] = nil
+            return
+        }
+        let previous = reconfiguringItem
+        reconfiguringItem = path
+        defer { reconfiguringItem = previous }
+        let updated = dataSource.collectionView(self, cellForItemAt: path)
+        guard revision == reloadRevision else { return }
+        precondition(updated === cell, "Return the existing collection cell when reconfiguring an item.")
+        cell.setNeedsLayout()
     }
 
     open func scrollToItem(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {
