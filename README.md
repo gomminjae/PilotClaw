@@ -8,7 +8,7 @@ Use Swift code, a public GitHub Swift file URL, or an Expo project from your com
 
 ![Inlay studio with Swift source on the left and a running trail card on the right](docs/images/inlay-studio.png)
 
-[Start the studio](#build-an-interactive-preview) · [Embed a preview](#embed-a-uikit-preview) · [Check app compatibility](#check-app-compatibility)
+[Try live demos](https://gomminjae.github.io/inlay/) · [Start the studio](#build-an-interactive-preview) · [Embed a preview](#embed-a-uikit-preview) · [Check app compatibility](#check-app-compatibility)
 
 ## Build an interactive preview
 
