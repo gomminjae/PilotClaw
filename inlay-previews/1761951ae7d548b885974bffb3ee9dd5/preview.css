@@ -1,0 +1,122 @@
+body {
+  background: #10141e;
+  color: #eef2ff;
+  font: 1rem system-ui, sans-serif;
+  margin: 0;
+}
+main {
+  box-sizing: border-box;
+  margin: 0 auto;
+  max-width: calc(var(--preview-width, 320px) + 48px);
+  padding: 24px;
+}
+.embedded main {
+  max-width: calc(var(--preview-width, 320px) + 16px);
+  padding: 8px;
+}
+h1 { font-size: 1.25rem; }
+#device { position: relative; }
+canvas {
+  background: #202838;
+  border-radius: 8px;
+  display: block;
+  height: auto;
+  width: 100%;
+}
+output:not([hidden]) {
+  display: block;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.embedded output { margin: 0; }
+button { margin-top: 12px; }
+#app-controls { inset: 0; overflow: clip; pointer-events: none; position: absolute; }
+#control-layer, .scroll-overlay { inset: 0; position: absolute; pointer-events: none; }
+.presentation-accessibility { inset: 0; position: absolute; pointer-events: none; }
+.scroll-viewport { overflow: hidden; position: absolute; scrollbar-width: none; }
+.scroll-viewport::-webkit-scrollbar { display: none; }
+.scroll-viewport[data-scroll-x] { overflow-x: auto; pointer-events: auto; }
+.scroll-viewport[data-scroll-y] { overflow-y: auto; pointer-events: auto; }
+.scroll-viewport:is([data-row-swipe], [data-pull-to-refresh]) { pointer-events: auto; }
+.scroll-viewport[data-row-swipe] { touch-action: pan-y pinch-zoom; }
+/* A downward finger pull at the top belongs to refresh. Allow finger-up scrolling. */
+.scroll-viewport[data-pull-at-top] { touch-action: pan-x pan-down pinch-zoom; }
+.scroll-viewport[data-row-swipe][data-pull-at-top] { touch-action: pan-down pinch-zoom; }
+.scroll-content { position: relative; }
+.scroll-viewport[data-hit-testing-disabled] { overflow: hidden; pointer-events: none; }
+.gesture-surface { pointer-events: auto; position: absolute; touch-action: none; }
+#device[data-drag-gestures] { touch-action: pan-x pan-y pinch-zoom; }
+#device[data-multitouch-gestures] { touch-action: pan-x pan-y; }
+.web-view { overflow: hidden; pointer-events: auto; position: absolute; }
+.web-view iframe { border: 0; display: block; transform-origin: top left; }
+#app-controls button, #app-controls input {
+  background: transparent;
+  border: 0;
+  box-sizing: border-box;
+  color: transparent;
+  font: inherit;
+  margin: 0;
+  pointer-events: auto;
+  position: absolute;
+}
+#app-controls button:enabled { cursor: pointer; }
+#app-controls :focus-visible { outline: 2px solid #eef2ff; outline-offset: -2px; }
+#app-controls input:is([type="text"], [type="password"]):focus {
+  background: #e4ebfb;
+  color: var(--input-ink, #0a101a);
+  font-size: 1.25rem;
+  padding: 0 8px;
+  text-align: center;
+}
+#app-controls input[type="range"] {
+  accent-color: #2587ff;
+  direction: ltr;
+  padding: 0;
+  touch-action: none;
+}
+#app-controls input[type="range"]:not([data-native-slider]) {
+  appearance: none;
+}
+#app-controls input[type="range"]:enabled { cursor: ew-resize; }
+#app-controls input[type="range"]:not([data-native-slider])::-webkit-slider-thumb { appearance: none; }
+#app-controls input[type="range"]:not([data-native-slider])::-moz-range-thumb { background: transparent; border: 0; }
+#app-controls input.picker-input {
+  background: #434e62;
+  border-radius: 8px;
+  color: #eef2ff;
+  color-scheme: dark;
+  font-size: 0.875rem;
+  padding: 4px 8px;
+}
+#app-controls input.picker-input:disabled { opacity: 0.55; }
+#app-controls .label {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  width: 1px;
+  white-space: nowrap;
+}
+#app-controls .accessibility-element {
+  color: transparent;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  white-space: nowrap;
+}
+#app-controls input:not(:focus)::placeholder { color: transparent; }
+#app-controls :is(textarea, select) {
+  background: Canvas;
+  border: 1px solid GrayText;
+  border-radius: 6px;
+  box-sizing: border-box;
+  color: var(--input-ink, CanvasText);
+  color-scheme: light dark;
+  font: inherit;
+  margin: 0;
+  padding: 6px 8px;
+  pointer-events: auto;
+  position: absolute;
+}
+#app-controls textarea { resize: none; }
+#app-controls .progress { pointer-events: none; position: absolute; }
