@@ -254,6 +254,10 @@ export function installGestures(device, canvas, width, height, findRegions, disp
 
   addEventListener("selectstart", preventNativeDrag, true);
   addEventListener("dragstart", preventNativeDrag, true);
+  device.addEventListener("touchmove", (event) => {
+    if (active?.pointerType === "touch" && active.candidates.some(({ recognized, spec }) =>
+      recognized && spec.longPress?.reportsMovement)) event.preventDefault();
+  }, { capture: true, passive: false });
 
   addEventListener("pointermove", (event) => {
     const sequence = active;
