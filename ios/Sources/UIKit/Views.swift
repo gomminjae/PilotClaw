@@ -203,10 +203,12 @@ open class UIView: UIResponder {
     var previewBackgroundID: UInt32?
     var previewBorderID: UInt32?
     var previewListTransitionID: UInt32?
+    var previewIsMoving = false
     var previewSwipeIDs: ListSwipeIDs?
 
     func resetPreviewListIdentity() {
         previewListTransitionID = nil
+        previewIsMoving = false
         previewSwipeIDs = nil
         previewContentID = nil
         previewBackgroundID = nil

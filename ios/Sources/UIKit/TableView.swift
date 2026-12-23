@@ -18,18 +18,26 @@ public protocol UITableViewDataSource: AnyObject {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String?
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String?
+    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool
+    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath)
 }
 
 extension UITableViewDataSource {
     public func numberOfSections(in tableView: UITableView) -> Int { 1 }
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { nil }
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { nil }
+    public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool { true }
+    public func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        tableView.declinedPreviewMove = true
+    }
 }
 
 @MainActor
 public protocol UITableViewDelegate: UIScrollViewDelegate {
     func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath?
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
+    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+                   toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath
     func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration?
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration?
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat
@@ -45,6 +53,10 @@ public protocol UITableViewDelegate: UIScrollViewDelegate {
 extension UITableViewDelegate {
     public func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? { indexPath }
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {}
+    public func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+                          toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        proposedDestinationIndexPath
+    }
     public func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { nil }
     public func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { nil }
     public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { tableView.sectionHeaderHeight }
@@ -72,6 +84,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     open var isHighlighted = false {
         didSet { updateContentConfiguration() }
     }
+    open var showsReorderControl = false { didSet { setNeedsLayout() } }
 
     open var selectionStyle: SelectionStyle = .default {
         didSet { updateSelectionAppearance() }
@@ -91,6 +104,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     private var roundsSelectionTop = false
     private var roundsSelectionBottom = false
     private let separator = UIView()
+    private var reorderHandle: ListReorderHandle?
     fileprivate var displayedIndexPath: IndexPath?
 
     public required init(style: CellStyle, reuseIdentifier: String?) {
@@ -148,7 +162,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     }
 
     open override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let width = size.width
+        let width = max(0, size.width - reservedReorderWidth)
         let height = configuredContent.fittedHeight(width: width) ?? {
             let contentSize = contentView.systemLayoutSizeFitting(
                 CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
@@ -158,16 +172,21 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
             return max(44, primaryLabel.sizeThatFits(proposal).height +
                        (secondaryLabel?.sizeThatFits(proposal).height ?? 0) + 16)
         }()
-        return CGSize(width: width, height: height)
+        return CGSize(width: size.width, height: height)
     }
 
     open override func layoutSubviews() {
         super.layoutSubviews()
-        contentView.frame = bounds
+        let gripWidth = min(bounds.width, reservedReorderWidth)
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        contentView.frame = CGRect(x: isRTL ? bounds.minX + gripWidth : bounds.minX, y: bounds.minY,
+                                   width: bounds.width - gripWidth, height: bounds.height)
+        reorderHandle?.frame = CGRect(x: isRTL ? bounds.minX : bounds.maxX - gripWidth, y: bounds.minY,
+                                      width: gripWidth, height: bounds.height)
         updateContentConfiguration(force: false)
         configuredContent.layout(in: contentView)
         layoutSelectionBackground()
-        let width = max(0, bounds.width - 32)
+        let width = max(0, contentView.bounds.width - 32)
         let automatic = (superview as? UITableView)?.rowHeight == UITableView.automaticDimension
         if automatic, contentConfiguration == nil {
             var contentLayout = AutoLayout()
@@ -211,7 +230,8 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     }
 
     var previewSelection: (table: UITableView, indexPath: IndexPath)? {
-        guard let table = superview as? UITableView, table.allowsSelection, let displayedIndexPath else { return nil }
+        guard let table = superview as? UITableView, table.allowsSelection,
+              !table.isEditing || table.allowsSelectionDuringEditing, let displayedIndexPath else { return nil }
         return (table, displayedIndexPath)
     }
 
@@ -226,6 +246,44 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     private var previewRowLabel: String? {
         let title = [textLabel?.text, detailTextLabel?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return accessibilityLabel ?? configuredContent.previewText ?? (title.isEmpty ? nil : title)
+    }
+
+    private var reservedReorderWidth: CGFloat { reorderHandle?.isHidden == false ? ListReorderHandle.width : 0 }
+
+    fileprivate func resetPreviewReorderHandle() { reorderHandle?.reset() }
+
+    fileprivate func showPreviewReorderHandle(at path: IndexPath, enabled: Bool, rowCount: Int) {
+        guard enabled else {
+            if let reorderHandle, !reorderHandle.isHidden {
+                reorderHandle.isHidden = true
+                reorderHandle.reset()
+                setNeedsLayout()
+            }
+            return
+        }
+        let handle: ListReorderHandle
+        if let reorderHandle {
+            handle = reorderHandle
+        } else {
+            handle = ListReorderHandle()
+            reorderHandle = handle
+            handle.onDrag = { [weak self] phase, point in
+                guard let self else { return }
+                (superview as? UITableView)?.handlePreviewMove(self, phase: phase, point: point)
+            }
+            handle.onStep = { [weak self] step in
+                guard let self else { return }
+                (superview as? UITableView)?.stepPreviewMove(self, by: step)
+            }
+            addSubview(handle)
+        }
+        if handle.isHidden {
+            handle.isHidden = false
+            setNeedsLayout()
+        }
+        handle.name = previewRowLabel ?? "Row \(path.row + 1)"
+        handle.canMoveEarlier = path.row > 0
+        handle.canMoveLater = path.row + 1 < rowCount
     }
 }
 
@@ -302,6 +360,20 @@ open class UITableView: UIScrollView {
     private let sectionBackgrounds = ListSectionBackgrounds()
     private var reconfiguringRow: IndexPath?
     private let previewRowSwipes = ListRowSwipes()
+    private var movement: ListMovement?
+    private let reorderScroll = ListReorderScroll()
+    var declinedPreviewMove = false
+    open var allowsSelectionDuringEditing = false
+    open var isEditing = false {
+        didSet {
+            guard isEditing != oldValue else { return }
+            cancelPreviewMove()
+            previewRowSwipes.close()
+            invalidateRowHeights()
+        }
+    }
+
+    open func setEditing(_ editing: Bool, animated: Bool) { isEditing = editing }
 
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
@@ -440,6 +512,7 @@ open class UITableView: UIScrollView {
     }
 
     open func reloadData() {
+        cancelPreviewMove()
         _ = listMotion.start(animated: false)
         reloadRevision &+= 1
         sectionRows = nil
@@ -539,6 +612,7 @@ open class UITableView: UIScrollView {
     }
 
     func applyListUpdate(_ mapping: ListUpdateMapping, counts: [Int], animated: Bool) -> Bool {
+        cancelPreviewMove()
         reloadRevision &+= 1
         let revision = reloadRevision
         sectionRows = counts
@@ -549,6 +623,7 @@ open class UITableView: UIScrollView {
         for (path, cell) in displayedCells {
             cell.displayedIndexPath = path
             cell.previewSwipeIDs = nil
+            cell.resetPreviewReorderHandle()
         }
         measuredHeights = remapListEntries(measuredHeights, by: mapping.retainedItem)
 
@@ -590,6 +665,11 @@ open class UITableView: UIScrollView {
         rowGeometry.frame(for: indexPath)
     }
 
+    open func indexPathForRow(at point: CGPoint) -> IndexPath? {
+        rowGeometry.visibleRows(in: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
+            .first { $0.frame.contains(point) }?.path
+    }
+
     open func scrollToRow(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {
         let geometry = rowGeometry
         let rect = geometry.frame(for: indexPath)
@@ -625,7 +705,7 @@ open class UITableView: UIScrollView {
     }
 
     func selectPreviewCell(_ cell: UITableViewCell, at indexPath: IndexPath) {
-        guard allowsSelection, displayedCells[indexPath] === cell else { return }
+        guard allowsSelection, !isEditing || allowsSelectionDuringEditing, displayedCells[indexPath] === cell else { return }
         previewRowSwipes.close()
         let tableDelegate = delegate as? any UITableViewDelegate
         let revision = reloadRevision
@@ -666,7 +746,9 @@ open class UITableView: UIScrollView {
             sectionBackgrounds.display(geometry.visibleBackgrounds(in: bounds), in: self)
             let visible = geometry.visibleRows(in: bounds)
             let visiblePaths = Set(visible.map(\.path))
-            for path in Array(displayedCells.keys) where !visiblePaths.contains(path) { recycleCell(at: path) }
+            for path in Array(displayedCells.keys) where !visiblePaths.contains(path) && movement?.source != path {
+                recycleCell(at: path)
+            }
             var resized = false
             var insertedCell = false
             for (path, frame, _) in visible {
@@ -687,6 +769,13 @@ open class UITableView: UIScrollView {
                     continue
                 }
                 cell.frame = frame
+                let canReorder = isEditing && cell.showsReorderControl && dataSource?.tableView(self, canMoveRowAt: path) == true
+                guard reloadRevision == revision else { return }
+                cell.showPreviewReorderHandle(at: path, enabled: canReorder, rowCount: numberOfRows(inSection: path.section))
+                if let movement, movement.source != path, movement.slot(for: path) != path {
+                    let source = geometry.frame(for: movement.source)
+                    cell.frame.origin.y += movement.source < path ? -source.height : source.height
+                }
                 let isLast = geometry.isLastRow(path)
                 let hidesSeparator = separatorStyle == .none || (style != .plain && isLast)
                 cell.setSectionAppearance(separator: hidesSeparator ? nil : separatorColor,
@@ -706,6 +795,12 @@ open class UITableView: UIScrollView {
             let accessoriesResized = layoutSectionAccessories(using: geometry, revision: revision, afterCells: insertedCell)
             guard reloadRevision == revision else { return }
             resized = resized || accessoriesResized
+            if let movement, let cell = displayedCells[movement.source] {
+                var frame = geometry.frame(for: movement.source)
+                frame.origin.y = movement.position.y - frame.height / 2
+                cell.frame = frame
+                bringSubviewToFront(cell)
+            }
             if reusableCells.count > visible.count { reusableCells.removeFirst(reusableCells.count - visible.count) }
             guard resized else { return }
             geometry = rowGeometry
@@ -846,6 +941,7 @@ open class UITableView: UIScrollView {
     }
 
     func previewSwipeRows() -> [ObjectIdentifier: ListSwipeRow] {
+        guard !isEditing else { return [:] }
         guard let delegate = delegate as? any UITableViewDelegate else {
             previewRowSwipes.close()
             return [:]
@@ -860,9 +956,94 @@ open class UITableView: UIScrollView {
         }
     }
 
+    fileprivate func handlePreviewMove(_ cell: UITableViewCell, phase: GestureEvent.Phase, point: CGPoint) {
+        if phase == .cancelled {
+            cancelPreviewMove()
+            return
+        }
+        guard let path = indexPath(for: cell), isEditing, cell.showsReorderControl else { return }
+        if movement == nil, phase == .changed {
+            beginPreviewMove(cell, at: path, position: point)
+        }
+        guard movement?.source == path else { return }
+        updatePreviewMove(position: point, proposed: previewTarget(at: point))
+        if phase == .ended {
+            finishPreviewMove()
+        } else if movement?.source == path {
+            reorderScroll.track(point, in: self, axis: .vertical) { [weak self] next in
+                guard let self else { return }
+                updatePreviewMove(position: next, proposed: previewTarget(at: next))
+            }
+        }
+    }
+
+    private func previewTarget(at point: CGPoint) -> IndexPath? {
+        guard bounds.contains(point) else { return nil }
+        return indexPathForRow(at: point) ?? rowGeometry.visibleRows(in: bounds).min {
+            abs($0.frame.midY - point.y) < abs($1.frame.midY - point.y)
+        }?.path
+    }
+
+    fileprivate func stepPreviewMove(_ cell: UITableViewCell, by step: Int) {
+        guard movement == nil, let path = indexPath(for: cell), isEditing, cell.showsReorderControl else { return }
+        let target = IndexPath(row: path.row + step, section: path.section)
+        let frame = rectForRow(at: target)
+        guard !frame.isEmpty else { return }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        beginPreviewMove(cell, at: path, position: point)
+        updatePreviewMove(position: point, proposed: target)
+        finishPreviewMove()
+    }
+
+    private func beginPreviewMove(_ cell: UITableViewCell, at path: IndexPath, position: CGPoint) {
+        let revision = reloadRevision
+        guard batch.depth == 0, dataSource?.tableView(self, canMoveRowAt: path) == true,
+              revision == reloadRevision, displayedCells[path] === cell, isEditing else { return }
+        movement = ListMovement(source: path, target: path, position: position)
+        cell.previewIsMoving = true
+    }
+
+    private func updatePreviewMove(position: CGPoint, proposed: IndexPath?) {
+        guard var move = movement else { return }
+        let revision = reloadRevision
+        let target = proposed.map { path in
+            (delegate as? any UITableViewDelegate)?.tableView(self, targetIndexPathForMoveFromRowAt: move.source,
+                                                            toProposedIndexPath: path) ?? path
+        }
+        guard reloadRevision == revision, movement?.source == move.source else { return }
+        move.target = target.flatMap { move.accepts($0, counts: sections) ? $0 : nil }
+        move.position = position
+        movement = move
+        setNeedsLayout()
+    }
+
+    private func cancelPreviewMove() {
+        reorderScroll.stop()
+        guard let move = movement else { return }
+        movement = nil
+        displayedCells[move.source]?.previewIsMoving = false
+        setNeedsLayout()
+    }
+
+    private func finishPreviewMove() {
+        guard let move = movement else { return }
+        cancelPreviewMove()
+        guard let target = move.target, target != move.source, let dataSource else { return }
+        let before = sections
+        let revision = reloadRevision
+        declinedPreviewMove = false
+        dataSource.tableView(self, moveRowAt: move.source, to: target)
+        guard reloadRevision == revision, !declinedPreviewMove else { return }
+        let after = querySections()
+        guard reloadRevision == revision else { return }
+        guard let mapping = move.mapping(before: before, after: after, revision: revision) else { reloadData(); return }
+        _ = applyListUpdate(mapping, counts: after, animated: true)
+    }
+
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayedCells.removeValue(forKey: path) else { return }
         previewRowSwipes.close(for: cell)
+        cell.resetPreviewReorderHandle()
         cell.displayedIndexPath = nil
         cell.resetPreviewListIdentity()
         cell.removeFromSuperview()

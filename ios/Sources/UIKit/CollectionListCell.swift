@@ -30,6 +30,21 @@ public struct UICellAccessory {
         }
     }
 
+    public struct ReorderOptions {
+        public var isHidden: Bool
+        public var reservedLayoutWidth: LayoutDimension
+        public var tintColor: UIColor?
+        public var showsVerticalSeparator: Bool
+
+        public init(isHidden: Bool? = nil, reservedLayoutWidth: LayoutDimension? = nil, tintColor: UIColor? = nil,
+                    showsVerticalSeparator: Bool? = nil) {
+            self.isHidden = isHidden ?? false
+            self.reservedLayoutWidth = reservedLayoutWidth ?? .actual
+            self.tintColor = tintColor
+            self.showsVerticalSeparator = showsVerticalSeparator ?? true
+        }
+    }
+
     public static func disclosureIndicator(displayed: DisplayedState = .always,
                                            options: DisclosureIndicatorOptions = DisclosureIndicatorOptions()) -> UICellAccessory {
         Self(kind: .disclosure, displayed: displayed, isHidden: options.isHidden,
@@ -42,15 +57,29 @@ public struct UICellAccessory {
              dimension: options.reservedLayoutWidth, tintColor: options.tintColor)
     }
 
-    fileprivate enum Kind {
-        case disclosure, checkmark
+    public static func reorder(displayed: DisplayedState = .whenEditing,
+                               options: ReorderOptions = ReorderOptions()) -> UICellAccessory {
+        Self(kind: .reorder, displayed: displayed, isHidden: options.isHidden,
+             dimension: options.reservedLayoutWidth, tintColor: options.tintColor,
+             showsVerticalSeparator: options.showsVerticalSeparator)
+    }
 
-        var width: CGFloat { self == .disclosure ? 10 : 15 }
+    fileprivate enum Kind {
+        case disclosure, checkmark, reorder
+
+        var width: CGFloat {
+            switch self {
+            case .disclosure: 10
+            case .checkmark: 15
+            case .reorder: 44
+            }
+        }
 
         var path: [CanvasPathElement] {
             switch self {
             case .disclosure: [.move(x: 2, y: 3), .line(x: 8, y: 9), .line(x: 2, y: 15)]
             case .checkmark: [.move(x: 2, y: 9), .line(x: 6, y: 13), .line(x: 13, y: 5)]
+            case .reorder: []
             }
         }
 
@@ -71,6 +100,7 @@ public struct UICellAccessory {
     fileprivate let isHidden: Bool
     fileprivate let dimension: LayoutDimension
     fileprivate let tintColor: UIColor?
+    fileprivate var showsVerticalSeparator = false
 
     fileprivate var width: CGFloat {
         switch dimension {
@@ -94,6 +124,7 @@ open class UICollectionViewListCell: UICollectionViewCell {
 
     private let accessoryView = AccessoryView()
     private let separator = UIView()
+    private var reorderHandle: ListReorderHandle?
     private var editing = false
     private static let trailingPadding: CGFloat = 12
     private static let accessorySpacing: CGFloat = 6
@@ -114,6 +145,7 @@ open class UICollectionViewListCell: UICollectionViewCell {
         super.prepareForReuse()
         accessories = []
         applyListRow(nil, editing: false)
+        reorderHandle?.isHidden = true
     }
 
     func applyListRow(_ row: CollectionListRow?, editing: Bool) {
@@ -125,9 +157,55 @@ open class UICollectionViewListCell: UICollectionViewCell {
     }
 
     private var visibleAccessories: [UICellAccessory] {
-        let visible = accessories.filter { $0.isVisible(editing: editing) }
-        // Place disclosure indicators nearest the trailing edge.
-        return visible.filter { $0.kind == .disclosure } + visible.filter { $0.kind == .checkmark }
+        let visible = accessories.filter { $0.kind != .reorder && $0.isVisible(editing: editing) }
+        let reorder = reorderHandle?.isHidden == false ? visibleReorder.map { [$0] } ?? [] : []
+        return reorder + visible.filter { $0.kind == .disclosure } + visible.filter { $0.kind == .checkmark }
+    }
+
+    private var visibleReorder: UICellAccessory? {
+        accessories.first { $0.kind == .reorder && $0.isVisible(editing: editing) }
+    }
+
+    var wantsPreviewReorderHandle: Bool { visibleReorder != nil }
+
+    func resetPreviewReorderHandle() { reorderHandle?.reset() }
+
+    func showPreviewReorderHandle(at path: IndexPath, enabled: Bool, itemCount: Int) {
+        guard enabled, let accessory = visibleReorder else {
+            if let reorderHandle, !reorderHandle.isHidden {
+                reorderHandle.isHidden = true
+                reorderHandle.reset()
+                setNeedsLayout()
+            }
+            return
+        }
+        let handle: ListReorderHandle
+        if let reorderHandle {
+            handle = reorderHandle
+        } else {
+            handle = ListReorderHandle()
+            reorderHandle = handle
+            handle.onDrag = { [weak self] phase, point in
+                guard let self else { return }
+                (superview as? UICollectionView)?.handlePreviewMove(self, phase: phase, point: point)
+            }
+            handle.onStep = { [weak self] step in
+                guard let self else { return }
+                (superview as? UICollectionView)?.stepPreviewMove(self, by: step)
+            }
+            addSubview(handle)
+        }
+        if handle.isHidden {
+            handle.isHidden = false
+            setNeedsLayout()
+        }
+        handle.name = previewItemLabel(at: path)
+        handle.canMoveEarlier = path.item > 0
+        handle.canMoveLater = path.item + 1 < itemCount
+        handle.tint = accessory.tintColor
+        handle.showsSeparator = accessory.showsVerticalSeparator && accessories.contains {
+            $0.kind != .reorder && $0.isVisible(editing: editing)
+        }
     }
 
     override func contentWidth(for width: CGFloat) -> CGFloat {
@@ -142,6 +220,11 @@ open class UICollectionViewListCell: UICollectionViewCell {
         accessoryView.frame = CGRect(x: contentView.frame.maxX, y: bounds.minY,
                                      width: max(0, bounds.maxX - contentView.frame.maxX), height: bounds.height)
         accessoryView.accessories = visibleAccessories
+        if let reorderHandle, !reorderHandle.isHidden, let reorder = visibleReorder {
+            let right = max(contentView.frame.maxX, bounds.maxX - Self.trailingPadding)
+            let width = min(reorder.width, right - contentView.frame.maxX)
+            reorderHandle.frame = CGRect(x: right - width, y: bounds.minY, width: width, height: bounds.height)
+        }
         let pixel = 1 / max(1, UIScreen.main.scale)
         let inset = (contentConfiguration as? UIListContentConfiguration)?.directionalLayoutMargins.leading ?? 16
         separator.frame = CGRect(x: bounds.minX + inset, y: bounds.maxY - pixel,
@@ -157,6 +240,10 @@ open class UICollectionViewListCell: UICollectionViewCell {
             var commands: [CanvasCommand] = []
             for accessory in accessories {
                 let width = min(trailing, accessory.width)
+                if accessory.kind == .reorder {
+                    trailing = max(0, trailing - width - UICollectionViewListCell.accessorySpacing)
+                    continue
+                }
                 let scale = min(1, width / accessory.kind.width, size.height / 18)
                 guard scale > 0 else { break }
                 let x = trailing - (width + accessory.kind.width * scale) / 2

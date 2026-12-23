@@ -109,6 +109,8 @@ export default defineConfig({
     previewProject("uikit-collection-item-badges", 8995, { exported: true }),
     previewProject("uikit-list-reconfigure", 9023),
     previewProject("uikit-list-reconfigure", 9024, { exported: true }),
+    previewProject("uikit-list-reordering", 9029),
+    previewProject("uikit-list-reordering", 9030, { exported: true }),
     previewProject("uikit-orthogonal-sections", 8996),
     previewProject("uikit-orthogonal-sections", 8997, { exported: true }),
     previewProject("uikit-table-sections", 8988),

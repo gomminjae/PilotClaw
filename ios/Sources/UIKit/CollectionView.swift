@@ -28,12 +28,19 @@ public protocol UICollectionViewDataSource: AnyObject {
     func numberOfSections(in collectionView: UICollectionView) -> Int
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell
+    func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool
+    func collectionView(_ collectionView: UICollectionView, moveItemAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath)
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind elementKind: String,
                         at indexPath: IndexPath) -> UICollectionReusableView
 }
 
 extension UICollectionViewDataSource {
     public func numberOfSections(in collectionView: UICollectionView) -> Int { 1 }
+    public func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool { true }
+    public func collectionView(_ collectionView: UICollectionView, moveItemAt sourceIndexPath: IndexPath,
+                               to destinationIndexPath: IndexPath) {
+        collectionView.declinedPreviewMove = true
+    }
 
     public func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind elementKind: String,
                                at indexPath: IndexPath) -> UICollectionReusableView {
@@ -45,6 +52,10 @@ extension UICollectionViewDataSource {
 public protocol UICollectionViewDelegate: UIScrollViewDelegate {
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath)
+    func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveFromItemAt sourceIndexPath: IndexPath,
+                        toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath
+    func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
+                        atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath
     func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,
                         forElementKind elementKind: String, at indexPath: IndexPath)
     func collectionView(_ collectionView: UICollectionView, didEndDisplayingSupplementaryView view: UICollectionReusableView,
@@ -54,6 +65,15 @@ public protocol UICollectionViewDelegate: UIScrollViewDelegate {
 extension UICollectionViewDelegate {
     public func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool { true }
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {}
+    public func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveFromItemAt sourceIndexPath: IndexPath,
+                               toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        proposedDestinationIndexPath
+    }
+    public func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
+                               atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
+        self.collectionView(collectionView, targetIndexPathForMoveFromItemAt: originalIndexPath,
+                            toProposedIndexPath: proposedIndexPath)
+    }
     public func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,
                                forElementKind elementKind: String, at indexPath: IndexPath) {}
     public func collectionView(_ collectionView: UICollectionView, didEndDisplayingSupplementaryView view: UICollectionReusableView,
@@ -93,7 +113,7 @@ open class UICollectionViewLayout: NSObject {
 }
 
 open class UICollectionViewFlowLayout: UICollectionViewLayout {
-    public enum ScrollDirection: Int { case vertical, horizontal }
+    public enum ScrollDirection: Int, Sendable { case vertical, horizontal }
 
     nonisolated public static let automaticSize = CGSize(width: -1, height: -1)
     open var itemSize = CGSize(width: 50, height: 50) { didSet { invalidateLayout() } }
@@ -217,11 +237,14 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     func previewTap() -> (label: String, action: @MainActor () -> Void)? {
         guard let collection = owningCollection, collection.allowsSelection,
               let indexPath = displayedIndexPath else { return nil }
-        let label = accessibilityLabel ?? configuredContent.previewText ?? "Section \(indexPath.section + 1), item \(indexPath.item + 1)"
-        return (label, { [weak self, weak collection] in
+        return (previewItemLabel(at: indexPath), { [weak self, weak collection] in
             guard let self else { return }
             collection?.selectPreviewCell(self, at: indexPath)
         })
+    }
+
+    func previewItemLabel(at indexPath: IndexPath) -> String {
+        accessibilityLabel ?? configuredContent.previewText ?? "Section \(indexPath.section + 1), item \(indexPath.item + 1)"
     }
 }
 
@@ -268,6 +291,7 @@ open class UICollectionView: UIScrollView {
     open var isEditing = false {
         didSet {
             if oldValue != isEditing {
+                cancelInteractiveMovement()
                 invalidatePreviewSwipes()
                 setNeedsLayout()
             }
@@ -294,6 +318,9 @@ open class UICollectionView: UIScrollView {
     private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
     private let listBackgrounds = ListSectionBackgrounds()
     private let previewRowSwipes = ListRowSwipes()
+    private var movement: ListMovement?
+    private let reorderScroll = ListReorderScroll()
+    var declinedPreviewMove = false
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -345,6 +372,7 @@ open class UICollectionView: UIScrollView {
 
     open func setCollectionViewLayout(_ newLayout: UICollectionViewLayout, animated: Bool) {
         guard layout !== newLayout, newLayout.collectionView == nil else { return }
+        cancelInteractiveMovement()
         invalidatePreviewSwipes()
         let usesDefaultBackground = backgroundColor === defaultBackgroundColor
         layout.collectionView = nil
@@ -475,8 +503,116 @@ open class UICollectionView: UIScrollView {
         return path
     }
 
+    open func indexPathForItem(at point: CGPoint) -> IndexPath? {
+        guard let geometry, bounds.contains(point) else { return nil }
+        let sample = CGSize(width: 1, height: 1)
+        for (section, host) in orthogonalViews where host.superview === self && host.frame.contains(point) {
+            let local = CGPoint(x: point.x - host.frame.minX + host.bounds.minX,
+                                y: point.y - host.frame.minY + host.bounds.minY)
+            return geometry.orthogonalItems(in: CGRect(origin: local, size: sample), section: section)
+                .first { $0.frame.contains(local) }?.path
+        }
+        return geometry.visibleItems(in: CGRect(origin: point, size: sample)).first { $0.frame.contains(point) }?.path
+    }
+
+    open func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
+        let revision = reloadRevision
+        guard movement == nil, batch.depth == 0, let cell = displayed[indexPath], cell.superview === self,
+              dataSource?.collectionView(self, canMoveItemAt: indexPath) == true, reloadRevision == revision,
+              displayed[indexPath] === cell else { return false }
+        movement = ListMovement(source: indexPath, target: indexPath,
+                                position: CGPoint(x: cell.frame.midX, y: cell.frame.midY))
+        cell.previewIsMoving = true
+        previewRowSwipes.close()
+        setNeedsLayout()
+        return true
+    }
+
+    open func updateInteractiveMovementTargetPosition(_ targetPosition: CGPoint) {
+        continuePreviewMove(at: targetPosition)
+        if movement != nil, let geometry {
+            reorderScroll.track(targetPosition, in: self, axis: geometry.axis) { [weak self] point in
+                self?.continuePreviewMove(at: point)
+            }
+        }
+    }
+
+    private func continuePreviewMove(at targetPosition: CGPoint) {
+        guard let movement, targetPosition.x.isFinite, targetPosition.y.isFinite else { return }
+        let revision = reloadRevision
+        let proposed = indexPathForItem(at: targetPosition) ?? nearestPreviewItem(to: targetPosition)
+        guard reloadRevision == revision, self.movement?.source == movement.source else { return }
+        updatePreviewMove(position: targetPosition, proposed: proposed)
+    }
+
+    open func cancelInteractiveMovement() {
+        reorderScroll.stop()
+        guard let move = movement else { return }
+        movement = nil
+        displayed[move.source]?.previewIsMoving = false
+        setNeedsLayout()
+    }
+
+    open func endInteractiveMovement() {
+        guard let move = movement else { return }
+        cancelInteractiveMovement()
+        guard let target = move.target, target != move.source, let dataSource else { return }
+        let before = sections
+        let revision = reloadRevision
+        declinedPreviewMove = false
+        dataSource.collectionView(self, moveItemAt: move.source, to: target)
+        guard reloadRevision == revision, !declinedPreviewMove else { return }
+        let after = querySections()
+        guard reloadRevision == revision else { return }
+        guard let mapping = move.mapping(before: before, after: after, revision: revision) else { reloadData(); return }
+        _ = applyListUpdate(mapping, counts: after, animated: true)
+    }
+
+    private func nearestPreviewItem(to point: CGPoint) -> IndexPath? {
+        guard bounds.contains(point), let geometry else { return nil }
+        func distance(_ frame: CGRect) -> CGFloat { hypot(frame.midX - point.x, frame.midY - point.y) }
+        return geometry.visibleItems(in: bounds).min { distance($0.frame) < distance($1.frame) }?.path
+    }
+
+    private func updatePreviewMove(position: CGPoint, proposed: IndexPath?) {
+        guard var move = movement else { return }
+        let revision = reloadRevision
+        let target = proposed.map { path in
+            (delegate as? any UICollectionViewDelegate)?.collectionView(self,
+                targetIndexPathForMoveOfItemFromOriginalIndexPath: move.source, atCurrentIndexPath: move.target ?? move.source,
+                toProposedIndexPath: path) ?? path
+        }
+        guard reloadRevision == revision, movement?.source == move.source else { return }
+        move.target = target.flatMap {
+            move.accepts($0, counts: sections) && geometry?.orthogonalSection(at: $0.section) == nil ? $0 : nil
+        }
+        move.position = position
+        movement = move
+        setNeedsLayout()
+    }
+
+    func handlePreviewMove(_ cell: UICollectionViewListCell, phase: GestureEvent.Phase, point: CGPoint) {
+        if phase == .cancelled {
+            cancelInteractiveMovement()
+            return
+        }
+        guard let path = indexPath(for: cell) else { return }
+        if movement == nil, phase == .changed { _ = beginInteractiveMovementForItem(at: path) }
+        guard movement?.source == path else { return }
+        updateInteractiveMovementTargetPosition(point)
+        if phase == .ended { endInteractiveMovement() }
+    }
+
+    func stepPreviewMove(_ cell: UICollectionViewListCell, by step: Int) {
+        guard let path = indexPath(for: cell) else { return }
+        let target = IndexPath(item: path.item + step, section: path.section)
+        guard let frame = geometry?.frame(for: target), beginInteractiveMovementForItem(at: path) else { return }
+        updatePreviewMove(position: CGPoint(x: frame.midX, y: frame.midY), proposed: target)
+        endInteractiveMovement()
+    }
+
     func previewSwipeRows() -> [ObjectIdentifier: ListSwipeRow] {
-        guard !isEditing else { return [:] }
+        guard !isEditing, movement == nil else { return [:] }
         let revision = reloadRevision
         let layout = self.layout
         return previewRowSwipes.rows(in: self, cells: visibleCells, indexPath: { cell in
@@ -497,6 +633,7 @@ open class UICollectionView: UIScrollView {
     }
 
     open func reloadData() {
+        cancelInteractiveMovement()
         _ = listMotion.start(animated: false)
         reloadRevision &+= 1
         counts = nil
@@ -577,6 +714,7 @@ open class UICollectionView: UIScrollView {
     }
 
     func applyListUpdate(_ mapping: ListUpdateMapping, counts: [Int], animated: Bool) -> Bool {
+        cancelInteractiveMovement()
         reloadRevision &+= 1
         let revision = reloadRevision
         invalidatePreviewSwipes()
@@ -584,7 +722,10 @@ open class UICollectionView: UIScrollView {
         selected = selected.flatMap(mapping.item)
         for path in Array(displayed.keys) where mapping.retainedItem(path) == nil { recycleCell(at: path) }
         displayed = remapListEntries(displayed, by: mapping.retainedItem)
-        for (path, cell) in displayed { cell.displayedIndexPath = path }
+        for (path, cell) in displayed {
+            cell.displayedIndexPath = path
+            (cell as? UICollectionViewListCell)?.resetPreviewReorderHandle()
+        }
         measuredItemHeights = remapListEntries(measuredItemHeights, by: mapping.retainedItem)
         measuredItemWidths = remapListEntries(measuredItemWidths, by: mapping.retainedItem)
 
@@ -686,7 +827,7 @@ open class UICollectionView: UIScrollView {
     }
 
     fileprivate func selectPreviewCell(_ cell: UICollectionViewCell, at indexPath: IndexPath) {
-        guard allowsSelection, displayed[indexPath] === cell else { return }
+        guard allowsSelection, movement == nil, displayed[indexPath] === cell else { return }
         let revision = reloadRevision
         let delegate = delegate as? any UICollectionViewDelegate
         guard delegate?.collectionView(self, shouldSelectItemAt: indexPath) != false,
@@ -737,7 +878,7 @@ open class UICollectionView: UIScrollView {
                 visible += geometry.orthogonalItems(in: host.bounds, section: section).map { ($0.path, $0.frame, host) }
             }
             let paths = Set(visible.map { $0.0 })
-            for path in Array(displayed.keys) where !paths.contains(path) { recycleCell(at: path) }
+            for path in Array(displayed.keys) where !paths.contains(path) && movement?.source != path { recycleCell(at: path) }
             listBackgrounds.display(geometry.listSectionBackgrounds.filter { $0.value.frame.intersects(bounds) }, in: self)
             var resized = false
             var orderedCells: [ObjectIdentifier: [UIView]] = [:]
@@ -760,7 +901,19 @@ open class UICollectionView: UIScrollView {
                 if cell.superview !== host { host.addSubview(cell) }
                 let listRow = geometry.listRow(at: path)
                 cell.previewListRow = listRow
-                (cell as? UICollectionViewListCell)?.applyListRow(listRow, editing: isEditing)
+                if let listCell = cell as? UICollectionViewListCell {
+                    listCell.applyListRow(listRow, editing: isEditing)
+                    let canReorder = host === self && listCell.wantsPreviewReorderHandle &&
+                        dataSource?.collectionView(self, canMoveItemAt: path) == true
+                    guard reloadRevision == revision else { return }
+                    listCell.showPreviewReorderHandle(at: path, enabled: canReorder, itemCount: sections[path.section])
+                }
+                if host === self, let movement, movement.source != path {
+                    let slot = movement.slot(for: path)
+                    if slot != path, let targetFrame = geometry.frame(for: slot) {
+                        cell.frame.origin = CGPoint(x: targetFrame.midX - frame.width / 2, y: targetFrame.midY - frame.height / 2)
+                    }
+                }
                 orderedCells[ObjectIdentifier(host), default: []].append(cell)
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
                     let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
@@ -784,6 +937,11 @@ open class UICollectionView: UIScrollView {
             let resizedSupplementary = displaySupplementary(using: geometry, hosts: hosts, revision: revision,
                                                               measured: &measuredSupplementary)
             guard reloadRevision == revision else { return }
+            if let movement, let cell = displayed[movement.source], var frame = geometry.frame(for: movement.source) {
+                frame.origin = CGPoint(x: movement.position.x - frame.width / 2, y: movement.position.y - frame.height / 2)
+                cell.frame = frame
+                bringSubviewToFront(cell)
+            }
             if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
             guard resized || resizedSupplementary, let updated = self.geometry else { return }
             geometry = updated
@@ -942,6 +1100,7 @@ open class UICollectionView: UIScrollView {
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayed.removeValue(forKey: path) else { return }
         previewRowSwipes.close(for: cell)
+        (cell as? UICollectionViewListCell)?.resetPreviewReorderHandle()
         cell.displayedIndexPath = nil
         cell.previewListRow = nil
         cell.resetPreviewListIdentity()
