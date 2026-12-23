@@ -363,7 +363,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         let estimatedSlots: Set<Int>
         let supplementarySlots: [[CollectionItemSupplementary]]
         let orthogonal: OrthogonalCollectionSection?
-        let listShowsSeparators: Bool?
+        let listConfiguration: UICollectionLayoutListConfiguration?
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
@@ -384,8 +384,9 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
     }
 
     func listRow(at path: IndexPath) -> CollectionListRow? {
-        guard let section = sections[path.section], let showsSeparators = section.listShowsSeparators else { return nil }
-        return CollectionListRow(showsSeparator: showsSeparators && path.item < section.count - 1)
+        guard let section = sections[path.section], let configuration = section.listConfiguration else { return nil }
+        return CollectionListRow(showsSeparator: configuration.showsSeparators && path.item < section.count - 1,
+                                 configuration: configuration)
     }
 
     @MainActor
@@ -499,7 +500,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
                 }
                 sections.append(Section(count: count, start: start, end: end, extents: extents, frames: frames,
                                         estimatedSlots: estimatedSlots, supplementarySlots: templates.map(\.supplementary),
-                                        orthogonal: orthogonal, listShowsSeparators: list?.showsSeparators))
+                                        orthogonal: orthogonal, listConfiguration: list))
             } else {
                 sections.append(nil)
             }

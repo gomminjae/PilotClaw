@@ -487,7 +487,9 @@ Use `UICollectionViewCompositionalLayout.list(using:)` for a vertical collection
 
 Assign `.disclosureIndicator()` and `.checkmark()` to `UICollectionViewListCell.accessories`. Both support tint, hidden state, reserved layout width, and visibility based on `UICollectionView.isEditing`. Visible accessories take space from the content view during fitting and layout. Their trailing area responds to the same selection tap as the rest of the row. Run `inlay run examples/uikit-collection-list-accessories 9017` to try the shared UIKit fixture.
 
-The list preview uses left-to-right placement and approximate system metrics and glyphs. It supports separator visibility at the section level. Sidebar appearances, first-item headers, custom separator configurations and handlers, content-hugging headers, collection list swipe actions, and other accessory types are outside this subset.
+Set `leadingSwipeActionsConfigurationProvider` and `trailingSwipeActionsConfigurationProvider` on a collection list configuration to reveal contextual actions for each index path. The actions support full-swipe policies, effective layout direction, and a keyboard-accessible disclosure. Run `inlay run examples/uikit-collection-swipes` to flag or delete items in an inset list beside a regular compositional section.
+
+The list preview uses left-to-right accessory placement and approximate system metrics and glyphs. It supports separator visibility at the section level. Sidebar appearances, first-item headers, custom separator configurations and handlers, content-hugging headers, and other accessory types are outside this subset.
 
 Use section `boundarySupplementaryItems` in a compositional layout for reusable headers and footers. They support alignment at the leading or trailing end of the scroll axis, offsets, and pinning to the viewport. Flow layouts support header and footer reference sizes, including delegate overrides, and pinning. Supply views through the collection data source or a diffable `supplementaryViewProvider`. Run `inlay run examples/uikit-collection-sections` to try both layouts.
 

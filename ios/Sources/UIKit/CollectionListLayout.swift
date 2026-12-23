@@ -5,6 +5,7 @@ public struct UICollectionLayoutListConfiguration {
     public enum Appearance: Hashable { case plain, grouped, insetGrouped }
     public enum HeaderMode: Hashable { case none, supplementary }
     public enum FooterMode: Hashable { case none, supplementary }
+    public typealias SwipeActionsConfigurationProvider = (_ indexPath: IndexPath) -> UISwipeActionsConfiguration?
 
     public private(set) var appearance: Appearance
     public var showsSeparators = true
@@ -12,6 +13,8 @@ public struct UICollectionLayoutListConfiguration {
     public var headerMode: HeaderMode = .none
     public var footerMode: FooterMode = .none
     public var headerTopPadding: CGFloat?
+    public var leadingSwipeActionsConfigurationProvider: SwipeActionsConfigurationProvider?
+    public var trailingSwipeActionsConfigurationProvider: SwipeActionsConfigurationProvider?
 
     public init(appearance: Appearance) { self.appearance = appearance }
 
@@ -69,6 +72,7 @@ extension NSCollectionLayoutSection {
 struct CollectionListRow {
     static let minimumHeight: CGFloat = 44
     let showsSeparator: Bool
+    let configuration: UICollectionLayoutListConfiguration
 }
 
 struct ListSectionBackground {
