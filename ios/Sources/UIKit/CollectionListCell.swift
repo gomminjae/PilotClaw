@@ -187,11 +187,11 @@ open class UICollectionViewListCell: UICollectionViewCell {
             reorderHandle = handle
             handle.onDrag = { [weak self] phase, point in
                 guard let self else { return }
-                (superview as? UICollectionView)?.handlePreviewMove(self, phase: phase, point: point)
+                owningCollection?.handlePreviewMove(self, phase: phase, point: point)
             }
             handle.onStep = { [weak self] step in
                 guard let self else { return }
-                (superview as? UICollectionView)?.stepPreviewMove(self, by: step)
+                owningCollection?.stepPreviewMove(self, by: step)
             }
             addSubview(handle)
         }

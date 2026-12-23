@@ -167,7 +167,7 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     private let configuredContent = ConfiguredCellContent()
     fileprivate var displayedIndexPath: IndexPath?
     fileprivate var previewListRow: CollectionListRow?
-    private var owningCollection: UICollectionView? {
+    var owningCollection: UICollectionView? {
         (superview as? UICollectionView) ?? (superview as? OrthogonalCollectionScrollView)?.collection
     }
 
@@ -517,37 +517,70 @@ open class UICollectionView: UIScrollView {
 
     open func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
         let revision = reloadRevision
-        guard movement == nil, batch.depth == 0, let cell = displayed[indexPath], cell.superview === self,
+        guard movement == nil, batch.depth == 0, let cell = displayed[indexPath], let host = cell.superview as? UIScrollView,
+              host === self || host.superview === self && (host as? OrthogonalCollectionScrollView)?.collection === self,
               dataSource?.collectionView(self, canMoveItemAt: indexPath) == true, reloadRevision == revision,
               displayed[indexPath] === cell else { return false }
         movement = ListMovement(source: indexPath, target: indexPath,
                                 position: CGPoint(x: cell.frame.midX, y: cell.frame.midY))
         cell.previewIsMoving = true
+        (host as? OrthogonalCollectionScrollView)?.isReordering = true
         previewRowSwipes.close()
         setNeedsLayout()
         return true
     }
 
     open func updateInteractiveMovementTargetPosition(_ targetPosition: CGPoint) {
-        continuePreviewMove(at: targetPosition)
-        if movement != nil, let geometry {
-            reorderScroll.track(targetPosition, in: self, axis: geometry.axis) { [weak self] point in
-                self?.continuePreviewMove(at: point)
-            }
+        guard let move = movement, let host = movementHost(for: move.source) else { return }
+        if host === self {
+            trackPreviewMove(at: targetPosition, in: host)
+        } else {
+            let point = CGPoint(x: targetPosition.x - host.frame.minX + host.bounds.minX,
+                                y: targetPosition.y - host.frame.minY + host.bounds.minY)
+            trackPreviewMove(at: point, in: host)
         }
     }
 
-    private func continuePreviewMove(at targetPosition: CGPoint) {
-        guard let movement, targetPosition.x.isFinite, targetPosition.y.isFinite else { return }
-        let revision = reloadRevision
-        let proposed = indexPathForItem(at: targetPosition) ?? nearestPreviewItem(to: targetPosition)
-        guard reloadRevision == revision, self.movement?.source == movement.source else { return }
-        updatePreviewMove(position: targetPosition, proposed: proposed)
+    private func movementHost(for path: IndexPath) -> UIScrollView? {
+        guard let host = displayed[path]?.superview as? UIScrollView,
+              host === self || host.superview === self else { return nil }
+        return host
+    }
+
+    private func trackPreviewMove(at point: CGPoint, in host: UIScrollView) {
+        guard let movement, point.x.isFinite, point.y.isFinite, let geometry else { return }
+        let source = movement.source
+        let axis = host === self ? geometry.axis : geometry.orthogonalSection(at: source.section)?.axis ?? geometry.axis
+        continuePreviewMove(at: point, in: host)
+        guard self.movement?.source == source else { return }
+        reorderScroll.track(point, in: host, axis: axis) { [weak self, weak host] point in
+            guard let host else { return }
+            self?.continuePreviewMove(at: point, in: host)
+        }
+    }
+
+    private func continuePreviewMove(at point: CGPoint, in host: UIScrollView) {
+        guard let move = movement, let geometry else { return }
+        let viewport = host === self ? bounds : host.bounds.intersection(bounds.offsetBy(
+            dx: host.bounds.minX - host.frame.minX, dy: host.bounds.minY - host.frame.minY))
+        let proposed: IndexPath?
+        let crossesHosts = host === self && orthogonalViews.values.contains { $0.superview === self && $0.frame.contains(point) }
+        if viewport.contains(point), !crossesHosts {
+            let items = host === self ? geometry.visibleItems(in: viewport)
+                : geometry.orthogonalItems(in: viewport, section: move.source.section)
+            func distance(_ frame: CGRect) -> CGFloat { hypot(frame.midX - point.x, frame.midY - point.y) }
+            proposed = items.first { $0.frame.contains(point) }?.path
+                ?? items.min { distance($0.frame) < distance($1.frame) }?.path
+        } else {
+            proposed = nil
+        }
+        updatePreviewMove(position: point, proposed: proposed)
     }
 
     open func cancelInteractiveMovement() {
         reorderScroll.stop()
         guard let move = movement else { return }
+        (movementHost(for: move.source) as? OrthogonalCollectionScrollView)?.isReordering = false
         movement = nil
         displayed[move.source]?.previewIsMoving = false
         setNeedsLayout()
@@ -568,12 +601,6 @@ open class UICollectionView: UIScrollView {
         _ = applyListUpdate(mapping, counts: after, animated: true)
     }
 
-    private func nearestPreviewItem(to point: CGPoint) -> IndexPath? {
-        guard bounds.contains(point), let geometry else { return nil }
-        func distance(_ frame: CGRect) -> CGFloat { hypot(frame.midX - point.x, frame.midY - point.y) }
-        return geometry.visibleItems(in: bounds).min { distance($0.frame) < distance($1.frame) }?.path
-    }
-
     private func updatePreviewMove(position: CGPoint, proposed: IndexPath?) {
         guard var move = movement else { return }
         let revision = reloadRevision
@@ -583,8 +610,11 @@ open class UICollectionView: UIScrollView {
                 toProposedIndexPath: path) ?? path
         }
         guard reloadRevision == revision, movement?.source == move.source else { return }
+        let isOrthogonal = movementHost(for: move.source) is OrthogonalCollectionScrollView
         move.target = target.flatMap {
-            move.accepts($0, counts: sections) && geometry?.orthogonalSection(at: $0.section) == nil ? $0 : nil
+            guard move.accepts($0, counts: sections) else { return nil }
+            return (isOrthogonal ? $0.section == move.source.section
+                : geometry?.orthogonalSection(at: $0.section) == nil) ? $0 : nil
         }
         move.position = position
         movement = move
@@ -598,17 +628,23 @@ open class UICollectionView: UIScrollView {
         }
         guard let path = indexPath(for: cell) else { return }
         if movement == nil, phase == .changed { _ = beginInteractiveMovementForItem(at: path) }
-        guard movement?.source == path else { return }
-        updateInteractiveMovementTargetPosition(point)
+        guard movement?.source == path, let host = movementHost(for: path) else { return }
+        trackPreviewMove(at: point, in: host)
         if phase == .ended { endInteractiveMovement() }
     }
 
     func stepPreviewMove(_ cell: UICollectionViewListCell, by step: Int) {
         guard let path = indexPath(for: cell) else { return }
         let target = IndexPath(item: path.item + step, section: path.section)
-        guard let frame = geometry?.frame(for: target), beginInteractiveMovementForItem(at: path) else { return }
+        guard let geometry, let host = movementHost(for: path), let frame = movementFrame(for: target, in: host, geometry: geometry),
+              beginInteractiveMovementForItem(at: path) else { return }
         updatePreviewMove(position: CGPoint(x: frame.midX, y: frame.midY), proposed: target)
         endInteractiveMovement()
+    }
+
+    private func movementFrame(for path: IndexPath, in host: UIScrollView, geometry: any CollectionLayoutGeometry) -> CGRect? {
+        guard let frame = geometry.frame(for: path) else { return nil }
+        return host === self ? frame : frame.offsetBy(dx: -host.frame.minX, dy: -host.frame.minY)
     }
 
     func previewSwipeRows() -> [ObjectIdentifier: ListSwipeRow] {
@@ -903,14 +939,14 @@ open class UICollectionView: UIScrollView {
                 cell.previewListRow = listRow
                 if let listCell = cell as? UICollectionViewListCell {
                     listCell.applyListRow(listRow, editing: isEditing)
-                    let canReorder = host === self && listCell.wantsPreviewReorderHandle &&
+                    let canReorder = listCell.wantsPreviewReorderHandle &&
                         dataSource?.collectionView(self, canMoveItemAt: path) == true
                     guard reloadRevision == revision else { return }
                     listCell.showPreviewReorderHandle(at: path, enabled: canReorder, itemCount: sections[path.section])
                 }
-                if host === self, let movement, movement.source != path {
+                if let movement, movement.source != path, let scroll = host as? UIScrollView {
                     let slot = movement.slot(for: path)
-                    if slot != path, let targetFrame = geometry.frame(for: slot) {
+                    if slot != path, let targetFrame = movementFrame(for: slot, in: scroll, geometry: geometry) {
                         cell.frame.origin = CGPoint(x: targetFrame.midX - frame.width / 2, y: targetFrame.midY - frame.height / 2)
                     }
                 }
@@ -937,10 +973,11 @@ open class UICollectionView: UIScrollView {
             let resizedSupplementary = displaySupplementary(using: geometry, hosts: hosts, revision: revision,
                                                               measured: &measuredSupplementary)
             guard reloadRevision == revision else { return }
-            if let movement, let cell = displayed[movement.source], var frame = geometry.frame(for: movement.source) {
+            if let movement, let cell = displayed[movement.source], let host = movementHost(for: movement.source),
+               var frame = movementFrame(for: movement.source, in: host, geometry: geometry) {
                 frame.origin = CGPoint(x: movement.position.x - frame.width / 2, y: movement.position.y - frame.height / 2)
                 cell.frame = frame
-                bringSubviewToFront(cell)
+                host.bringSubviewToFront(cell)
             }
             if reusable.count > visible.count { reusable.removeFirst(reusable.count - visible.count) }
             guard resized || resizedSupplementary, let updated = self.geometry else { return }
@@ -974,6 +1011,7 @@ open class UICollectionView: UIScrollView {
         let visible = geometry.visibleOrthogonalSections(in: bounds)
         let indices = Set(visible)
         for (index, view) in orthogonalViews where !indices.contains(index) {
+            if movement?.source.section == index, view.isReordering { cancelInteractiveMovement() }
             view.removeFromSuperview()
             if geometry.orthogonalSection(at: index) == nil { orthogonalViews[index] = nil }
         }

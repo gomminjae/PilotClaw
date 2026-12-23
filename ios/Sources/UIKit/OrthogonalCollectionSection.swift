@@ -34,7 +34,8 @@ struct OrthogonalCollectionSection {
 final class OrthogonalCollectionScrollView: UIScrollView {
     weak var collection: UICollectionView?
     override var updatesPreviewOnScroll: Bool { true }
-    override var previewScrollSnapInterval: CGFloat? { interval }
+    override var previewScrollSnapInterval: CGFloat? { isReordering ? nil : interval }
+    var isReordering = false
     private var interval: CGFloat?
 
     func apply(_ section: OrthogonalCollectionSection, scrollEnabled: Bool) {

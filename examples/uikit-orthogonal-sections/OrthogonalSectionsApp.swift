@@ -35,7 +35,8 @@ private final class LaneBadge: UICollectionReusableView {
 
 private final class OrthogonalSectionsScreen: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     private static let badge = "LaneBadge"
-    private let status = UILabel(frame: CGRect(x: 12, y: 380, width: 296, height: 36))
+    private let status = UILabel(frame: CGRect(x: 126, y: 380, width: 182, height: 36))
+    private var laneItems = Array(1...36)
     private lazy var collection = UICollectionView(frame: CGRect(x: 12, y: 68, width: 296, height: 300),
                                                     collectionViewLayout: makeLayout())
 
@@ -55,6 +56,11 @@ private final class OrthogonalSectionsScreen: UIViewController, UICollectionView
         addButton("Jump to lane item", x: 164) { [weak self] in
             self?.collection.scrollToItem(at: IndexPath(item: 24, section: 0), at: [.left, .top], animated: false)
         }
+        let edit = UIButton(type: .system)
+        edit.frame = CGRect(x: 12, y: 378, width: 108, height: 42)
+        edit.setTitle("Edit lane", for: .normal)
+        edit.addAction(UIAction { [weak self] _ in self?.collection.isEditing.toggle() }, for: .touchUpInside)
+        view.addSubview(edit)
     }
 
     private func makeLayout() -> UICollectionViewCompositionalLayout {
@@ -99,11 +105,12 @@ private final class OrthogonalSectionsScreen: UIViewController, UICollectionView
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 36 }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "Card", for: indexPath)
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "Card", for: indexPath) as! UICollectionViewListCell
         var configuration = UIListContentConfiguration.cell()
         configuration.text = label(at: indexPath)
         cell.contentConfiguration = configuration
         cell.backgroundColor = .systemGray4
+        cell.accessories = indexPath.section == 0 ? [.reorder()] : []
         return cell
     }
 
@@ -116,7 +123,19 @@ private final class OrthogonalSectionsScreen: UIViewController, UICollectionView
         status.text = "Selected \(label(at: indexPath))"
     }
 
-    private func label(at path: IndexPath) -> String { "Item \(path.section + 1).\(path.item + 1)" }
+    func collectionView(_ collectionView: UICollectionView, canMoveItemAt path: IndexPath) -> Bool { path.section == 0 }
+
+    func collectionView(_ collectionView: UICollectionView, moveItemAt source: IndexPath, to destination: IndexPath) {
+        guard source.section == 0, destination.section == 0 else { return }
+        let item = laneItems.remove(at: source.item)
+        laneItems.insert(item, at: destination.item)
+        status.text = "Moved \(item) to \(destination.item + 1)"
+    }
+
+    private func label(at path: IndexPath) -> String {
+        let item = path.section == 0 ? laneItems[path.item] : path.item + 1
+        return "Item \(path.section + 1).\(item)"
+    }
 
     private func addButton(_ title: String, x: CGFloat, action: @escaping () -> Void) {
         let button = UIButton(type: .system)
