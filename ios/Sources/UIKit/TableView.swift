@@ -87,6 +87,9 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     private let primaryLabel = UILabel()
     private var secondaryLabel: UILabel?
     private let selectionBackground = UIView()
+    private let selectionFill = UIView()
+    private var roundsSelectionTop = false
+    private var roundsSelectionBottom = false
     private let separator = UIView()
     fileprivate var displayedIndexPath: IndexPath?
     var previewSwipeIDs: TableSwipeIDs?
@@ -103,7 +106,8 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     }
 
     private func configure(_ style: CellStyle) {
-        selectionBackground.backgroundColor = .systemGray4
+        selectionFill.backgroundColor = .systemGray4
+        selectionBackground.addSubview(selectionFill)
         selectionBackground.isHidden = true
         addSubview(selectionBackground)
         addSubview(contentView)
@@ -163,7 +167,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
         contentView.frame = bounds
         updateContentConfiguration(force: false)
         configuredContent.layout(in: contentView)
-        selectionBackground.frame = bounds
+        layoutSelectionBackground()
         let width = max(0, bounds.width - 32)
         let automatic = (superview as? UITableView)?.rowHeight == UITableView.automaticDimension
         if automatic, contentConfiguration == nil {
@@ -187,8 +191,24 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
         separator.frame = CGRect(x: 16, y: max(0, bounds.height - pixel), width: max(0, bounds.width - 16), height: pixel)
     }
 
-    fileprivate func setSeparator(_ color: UIColor?) {
+    private func layoutSelectionBackground() {
+        selectionBackground.frame = bounds
+        let radius = CGFloat(roundsSelectionTop || roundsSelectionBottom ? 10 : 0)
+        // Extend the fill beyond a square edge so only the outside corners of a group are rounded.
+        let start = roundsSelectionTop ? 0 : radius
+        let end = roundsSelectionBottom ? 0 : radius
+        selectionFill.frame = CGRect(x: 0, y: -start, width: bounds.width, height: bounds.height + start + end)
+        selectionFill.layer.cornerRadius = radius
+        selectionBackground.clipsToBounds = radius > 0
+    }
+
+    fileprivate func setSectionAppearance(separator color: UIColor?, roundsTop: Bool, roundsBottom: Bool) {
         separator.backgroundColor = color
+        if roundsSelectionTop != roundsTop || roundsSelectionBottom != roundsBottom {
+            roundsSelectionTop = roundsTop
+            roundsSelectionBottom = roundsBottom
+            setNeedsLayout()
+        }
     }
 
     var previewSelection: (table: UITableView, indexPath: IndexPath)? {
@@ -211,7 +231,7 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
 }
 
 open class UITableView: UIScrollView {
-    public enum Style: Int { case plain }
+    public enum Style: Int { case plain, grouped, insetGrouped }
     public enum ScrollPosition: Int { case none, top, middle, bottom }
     public enum RowAnimation: Int {
         case fade, right, left, top, bottom, none, middle
@@ -280,6 +300,7 @@ open class UITableView: UIScrollView {
     private var registeredCells: [String: UITableViewCell.Type] = [:]
     private var reusableCells: [UITableViewCell] = []
     private var displayedCells: [IndexPath: UITableViewCell] = [:]
+    private let sectionBackgrounds = ListSectionBackgrounds()
     let previewRowSwipes = TableRowSwipes()
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
@@ -303,7 +324,7 @@ open class UITableView: UIScrollView {
     private var rowGeometry: TableRowGeometry {
         let counts = sections
         return TableRowGeometry(
-            counts: counts, width: bounds.width, estimate: rowExtent,
+            counts: counts, width: bounds.width, style: style, estimate: rowExtent,
             heights: measuredWidth == bounds.width ? measuredHeights : [:],
             accessories: descriptions(for: counts),
             accessoryHeights: accessoryWidth == bounds.width ? accessoryHeights : [:],
@@ -331,7 +352,7 @@ open class UITableView: UIScrollView {
     public init(frame: CGRect, style: Style) {
         self.style = style
         super.init(frame: frame)
-        backgroundColor = .systemBackground
+        backgroundColor = style == .plain ? .systemBackground : .systemGroupedBackground
     }
 
     public override convenience init(frame: CGRect) {
@@ -616,6 +637,7 @@ open class UITableView: UIScrollView {
                              max(0, geometry.height - bounds.height))
             if contentOffset.y != offset { contentOffset = CGPoint(x: 0, y: offset) }
             guard reloadRevision == revision else { return }
+            sectionBackgrounds.display(geometry.visibleBackgrounds(in: bounds), in: self)
             let visible = geometry.visibleRows(in: bounds)
             let visiblePaths = Set(visible.map(\.path))
             for path in Array(displayedCells.keys) where !visiblePaths.contains(path) { recycleCell(at: path) }
@@ -639,7 +661,11 @@ open class UITableView: UIScrollView {
                     continue
                 }
                 cell.frame = frame
-                cell.setSeparator(separatorStyle == .none ? nil : separatorColor)
+                let isLast = geometry.isLastRow(path)
+                let hidesSeparator = separatorStyle == .none || (style != .plain && isLast)
+                cell.setSectionAppearance(separator: hidesSeparator ? nil : separatorColor,
+                                          roundsTop: style == .insetGrouped && path.row == 0,
+                                          roundsBottom: style == .insetGrouped && isLast)
                 if usesAutomaticHeight, measured.insert(path).inserted {
                     let height = cell.sizeThatFits(CGSize(width: frame.width, height: .infinity)).height
                     guard reloadRevision == revision else { return }
@@ -758,7 +784,13 @@ open class UITableView: UIScrollView {
         let view = UITableViewHeaderFooterView(reuseIdentifier: nil)
         var configuration = view.defaultContentConfiguration()
         configuration.text = title
-        if key.kind == .footer { configuration.textProperties.font = .systemFont(ofSize: 13) }
+        if style != .plain {
+            view.backgroundColor = nil
+            configuration.textProperties.color = UIColor.label.withAlphaComponent(0.65)
+            configuration.textProperties.font = .systemFont(ofSize: 13, weight: key.kind == .header ? .semibold : .regular)
+        } else if key.kind == .footer {
+            configuration.textProperties.font = .systemFont(ofSize: 13)
+        }
         view.contentConfiguration = configuration
         return view
     }
@@ -828,15 +860,22 @@ private struct TableRowGeometry {
     private let sections: [Section]
     private let heights: [IndexPath: CGFloat]
     private let width: CGFloat
+    private let style: UITableView.Style
+    private let inset: CGFloat
     private let estimate: CGFloat
     let height: CGFloat
     let tableHeader: CGRect
     let tableFooter: CGRect
 
-    init(counts: [Int], width: CGFloat, estimate: CGFloat, heights: [IndexPath: CGFloat],
+    init(counts: [Int], width: CGFloat, style: UITableView.Style, estimate: CGFloat, heights: [IndexPath: CGFloat],
          accessories: [TableSectionAccessory: TableSectionAccessoryDescription],
          accessoryHeights: [TableSectionAccessory: CGFloat], topPadding: CGFloat, header: CGFloat, footer: CGFloat) {
         self.width = width
+        self.style = style
+        let inset = style == .insetGrouped ? min(20, width / 4) : 0
+        self.inset = inset
+        let rowWidth = max(0, width - 2 * inset)
+        let groupSpacing: CGFloat = style == .plain ? 0 : 10
         self.estimate = estimate
         self.heights = heights
         let bySection = Dictionary(grouping: heights.keys, by: \.section)
@@ -856,11 +895,12 @@ private struct TableRowGeometry {
             let start = end
             let headerHeight = accessoryHeight(section, .header)
             let footerHeight = accessoryHeight(section, .footer)
-            let paddedStart = start + (headerHeight > 0 ? topPadding : 0)
-            let header = CGRect(x: 0, y: paddedStart, width: width, height: headerHeight)
+            let sectionSpacing = count > 0 || headerHeight > 0 || footerHeight > 0 ? groupSpacing : 0
+            let paddedStart = start + sectionSpacing + (headerHeight > 0 ? topPadding : 0)
+            let header = CGRect(x: inset, y: paddedStart, width: rowWidth, height: headerHeight)
             let rowsEnd = header.maxY + extents.offset(at: count)
-            let footer = CGRect(x: 0, y: rowsEnd, width: width, height: footerHeight)
-            end = footer.maxY
+            let footer = CGRect(x: inset, y: rowsEnd, width: rowWidth, height: footerHeight)
+            end = footer.maxY + sectionSpacing
             return Section(start: start, end: end, rowsStart: header.maxY, header: header, footer: footer, extents: extents)
         }
         tableFooter = CGRect(x: 0, y: end, width: width, height: footer)
@@ -871,8 +911,28 @@ private struct TableRowGeometry {
         guard path.count == 2, sections.indices.contains(path.section),
               (0..<sections[path.section].extents.count).contains(path.row) else { return .zero }
         let section = sections[path.section]
-        return CGRect(x: 0, y: section.rowsStart + section.extents.offset(at: path.row),
-                      width: width, height: heights[path] ?? estimate)
+        return CGRect(x: inset, y: section.rowsStart + section.extents.offset(at: path.row),
+                      width: max(0, width - 2 * inset), height: heights[path] ?? estimate)
+    }
+
+    func isLastRow(_ path: IndexPath) -> Bool {
+        path.row == sections[path.section].extents.count - 1
+    }
+
+    func visibleBackgrounds(in bounds: CGRect) -> [Int: ListSectionBackground] {
+        guard style != .plain, !bounds.isEmpty else { return [:] }
+        var backgrounds: [Int: ListSectionBackground] = [:]
+        for (index, section) in sections.enumerated() {
+            guard section.end > bounds.minY else { continue }
+            guard section.start < bounds.maxY else { break }
+            let rows = CGRect(x: inset, y: section.rowsStart, width: max(0, width - 2 * inset),
+                              height: section.footer.minY - section.rowsStart)
+            if rows.intersects(bounds) {
+                backgrounds[index] = ListSectionBackground(frame: rows, rows: rows, rowColor: .secondarySystemGroupedBackground,
+                                                           cornerRadius: style == .insetGrouped ? 10 : 0)
+            }
+        }
+        return backgrounds
     }
 
     func sectionFrame(at index: Int) -> CGRect {
@@ -895,8 +955,10 @@ private struct TableRowGeometry {
             if section.start >= bounds.maxY { break }
             var header = section.header
             var footer = section.footer
-            header.origin.y = min(max(header.minY, bounds.minY), footer.minY - header.height)
-            footer.origin.y = max(min(footer.minY, bounds.maxY - footer.height), section.header.maxY)
+            if style == .plain {
+                header.origin.y = min(max(header.minY, bounds.minY), footer.minY - header.height)
+                footer.origin.y = max(min(footer.minY, bounds.maxY - footer.height), section.header.maxY)
+            }
             for (kind, frame) in [(TableSectionAccessory.Kind.header, header), (.footer, footer)]
                 where frame.maxY >= bounds.minY && frame.minY < bounds.maxY {
                 result.append((.init(section: index, kind: kind), frame))

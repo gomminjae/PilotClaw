@@ -71,14 +71,16 @@ struct CollectionListRow {
     let showsSeparator: Bool
 }
 
-struct CollectionListSectionBackground {
+struct ListSectionBackground {
     let frame: CGRect
     let rows: CGRect
-    let configuration: UICollectionLayoutListConfiguration
+    var sectionColor: UIColor?
+    var rowColor: UIColor?
+    var cornerRadius: CGFloat = 0
 }
 
 @MainActor
-final class CollectionListBackgrounds {
+final class ListSectionBackgrounds {
     private final class SectionView: UIView {
         let rows = UIView()
 
@@ -88,30 +90,28 @@ final class CollectionListBackgrounds {
             addSubview(rows)
         }
 
-        func apply(_ background: CollectionListSectionBackground, over collectionColor: UIColor?) {
-            let configuration = background.configuration
+        func apply(_ background: ListSectionBackground, over color: UIColor?) {
             frame = background.frame
-            let sectionColor = configuration.previewBackgroundColor
-            backgroundColor = sectionColor === collectionColor ? nil : sectionColor
+            backgroundColor = background.sectionColor === color ? nil : background.sectionColor
             rows.frame = background.rows.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            rows.backgroundColor = configuration.appearance == .plain ? nil : .secondarySystemGroupedBackground
-            rows.layer.cornerRadius = configuration.appearance == .insetGrouped ? 10 : 0
+            rows.backgroundColor = background.rowColor
+            rows.layer.cornerRadius = background.cornerRadius
         }
     }
 
     private var views: [Int: SectionView] = [:]
 
-    func display(_ backgrounds: [Int: CollectionListSectionBackground], in collection: UICollectionView) {
+    func display(_ backgrounds: [Int: ListSectionBackground], in host: UIView) {
         for index in Array(views.keys) where backgrounds[index] == nil {
             views.removeValue(forKey: index)?.removeFromSuperview()
         }
         for (index, background) in backgrounds {
             let view = views[index] ?? SectionView()
-            view.apply(background, over: collection.backgroundColor)
+            view.apply(background, over: host.backgroundColor)
             if view.superview == nil {
                 views[index] = view
-                collection.addSubview(view)
-                collection.sendSubviewToBack(view)
+                host.addSubview(view)
+                host.sendSubviewToBack(view)
             }
         }
     }

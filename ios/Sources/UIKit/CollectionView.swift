@@ -274,7 +274,7 @@ open class UICollectionView: UIScrollView {
     private var displayedSupplementary: [CollectionSupplementaryKey: UICollectionReusableView] = [:]
     private var displayedItemSupplementary: Set<CollectionSupplementaryKey> = []
     private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
-    private let listBackgrounds = CollectionListBackgrounds()
+    private let listBackgrounds = ListSectionBackgrounds()
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -871,7 +871,7 @@ protocol CollectionLayoutGeometry {
     var contentSize: CGSize { get }
     var supplementary: [CollectionSupplementaryLayout] { get }
     var hasEstimatedHeights: Bool { get }
-    var listSectionBackgrounds: [Int: CollectionListSectionBackground] { get }
+    var listSectionBackgrounds: [Int: ListSectionBackground] { get }
     func listRow(at path: IndexPath) -> CollectionListRow?
     func estimatesHeight(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
@@ -886,7 +886,7 @@ protocol CollectionLayoutGeometry {
 
 extension CollectionLayoutGeometry {
     var supplementary: [CollectionSupplementaryLayout] { [] }
-    var listSectionBackgrounds: [Int: CollectionListSectionBackground] { [:] }
+    var listSectionBackgrounds: [Int: ListSectionBackground] { [:] }
     func listRow(at path: IndexPath) -> CollectionListRow? { nil }
     var remeasuresContents: Bool { hasEstimatedHeights || supplementary.contains { !$0.estimatedDimensions.isEmpty } }
 

@@ -369,7 +369,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
     let axis: UICollectionViewFlowLayout.ScrollDirection
     let contentSize: CGSize
     let supplementary: [CollectionSupplementaryLayout]
-    let listSectionBackgrounds: [Int: CollectionListSectionBackground]
+    let listSectionBackgrounds: [Int: ListSectionBackground]
     private let sections: [Section?]
     private let heights: [IndexPath: CGFloat]
     private let supplementaryBleed: CGSize?
@@ -403,7 +403,7 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
         var sections: [Section?] = []
         var itemSupplementaryBleed: CGSize?
         var supplementary: [CollectionSupplementaryLayout] = []
-        var listBackgrounds: [Int: CollectionListSectionBackground] = [:]
+        var listBackgrounds: [Int: ListSectionBackground] = [:]
         for (index, count) in counts.enumerated() {
             guard let layout = section(index) else {
                 sections.append(nil)
@@ -479,10 +479,12 @@ private struct CompositionalGeometry: CollectionLayoutGeometry {
             }
             let list = axis == .vertical && orthogonal == nil ? layout.listConfiguration : nil
             if let list {
-                listBackgrounds[index] = CollectionListSectionBackground(
+                listBackgrounds[index] = ListSectionBackground(
                     frame: CGRect(x: 0, y: cursor, width: viewport.width, height: end + trailingLength + endInset - cursor),
                     rows: CGRect(x: container.minX, y: start, width: container.width, height: itemsLength),
-                    configuration: list
+                    sectionColor: list.previewBackgroundColor,
+                    rowColor: list.appearance == .plain ? nil : .secondarySystemGroupedBackground,
+                    cornerRadius: list.appearance == .insetGrouped ? 10 : 0
                 )
             }
             if groups > 0 {
