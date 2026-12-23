@@ -1,8 +1,51 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inlay live demos</title>
-<h1>Inlay live demos</h1>
-<p><a href="https://github.com/gomminjae/inlay">Inlay on GitHub</a></p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Try two interactive SwiftUI and Expo previews published with Inlay Studio.">
+  <title>Inlay live demos</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #22311c; background: #f3f8ed; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1040px; margin: 0 auto; padding: 42px 24px; }
+    header { margin-bottom: 28px; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+    .brand { color: #274f15; font-size: 1.5rem; font-weight: 760; letter-spacing: -.06em; }
+    a { color: #2b5e1d; text-underline-offset: .19em; }
+    a:focus-visible { outline: 2px solid #497e26; outline-offset: 4px; }
+    h1 { margin: 30px 0 6px; font-size: clamp(2rem, 6vw, 3.5rem); line-height: 1.05; letter-spacing: -.055em; }
+    p { margin: 0; }
+    header p, .description { color: #50634a; }
+    .demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    article { border: 1px solid #d4e2ca; border-radius: 18px; background: #fff; padding: 20px; min-width: 0; }
+    h2 { margin: 0 0 3px; letter-spacing: -.025em; }
+    iframe { display: block; width: 100%; height: 390px; margin: 16px 0 10px; border: 1px solid #e1eadb; border-radius: 12px; background: #f5faec; }
+    @media (max-width: 760px) { .demos { grid-template-columns: 1fr; } main { padding: 26px 16px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="top"><span class="brand">Inlay</span><a href="https://github.com/gomminjae/inlay">GitHub repository</a></div>
+      <h1>Interactive app demos</h1>
+      <p>Try a SwiftUI screen and an Expo screen published with Inlay Studio.</p>
+    </header>
+    <div class="demos">
+      <article>
+        <h2>SwiftUI trail card</h2>
+        <p class="description">Save the route to your trail list.</p>
+        <iframe title="SwiftUI trail card" src="https://gomminjae.github.io/inlay/inlay-previews/1761951ae7d548b885974bffb3ee9dd5/index.html?width=390&amp;height=390"></iframe>
+        <a href="https://gomminjae.github.io/inlay/inlay-previews/1761951ae7d548b885974bffb3ee9dd5/index.html?width=390&amp;height=390">Open SwiftUI preview</a>
+      </article>
+      <article>
+        <h2>Expo gear checklist</h2>
+        <p class="description">Pack an item and watch the count update.</p>
+        <iframe title="Expo gear checklist" src="https://gomminjae.github.io/inlay/inlay-previews/1bf9b5260bd64857a22c7f7b7d3f5c41/"></iframe>
+        <a href="https://gomminjae.github.io/inlay/inlay-previews/1bf9b5260bd64857a22c7f7b7d3f5c41/">Open Expo preview</a>
+      </article>
+    </div>
+  </main>
+</body>
 </html>
