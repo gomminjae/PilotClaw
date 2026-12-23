@@ -477,6 +477,8 @@ Use a plain `UITableView` with a `UITableViewDataSource` and fixed `rowHeight`. 
 
 Use `tableHeaderView` and `tableFooterView` for content before and after the rows. A plain table supports section titles from its data source, custom section views from its delegate, and the reusable `UITableViewHeaderFooterView` class. Section headers and footers stay visible while their section scrolls. Run `inlay run examples/uikit-table-sections` to try the example.
 
+Choose `UITableView.Style.grouped` or `.insetGrouped` for settings-style tables. Grouped headers and footers scroll with their sections. Inset groups use rounded row backgrounds, and automatic row heights fit their inset content width. Run `inlay run examples/uikit-grouped-tables` to compare both styles and jump between sections.
+
 Use `UICollectionViewFlowLayout` with fixed item size, section insets, and horizontal or vertical scrolling. `UICollectionView` requests and reuses visible items through its data source, supports item selection, and can scroll to an index path. Run `inlay run examples/uikit-collection-view` to try [the grid example](examples/uikit-collection-view/CollectionApp.swift).
 
 Use `UICollectionViewCompositionalLayout` with a section or section provider, nested horizontal and vertical groups, fractional or absolute dimensions, insets, and spacing. Items use the same on-demand reuse and index-path scrolling as flow layout. Run `inlay run examples/uikit-compositional-layout` to try [the adaptive collection example](examples/uikit-compositional-layout/LayoutApp.swift).

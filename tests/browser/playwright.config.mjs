@@ -107,6 +107,8 @@ export default defineConfig({
     previewProject("uikit-orthogonal-sections", 8997, { exported: true }),
     previewProject("uikit-table-sections", 8988),
     previewProject("uikit-table-sections", 8989, { exported: true }),
+    previewProject("uikit-grouped-tables", 9021),
+    previewProject("uikit-grouped-tables", 9022, { exported: true }),
     previewProject("uikit-self-sizing", 8984),
     previewProject("uikit-self-sizing", 8985, { exported: true }),
     previewProject("uikit-diffable-data-source", 8977),
