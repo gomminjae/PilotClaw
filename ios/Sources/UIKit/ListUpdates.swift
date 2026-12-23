@@ -9,6 +9,11 @@ struct ListUpdateMapping {
     let item: (IndexPath) -> IndexPath?
     var reloadedSections: Set<Int> = []
     var reloadedItems: Set<IndexPath> = []
+    var reconfiguredItems: Set<IndexPath> = []
+
+    var reconfiguredDestinations: [IndexPath] {
+        reconfiguredItems.compactMap(retainedItem).sorted()
+    }
 
     func retainedSection(_ index: Int) -> Int? {
         reloadedSections.contains(index) ? nil : section(index)
@@ -22,11 +27,11 @@ struct ListUpdateMapping {
 
 struct ListChanges<Index: Hashable> {
     enum Operation {
-        case insert([Index]), delete([Index]), reload([Index]), move(Index, Index)
+        case insert([Index]), delete([Index]), reload([Index]), reconfigure([Index]), move(Index, Index)
 
         var isEmpty: Bool {
             switch self {
-            case .insert(let indices), .delete(let indices), .reload(let indices): indices.isEmpty
+            case .insert(let indices), .delete(let indices), .reload(let indices), .reconfigure(let indices): indices.isEmpty
             case .move: false
             }
         }
@@ -35,6 +40,7 @@ struct ListChanges<Index: Hashable> {
     var inserted: Set<Index> = []
     var deleted: Set<Index> = []
     var reloaded: Set<Index> = []
+    var reconfigured: Set<Index> = []
     var moved: [Index: Index] = [:]
     var valid = true
 
@@ -46,6 +52,8 @@ struct ListChanges<Index: Hashable> {
             for index in indices where !deleted.insert(index).inserted { valid = false }
         case .reload(let indices):
             for index in indices where !reloaded.insert(index).inserted { valid = false }
+        case .reconfigure(let indices):
+            reconfigured.formUnion(indices)
         case .move(let source, let destination):
             if moved.updateValue(destination, forKey: source) != nil { valid = false }
         }
@@ -93,7 +101,8 @@ struct ListBatch {
 
         var isEmpty: Bool {
             sections.inserted.isEmpty && sections.deleted.isEmpty && sections.reloaded.isEmpty && sections.moved.isEmpty &&
-                items.inserted.isEmpty && items.deleted.isEmpty && items.reloaded.isEmpty && items.moved.isEmpty
+                items.inserted.isEmpty && items.deleted.isEmpty && items.reloaded.isEmpty && items.reconfigured.isEmpty &&
+                items.moved.isEmpty
         }
 
         func mapping(to next: [Int]) -> ListUpdateMapping? {
@@ -115,6 +124,7 @@ struct ListBatch {
             let sources = Set(items.moved.keys)
             let destinations = Set(items.moved.values)
             guard items.deleted.allSatisfy(validSource), items.reloaded.allSatisfy(validSource),
+                  items.reconfigured.allSatisfy(validSource), items.reconfigured.isDisjoint(with: items.deleted),
                   sources.allSatisfy(validSource), items.inserted.allSatisfy(validDestination),
                   destinations.allSatisfy(validDestination), destinations.count == items.moved.count,
                   items.deleted.isDisjoint(with: items.reloaded), items.deleted.isDisjoint(with: sources),
@@ -140,7 +150,8 @@ struct ListBatch {
                     return (0..<next[section]).contains(path.item) ? IndexPath(item: path.item, section: section) : nil
                 }
                 return rowMaps[path.section]?.destination(of: path.item).map { IndexPath(item: $0, section: section) }
-            }, reloadedSections: sections.reloaded, reloadedItems: items.reloaded)
+            }, reloadedSections: sections.reloaded, reloadedItems: items.reloaded,
+               reconfiguredItems: items.reconfigured)
         }
     }
 }
