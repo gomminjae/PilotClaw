@@ -95,7 +95,9 @@ open class UICollectionViewLayout: NSObject {
 open class UICollectionViewFlowLayout: UICollectionViewLayout {
     public enum ScrollDirection: Int { case vertical, horizontal }
 
+    nonisolated public static let automaticSize = CGSize(width: -1, height: -1)
     open var itemSize = CGSize(width: 50, height: 50) { didSet { invalidateLayout() } }
+    open var estimatedItemSize: CGSize = .zero { didSet { invalidateLayout() } }
     open var minimumLineSpacing: CGFloat = 10 { didSet { invalidateLayout() } }
     open var minimumInteritemSpacing: CGFloat = 10 { didSet { invalidateLayout() } }
     open var headerReferenceSize: CGSize = .zero { didSet { invalidateLayout() } }
@@ -171,7 +173,16 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
 
     open override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes)
         -> UICollectionViewLayoutAttributes {
-        let size = sizeThatFits(CGSize(width: layoutAttributes.size.width, height: .infinity))
+        let fitsWidth = layoutAttributes.estimatedDimensions.contains(.width)
+        var width = layoutAttributes.size.width
+        if fitsWidth, contentConfiguration == nil {
+            let compressed = contentView.systemLayoutSizeFitting(.zero)
+            if compressed.width.isFinite, compressed.width > 0 {
+                width = compressed.width
+            }
+        }
+        let size = sizeThatFits(CGSize(width: width, height: .infinity))
+        if fitsWidth, size.width.isFinite, size.width > 0 { layoutAttributes.size.width = size.width }
         if size.height.isFinite, size.height > 0 { layoutAttributes.size.height = size.height }
         return layoutAttributes
     }
@@ -289,11 +300,13 @@ open class UICollectionView: UIScrollView {
     private var batch = ListBatch()
     let listMotion = ListUpdateMotion()
     fileprivate var measuredItemHeights: [IndexPath: CGFloat] = [:]
+    private var measuredItemWidths: [IndexPath: CGFloat] = [:]
     private var measuredSupplementarySizes: [CollectionSupplementaryKey: CGSize] = [:]
     private var measuredViewport: CGSize?
 
     func invalidateMeasuredItems() {
         measuredItemHeights.removeAll()
+        measuredItemWidths.removeAll()
         measuredSupplementarySizes.removeAll()
         measuredViewport = nil
         setNeedsLayout()
@@ -573,6 +586,7 @@ open class UICollectionView: UIScrollView {
         displayed = remapListEntries(displayed, by: mapping.retainedItem)
         for (path, cell) in displayed { cell.displayedIndexPath = path }
         measuredItemHeights = remapListEntries(measuredItemHeights, by: mapping.retainedItem)
+        measuredItemWidths = remapListEntries(measuredItemWidths, by: mapping.retainedItem)
 
         for (section, view) in orthogonalViews where mapping.retainedSection(section) == nil {
             view.removeFromSuperview()
@@ -611,6 +625,7 @@ open class UICollectionView: UIScrollView {
     private func reconfigureVisibleItem(at path: IndexPath, revision: UInt) {
         guard let cell = displayed[path], let dataSource else {
             measuredItemHeights[path] = nil
+            measuredItemWidths[path] = nil
             return
         }
         let previous = reconfiguringItem
@@ -688,6 +703,7 @@ open class UICollectionView: UIScrollView {
         let revision = reloadRevision
         if measuredViewport != bounds.size {
             measuredItemHeights.removeAll()
+            measuredItemWidths.removeAll()
             measuredSupplementarySizes.removeAll()
             measuredViewport = bounds.size
         }
@@ -749,12 +765,18 @@ open class UICollectionView: UIScrollView {
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
                     let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
                     attributes.frame = frame
-                    let height = cell.preferredLayoutAttributesFitting(attributes).size.height
+                    let estimatesWidth = geometry.estimatesWidth(at: path)
+                    attributes.estimatedDimensions = estimatesWidth ? [.width, .height] : .height
+                    let size = cell.preferredLayoutAttributesFitting(attributes).size
                     guard reloadRevision == revision else { return }
-                    if height.isFinite, height > 0 {
-                        let rounded = max(listRow == nil ? 1 : CollectionListRow.minimumHeight, ceil(height))
-                        resized = resized || rounded != frame.height
+                    if let height = fittedLength(size.height) {
+                        let rounded = max(listRow == nil ? 1 : CollectionListRow.minimumHeight, height)
+                        resized = resized || (measuredItemHeights[path] ?? frame.height) != rounded
                         measuredItemHeights[path] = rounded
+                    }
+                    if estimatesWidth, let width = fittedLength(size.width) {
+                        resized = resized || (measuredItemWidths[path] ?? frame.width) != width
+                        measuredItemWidths[path] = width
                     }
                 }
             }
@@ -777,6 +799,8 @@ open class UICollectionView: UIScrollView {
         }
         guard let flow = layout as? UICollectionViewFlowLayout else { return nil }
         return CollectionGeometry(flow: flow, counts: sections, viewport: bounds.size,
+                                  widths: measuredViewport == bounds.size ? measuredItemWidths : [:],
+                                  heights: measuredViewport == bounds.size ? measuredItemHeights : [:],
                                   collection: self, delegate: delegate as? any UICollectionViewDelegateFlowLayout)
     }
 
@@ -934,6 +958,7 @@ protocol CollectionLayoutGeometry {
     var listSectionBackgrounds: [Int: ListSectionBackground] { get }
     func listRow(at path: IndexPath) -> CollectionListRow?
     func estimatesHeight(at path: IndexPath) -> Bool
+    func estimatesWidth(at path: IndexPath) -> Bool
     func frame(for path: IndexPath) -> CGRect?
     func visibleItems(in bounds: CGRect) -> [(path: IndexPath, frame: CGRect)]
     func itemSupplementaryLayout(for key: CollectionSupplementaryKey) -> CollectionSupplementaryLayout?
@@ -963,6 +988,7 @@ extension CollectionLayoutGeometry {
 
     var hasEstimatedHeights: Bool { false }
     func estimatesHeight(at path: IndexPath) -> Bool { false }
+    func estimatesWidth(at path: IndexPath) -> Bool { false }
 
     func offset(at value: CGFloat, viewport: CGSize) -> CGPoint {
         let maximum = max(0, axis.primary(contentSize) - axis.primary(viewport))
@@ -1009,6 +1035,79 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
         let count: Int
         let start: CGFloat
         let lines: Int
+        let fitted: FittedLines?
+    }
+
+    private struct FittedLines {
+        struct Line {
+            let start: CGFloat
+            let end: CGFloat
+            let items: Range<Int>
+        }
+
+        let frames: [CGRect]
+        let lines: [Line]
+        let end: CGFloat
+
+        init(count: Int, section: Int, start: CGFloat, crossInset: CGFloat, available: CGFloat,
+             estimate: CGSize, widths: [IndexPath: CGFloat], heights: [IndexPath: CGFloat],
+             axis: UICollectionViewFlowLayout.ScrollDirection, spacing: CGFloat, lineSpacing: CGFloat) {
+            var frames: [CGRect] = []
+            var lines: [Line] = []
+            var line: [CGSize] = []
+            var length: CGFloat = 0
+            var used: CGFloat = 0
+            var primary = start
+            var end = start
+
+            func finishLine() {
+                let first = frames.count
+                let gap = line.count > 1 ? max(spacing, (available - used) / CGFloat(line.count - 1)) : spacing
+                var cross = crossInset
+                for size in line {
+                    let centered = primary + (length - axis.primary(size)) / 2
+                    frames.append(CGRect(origin: axis.point(primary: centered, cross: cross), size: size))
+                    cross += axis.cross(size) + gap
+                }
+                end = primary + length
+                lines.append(Line(start: primary, end: end, items: first..<frames.count))
+                primary = end + lineSpacing
+                line.removeAll(keepingCapacity: true)
+                length = 0
+                used = 0
+            }
+
+            for item in 0..<count {
+                let path = IndexPath(item: item, section: section)
+                let fitted = CGSize(width: widths[path] ?? estimate.width, height: heights[path] ?? estimate.height)
+                let cross = min(axis.cross(fitted), max(1, available))
+                if !line.isEmpty, used + CGFloat(line.count) * spacing + cross > available { finishLine() }
+                used += cross
+                let primaryLength = axis.primary(fitted)
+                length = max(length, primaryLength)
+                line.append(axis.size(primary: primaryLength, cross: cross))
+            }
+            if !line.isEmpty { finishLine() }
+            self.frames = frames
+            self.lines = lines
+            self.end = end
+        }
+
+        func visibleItems(from start: CGFloat, to end: CGFloat) -> Range<Int> {
+            var low = 0
+            var high = lines.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if lines[middle].end > start {
+                    high = middle
+                } else {
+                    low = middle + 1
+                }
+            }
+            let stop = lines[low...].firstIndex { $0.start >= end } ?? lines.count
+            guard low < stop else { return 0..<0 }
+            return lines[low].items.lowerBound..<lines[stop - 1].items.upperBound
+        }
     }
 
     let axis: UICollectionViewFlowLayout.ScrollDirection
@@ -1020,15 +1119,19 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
     private let crossInset: CGFloat
     private let sections: [Section]
     let supplementary: [CollectionSupplementaryLayout]
+    let hasEstimatedHeights: Bool
 
     @MainActor
     init?(flow: UICollectionViewFlowLayout, counts: [Int], viewport: CGSize,
+          widths: [IndexPath: CGFloat], heights: [IndexPath: CGFloat],
           collection: UICollectionView, delegate: (any UICollectionViewDelegateFlowLayout)?) {
         let axis = flow.scrollDirection
-        let itemSize = flow.itemSize
-        let length = axis.primary(itemSize)
-        let width = axis.cross(itemSize)
-        guard length.isFinite, width.isFinite, length > 0, width > 0 else { return nil }
+        let estimate = flow.estimatedItemSize
+        let estimates = estimate != .zero
+        let initialSize = estimates && estimate != UICollectionViewFlowLayout.automaticSize ? estimate : flow.itemSize
+        let length = axis.primary(initialSize)
+        let initialWidth = axis.cross(initialSize)
+        guard length.isFinite, initialWidth.isFinite, length > 0, initialWidth > 0 else { return nil }
         let insets = flow.sectionInset
         func nonnegative(_ value: CGFloat) -> CGFloat { value.isFinite ? max(0, value) : 0 }
 
@@ -1039,12 +1142,15 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
         let spacing = nonnegative(flow.minimumInteritemSpacing)
         let lineSpacing = nonnegative(flow.minimumLineSpacing)
         let available = max(0, axis.cross(viewport) - crossInset - crossEnd)
+        let width = estimates ? min(initialWidth, max(1, available)) : initialWidth
+        let itemSize = axis.size(primary: length, cross: width)
         let slots = ((available + spacing) / (width + spacing)).rounded(.down)
         let itemsPerLine = max(1, Int(exactly: slots) ?? 1)
         let gap = itemsPerLine > 1 ? max(spacing, (available - CGFloat(itemsPerLine) * width) / CGFloat(itemsPerLine - 1)) : spacing
         var sections: [Section] = []
         var supplementary: [CollectionSupplementaryLayout] = []
         var cursor: CGFloat = 0
+        let fittedSections = Set(widths.keys.map(\.section)).union(heights.keys.map(\.section))
         for (index, count) in counts.enumerated() {
             let headerSize = delegate?.collectionView(collection, layout: flow, referenceSizeForHeaderInSection: index)
                 ?? flow.headerReferenceSize
@@ -1054,9 +1160,14 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
             let footer = nonnegative(axis.primary(footerSize))
             let lines = count / itemsPerLine + (count % itemsPerLine == 0 ? 0 : 1)
             let headerEnd = cursor + header
-            sections.append(Section(count: count, start: headerEnd + start, lines: lines))
+            let firstItem = headerEnd + start
+            let fitted = estimates && count > 0 && fittedSections.contains(index) ? FittedLines(
+                count: count, section: index, start: firstItem, crossInset: crossInset, available: available,
+                estimate: itemSize, widths: widths, heights: heights, axis: axis, spacing: spacing,
+                lineSpacing: lineSpacing) : nil
+            sections.append(Section(count: count, start: firstItem, lines: lines, fitted: fitted))
             let footerStart = lines > 0
-                ? headerEnd + start + CGFloat(lines) * length + CGFloat(lines - 1) * lineSpacing + end
+                ? (fitted?.end ?? (firstItem + CGFloat(lines) * length + CGFloat(lines - 1) * lineSpacing)) + end
                 : headerEnd
             let path = IndexPath(item: 0, section: index)
             let cross = axis.cross(viewport)
@@ -1084,7 +1195,11 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
         self.crossInset = crossInset
         self.sections = sections
         self.supplementary = supplementary
+        self.hasEstimatedHeights = estimates
     }
+
+    func estimatesHeight(at path: IndexPath) -> Bool { hasEstimatedHeights }
+    func estimatesWidth(at path: IndexPath) -> Bool { hasEstimatedHeights }
 
     func frame(for path: IndexPath) -> CGRect? {
         guard path.count == 2, sections.indices.contains(path.section) else { return nil }
@@ -1094,6 +1209,7 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
     }
 
     private func frame(section: Section, item: Int) -> CGRect {
+        if let fitted = section.fitted { return fitted.frames[item] }
         let primary = section.start + CGFloat(item / itemsPerLine) * lineStride
         let cross = crossInset + CGFloat(item % itemsPerLine) * itemStride
         return CGRect(origin: axis.point(primary: primary, cross: cross), size: itemSize)
@@ -1106,6 +1222,15 @@ private struct CollectionGeometry: CollectionLayoutGeometry {
         var result: [(IndexPath, CGRect)] = []
         for (index, section) in sections.enumerated() where section.lines > 0 {
             guard section.start < end else { break }
+            if let fitted = section.fitted {
+                for item in fitted.visibleItems(from: start, to: end) {
+                    let rect = fitted.frames[item]
+                    if rect.intersects(bounds) {
+                        result.append((IndexPath(item: item, section: index), rect))
+                    }
+                }
+                continue
+            }
             let first = Int(exactly: max(0, ((start - section.start) / lineStride).rounded(.down))) ?? section.lines
             let last = min(section.lines, Int(exactly: ((end - section.start) / lineStride).rounded(.up)) ?? section.lines)
             guard first < last else { continue }
