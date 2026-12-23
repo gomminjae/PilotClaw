@@ -304,7 +304,7 @@ private struct WindowSnapshot {
 
     mutating func collect(
         _ view: UIView, at origin: CGPoint, enabled: Bool, depth: Int = 0,
-        swipeRow: TableSwipeRow? = nil,
+        swipeRow: ListSwipeRow? = nil,
         into elements: inout [PositionedElement]
     ) throws {
         guard depth < 64 else { throw PreviewFailure("UIKit view hierarchy exceeds 64 levels.") }
@@ -324,11 +324,10 @@ private struct WindowSnapshot {
             try collectContents(view, in: CGRect(origin: .zero, size: frame.size), shape: shape,
                                 enabled: enabled, depth: depth, into: &children)
             var content = Element.positioned(width: frame.width, height: frame.height, children: children)
-            if let swipeRow, let cell = view as? UITableViewCell, let table = cell.superview as? UITableView,
-               let scrollID = table.previewScrollID {
-                content = try table.previewRowSwipes.render(
-                    swipeRow, cell: cell, scrollID: scrollID, size: frame.size,
-                    layoutDirection: table.effectiveUserInterfaceLayoutDirection, content: content, controls: &controls
+            if let swipeRow, let scroll = view.superview as? UIScrollView, let scrollID = scroll.previewScrollID {
+                content = try swipeRow.swipes.render(
+                    swipeRow, cell: view, scrollID: scrollID, size: frame.size,
+                    layoutDirection: scroll.effectiveUserInterfaceLayoutDirection, content: content, controls: &controls
                 )
             }
             for recognizer in recognizers.reversed() {
@@ -399,9 +398,10 @@ private struct WindowSnapshot {
                 elements.append(PositionedElement(frame: frame, element: element))
             }
         }
-        let swipeRows: [ObjectIdentifier: TableSwipeRow]
-        if enabled, !frame.isEmpty, let table = view as? UITableView {
-            swipeRows = table.previewRowSwipes.rows(in: table)
+        let swipeRows: [ObjectIdentifier: ListSwipeRow]
+        if enabled, !frame.isEmpty {
+            swipeRows = (view as? UITableView)?.previewSwipeRows()
+                ?? (view as? UICollectionView)?.previewSwipeRows() ?? [:]
         } else {
             swipeRows = [:]
         }

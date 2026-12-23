@@ -39,23 +39,24 @@ open class UISwipeActionsConfiguration: NSObject {
 }
 
 @MainActor
-struct TableSwipeIDs {
+struct ListSwipeIDs {
     let gesture = Preview.allocateViewID()
     let disclosure = Preview.allocateViewID()
 }
 
-enum TableSwipeEdge {
+enum ListSwipeEdge {
     case leading, trailing
 }
 
-struct TableSwipeRow {
-    let ids: TableSwipeIDs
+struct ListSwipeRow {
+    let swipes: ListRowSwipes
+    let ids: ListSwipeIDs
     let leading: UISwipeActionsConfiguration?
     let trailing: UISwipeActionsConfiguration?
 }
 
 @MainActor
-final class TableRowSwipes {
+final class ListRowSwipes {
     @MainActor
     private struct Action {
         let value: UIContextualAction
@@ -83,47 +84,46 @@ final class TableRowSwipes {
 
     func close() { openRow = nil }
 
-    func close(for cell: UITableViewCell) {
+    func close(for cell: UIView) {
         guard let id = cell.previewSwipeIDs?.gesture, openRow?.rowID == id else { return }
         close()
     }
 
-    func rows(in table: UITableView) -> [ObjectIdentifier: TableSwipeRow] {
-        guard let delegate = table.delegate as? any UITableViewDelegate else {
-            close()
-            return [:]
-        }
-        let cells = table.visibleCells.filter { !$0.isHidden && $0.isUserInteractionEnabled }
-        var rows: [ObjectIdentifier: TableSwipeRow] = [:]
+    func rows<Cell: UIView>(
+        in scroll: UIScrollView, cells: [Cell], indexPath: (Cell) -> IndexPath?,
+        configuration: (Cell, IndexPath, ListSwipeEdge) -> UISwipeActionsConfiguration?
+    ) -> [ObjectIdentifier: ListSwipeRow] {
+        let cells = cells.filter { $0.superview === scroll && !$0.isHidden && $0.isUserInteractionEnabled }
+        var rows: [ObjectIdentifier: ListSwipeRow] = [:]
         for cell in cells {
-            guard let path = table.indexPath(for: cell), table.delegate === delegate else { continue }
-            let leading = delegate.tableView(table, leadingSwipeActionsConfigurationForRowAt: path)
-            guard table.indexPath(for: cell) == path, table.delegate === delegate else { continue }
-            let trailing = delegate.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)
-            guard table.indexPath(for: cell) == path, table.delegate === delegate else { continue }
+            guard let path = indexPath(cell) else { continue }
+            let leading = configuration(cell, path, .leading)
+            guard indexPath(cell) == path else { continue }
+            let trailing = configuration(cell, path, .trailing)
+            guard indexPath(cell) == path else { continue }
             let existing = cell.previewSwipeIDs
             let isOpen = existing.map { openRow?.rowID == $0.gesture } ?? false
             let hasLeading = leading?.actions.isEmpty == false
             let hasTrailing = trailing?.actions.isEmpty == false
             guard hasLeading || hasTrailing || isOpen else { continue }
-            let ids = existing ?? TableSwipeIDs()
+            let ids = existing ?? ListSwipeIDs()
             cell.previewSwipeIDs = ids
-            rows[ObjectIdentifier(cell)] = TableSwipeRow(ids: ids, leading: hasLeading ? leading : nil,
-                                                       trailing: hasTrailing ? trailing : nil)
+            rows[ObjectIdentifier(cell)] = ListSwipeRow(swipes: self, ids: ids, leading: hasLeading ? leading : nil,
+                                                      trailing: hasTrailing ? trailing : nil)
         }
         if !rows.isEmpty {
-            // Recognize horizontal drags across the table so an unavailable action cannot become a row tap.
-            for cell in cells where cell.superview === table && rows[ObjectIdentifier(cell)] == nil {
-                let ids = cell.previewSwipeIDs ?? TableSwipeIDs()
+            // A horizontal drag on a row without actions should not select it.
+            for cell in cells where rows[ObjectIdentifier(cell)] == nil && indexPath(cell) != nil {
+                let ids = cell.previewSwipeIDs ?? ListSwipeIDs()
                 cell.previewSwipeIDs = ids
-                rows[ObjectIdentifier(cell)] = TableSwipeRow(ids: ids, leading: nil, trailing: nil)
+                rows[ObjectIdentifier(cell)] = ListSwipeRow(swipes: self, ids: ids, leading: nil, trailing: nil)
             }
         }
         return rows
     }
 
     func render(
-        _ row: TableSwipeRow, cell: UITableViewCell, scrollID: UInt32, size: CGSize,
+        _ row: ListSwipeRow, cell: UIView, scrollID: UInt32, size: CGSize,
         layoutDirection: UIUserInterfaceLayoutDirection, content: Element, controls: inout [UInt32: Control]
     ) throws -> Element {
         let isRightToLeft = layoutDirection == .rightToLeft
@@ -138,7 +138,7 @@ final class TableRowSwipes {
             let distance = event.x - event.startX
             guard abs(distance) >= 36, !(self.openRow?.rowID == id && self.openRow?.running == true) else { return }
             let movesTowardTrailing = (distance > 0) != isRightToLeft
-            let edge: TableSwipeEdge = movesTowardTrailing ? .leading : .trailing
+            let edge: ListSwipeEdge = movesTowardTrailing ? .leading : .trailing
             guard let group = edge == .leading ? row.leading : row.trailing else {
                 self.close(for: cell)
                 return
@@ -169,7 +169,7 @@ final class TableRowSwipes {
             let edgeSpace = actionSpace / edgeCount
             leadingWidth = min(edgeSpace, 88 * Double(reveal.leading.count))
             trailingWidth = min(edgeSpace, 88 * Double(reveal.trailing.count))
-            for (edge, strip, width) in [(TableSwipeEdge.leading, reveal.leading, leadingWidth),
+            for (edge, strip, width) in [(ListSwipeEdge.leading, reveal.leading, leadingWidth),
                                          (.trailing, reveal.trailing, trailingWidth)] where width > 0 {
                 let actionWidth = width / Double(strip.count)
                 let isLeftEdge = (edge == .leading) != isRightToLeft
@@ -204,7 +204,7 @@ final class TableRowSwipes {
         return .gesture(id: id, spec: gesture, priority: .normal, child: surface)
     }
 
-    private func perform(_ action: UIContextualAction, from cell: UITableViewCell, in reveal: Reveal) {
+    private func perform(_ action: UIContextualAction, from cell: UIView, in reveal: Reveal) {
         guard openRow === reveal, cell.previewSwipeIDs?.gesture == reveal.rowID, !reveal.running else { return }
         reveal.running = true
         let finish: @MainActor @Sendable () -> Void = { [weak self, weak reveal] in

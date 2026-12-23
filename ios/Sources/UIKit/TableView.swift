@@ -92,7 +92,6 @@ open class UITableViewCell: UIView, PreviewSelectableCell {
     private var roundsSelectionBottom = false
     private let separator = UIView()
     fileprivate var displayedIndexPath: IndexPath?
-    var previewSwipeIDs: TableSwipeIDs?
 
     public required init(style: CellStyle, reuseIdentifier: String?) {
         self.reuseIdentifier = reuseIdentifier
@@ -302,7 +301,8 @@ open class UITableView: UIScrollView {
     private var displayedCells: [IndexPath: UITableViewCell] = [:]
     private let sectionBackgrounds = ListSectionBackgrounds()
     private var reconfiguringRow: IndexPath?
-    let previewRowSwipes = TableRowSwipes()
+    private let previewRowSwipes = ListRowSwipes()
+
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
     private var batch = ListBatch()
@@ -845,10 +845,24 @@ open class UITableView: UIScrollView {
         }
     }
 
+    func previewSwipeRows() -> [ObjectIdentifier: ListSwipeRow] {
+        guard let delegate = delegate as? any UITableViewDelegate else {
+            previewRowSwipes.close()
+            return [:]
+        }
+        return previewRowSwipes.rows(in: self, cells: visibleCells, indexPath: { cell in
+            self.delegate === delegate ? self.indexPath(for: cell) : nil
+        }) { _, path, edge in
+            switch edge {
+            case .leading: delegate.tableView(self, leadingSwipeActionsConfigurationForRowAt: path)
+            case .trailing: delegate.tableView(self, trailingSwipeActionsConfigurationForRowAt: path)
+            }
+        }
+    }
+
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayedCells.removeValue(forKey: path) else { return }
         previewRowSwipes.close(for: cell)
-        cell.previewSwipeIDs = nil
         cell.displayedIndexPath = nil
         cell.resetPreviewListIdentity()
         cell.removeFromSuperview()

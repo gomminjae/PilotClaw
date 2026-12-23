@@ -96,6 +96,8 @@ export default defineConfig({
     previewProject("uikit-collection-view", 8974, { exported: true }),
     previewProject("uikit-collection-list-accessories", 9017),
     previewProject("uikit-collection-list-accessories", 9018, { exported: true }),
+    previewProject("uikit-collection-swipes", 9025),
+    previewProject("uikit-collection-swipes", 9026, { exported: true }),
     previewProject("uikit-compositional-layout", 8981),
     previewProject("uikit-collection-sections", 8990),
     previewProject("uikit-collection-sections", 8991, { exported: true }),

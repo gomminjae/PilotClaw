@@ -144,6 +144,7 @@ open class UICollectionViewCell: UICollectionReusableView, PreviewSelectableCell
     }
     private let configuredContent = ConfiguredCellContent()
     fileprivate var displayedIndexPath: IndexPath?
+    fileprivate var previewListRow: CollectionListRow?
     private var owningCollection: UICollectionView? {
         (superview as? UICollectionView) ?? (superview as? OrthogonalCollectionScrollView)?.collection
     }
@@ -254,7 +255,12 @@ open class UICollectionView: UIScrollView {
     }
     open var allowsSelection = true
     open var isEditing = false {
-        didSet { if oldValue != isEditing { setNeedsLayout() } }
+        didSet {
+            if oldValue != isEditing {
+                invalidatePreviewSwipes()
+                setNeedsLayout()
+            }
+        }
     }
     open var collectionViewLayout: UICollectionViewLayout {
         get { layout }
@@ -276,6 +282,7 @@ open class UICollectionView: UIScrollView {
     private var displayedItemSupplementary: Set<CollectionSupplementaryKey> = []
     private var orthogonalViews: [Int: OrthogonalCollectionScrollView] = [:]
     private let listBackgrounds = ListSectionBackgrounds()
+    private let previewRowSwipes = ListRowSwipes()
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
@@ -325,6 +332,7 @@ open class UICollectionView: UIScrollView {
 
     open func setCollectionViewLayout(_ newLayout: UICollectionViewLayout, animated: Bool) {
         guard layout !== newLayout, newLayout.collectionView == nil else { return }
+        invalidatePreviewSwipes()
         let usesDefaultBackground = backgroundColor === defaultBackgroundColor
         layout.collectionView = nil
         layout = newLayout
@@ -454,6 +462,27 @@ open class UICollectionView: UIScrollView {
         return path
     }
 
+    func previewSwipeRows() -> [ObjectIdentifier: ListSwipeRow] {
+        guard !isEditing else { return [:] }
+        let revision = reloadRevision
+        let layout = self.layout
+        return previewRowSwipes.rows(in: self, cells: visibleCells, indexPath: { cell in
+            guard !self.isEditing, self.reloadRevision == revision, self.layout === layout,
+                  cell.previewListRow != nil else { return nil }
+            return self.indexPath(for: cell)
+        }) { cell, path, edge in
+            guard let configuration = cell.previewListRow?.configuration else { return nil }
+            let provider = edge == .leading ? configuration.leadingSwipeActionsConfigurationProvider
+                : configuration.trailingSwipeActionsConfigurationProvider
+            return provider?(path)
+        }
+    }
+
+    private func invalidatePreviewSwipes() {
+        previewRowSwipes.close()
+        for cell in displayed.values { cell.previewSwipeIDs = nil }
+    }
+
     open func reloadData() {
         _ = listMotion.start(animated: false)
         reloadRevision &+= 1
@@ -537,6 +566,7 @@ open class UICollectionView: UIScrollView {
     func applyListUpdate(_ mapping: ListUpdateMapping, counts: [Int], animated: Bool) -> Bool {
         reloadRevision &+= 1
         let revision = reloadRevision
+        invalidatePreviewSwipes()
         self.counts = counts
         selected = selected.flatMap(mapping.item)
         for path in Array(displayed.keys) where mapping.retainedItem(path) == nil { recycleCell(at: path) }
@@ -713,6 +743,7 @@ open class UICollectionView: UIScrollView {
                 cell.frame = frame
                 if cell.superview !== host { host.addSubview(cell) }
                 let listRow = geometry.listRow(at: path)
+                cell.previewListRow = listRow
                 (cell as? UICollectionViewListCell)?.applyListRow(listRow, editing: isEditing)
                 orderedCells[ObjectIdentifier(host), default: []].append(cell)
                 if geometry.estimatesHeight(at: path), measured.insert(path).inserted {
@@ -886,7 +917,9 @@ open class UICollectionView: UIScrollView {
 
     private func recycleCell(at path: IndexPath) {
         guard let cell = displayed.removeValue(forKey: path) else { return }
+        previewRowSwipes.close(for: cell)
         cell.displayedIndexPath = nil
+        cell.previewListRow = nil
         cell.resetPreviewListIdentity()
         cell.removeFromSuperview()
         if let identifier = cell.reuseIdentifier, registered[identifier] == Swift.type(of: cell) { reusable.append(cell) }
