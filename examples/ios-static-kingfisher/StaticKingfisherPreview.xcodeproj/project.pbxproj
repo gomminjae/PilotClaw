@@ -1,0 +1,191 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		43658538E4B63B15FD7E1061 /* StaticKingfisherApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F050095478B8D9F4B6D39B7B /* StaticKingfisherApp.swift */; };
+		B4342BE74CEB0265967911FA /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = 42DA3763CC98E3510A762CF4 /* Kingfisher */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		7D9A23931DFEC7A637098484 /* StaticKingfisherPreview.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = StaticKingfisherPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F050095478B8D9F4B6D39B7B /* StaticKingfisherApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StaticKingfisherApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		6B66A427791956E7EA36A6C1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B4342BE74CEB0265967911FA /* Kingfisher in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		77D9D69FE016D6ED8B2BE854 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7D9A23931DFEC7A637098484 /* StaticKingfisherPreview.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		C0AFFF5E5939DCBB96D10A91 = {
+			isa = PBXGroup;
+			children = (
+				F050095478B8D9F4B6D39B7B /* StaticKingfisherApp.swift */,
+				77D9D69FE016D6ED8B2BE854 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		645502DC02B10EB6E9008001 /* StaticKingfisherPreview */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 78F40EB48C8B71C5543BEE16 /* Build configuration list for PBXNativeTarget "StaticKingfisherPreview" */;
+			buildPhases = (
+				3DD58D878702FBE876CD2C9C /* Sources */,
+				6B66A427791956E7EA36A6C1 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StaticKingfisherPreview;
+			packageProductDependencies = (
+				42DA3763CC98E3510A762CF4 /* Kingfisher */,
+			);
+			productName = StaticKingfisherPreview;
+			productReference = 7D9A23931DFEC7A637098484 /* StaticKingfisherPreview.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9171459427C5FEC016D6FADA /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 5E42B1DCEE60B4CB99F145A3 /* Build configuration list for PBXProject "StaticKingfisherPreview" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = C0AFFF5E5939DCBB96D10A91;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				750207443C4723CF913550FA /* XCRemoteSwiftPackageReference "Kingfisher" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 77D9D69FE016D6ED8B2BE854 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				645502DC02B10EB6E9008001 /* StaticKingfisherPreview */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3DD58D878702FBE876CD2C9C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				43658538E4B63B15FD7E1061 /* StaticKingfisherApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		35909B43A952C5EB27DB502D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		664F96E067868913EE39EAAD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.inlay.StaticKingfisherPreview;
+			};
+			name = Debug;
+		};
+		6CF04CC47F06F0B0C4BCCF5F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.inlay.StaticKingfisherPreview;
+			};
+			name = Release;
+		};
+		97477809ADE7BD784C94DC09 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5E42B1DCEE60B4CB99F145A3 /* Build configuration list for PBXProject "StaticKingfisherPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				35909B43A952C5EB27DB502D /* Debug */,
+				97477809ADE7BD784C94DC09 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		78F40EB48C8B71C5543BEE16 /* Build configuration list for PBXNativeTarget "StaticKingfisherPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				664F96E067868913EE39EAAD /* Debug */,
+				6CF04CC47F06F0B0C4BCCF5F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		750207443C4723CF913550FA /* XCRemoteSwiftPackageReference "Kingfisher" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/onevcat/Kingfisher";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 8.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		42DA3763CC98E3510A762CF4 /* Kingfisher */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 750207443C4723CF913550FA /* XCRemoteSwiftPackageReference "Kingfisher" */;
+			productName = Kingfisher;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 9171459427C5FEC016D6FADA /* Project object */;
+}

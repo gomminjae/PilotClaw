@@ -57,7 +57,12 @@ export default defineConfig({
     previewProject("ios-imageio", 8055),
     previewProject("ios-imageio", 8056, { exported: true }),
     previewProject("ios-static-kingfisher", 8058, { staticKingfisher: true }),
-    previewProject("ios-static-kingfisher", 8059, { exported: true, staticKingfisher: true }),
+    previewProject("ios-static-kingfisher", 8059, {
+      exported: true,
+      ...(process.platform === "darwin"
+        ? { target: "StaticKingfisherPreview" }
+        : { staticKingfisher: true }),
+    }),
     previewProject("ios-shapes", 8018),
     previewProject("ios-canvas", 8953),
     previewProject("ios-canvas", 8954, { exported: true }),
