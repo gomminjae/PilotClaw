@@ -220,6 +220,8 @@ Use `Form` and `Section` for scrollable settings with text or view headers and f
 
 Use `.swipeActions(edge:allowsFullSwipe:content:)` on a row to reveal its buttons with a horizontal drag. Press Tab to reach the row's **Show row actions** button, then press Enter or Space to reveal both edges. A downward pull from the top of a `.refreshable` list runs its async action and shows progress until it finishes. [List actions fixture](examples/ios-list-actions/ListActionsApp.swift)
 
+Use `ForEach.onMove(perform:)` in a SwiftUI list and update the backing collection with the offsets from the callback. The browser provides drag and keyboard controls for these rows. `.draggable` and `.dropDestination(for:action:isTargeted:)` can transfer typed values such as strings between views in the same preview. Try `inlay run examples/ios-list-reorder`. The local operation passes the value directly within the preview.
+
 Use `LazyVGrid` with fixed, flexible, or adaptive `GridItem` columns. The grid measures each row from its tallest cell and uses a column's spacing after that column. Put a vertical `ScrollView` around the grid, including inside a stack with a fixed header. Buttons with image-and-text labels use the label's layout for drawing and input. The browser preview currently builds all grid cells upfront. [Apple LazyVGrid](https://developer.apple.com/documentation/swiftui/lazyvgrid)
 
 The browser skips drawing rows wholly outside the scroll clip while retaining the layout and state of the list or grid.

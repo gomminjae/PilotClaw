@@ -181,6 +181,8 @@ export default defineConfig({
     previewProject("ios-list", 8118),
     previewProject("ios-list-actions", 8947),
     previewProject("ios-list-actions", 8948, { exported: true }),
+    previewProject("ios-list-reorder", 9035),
+    previewProject("ios-list-reorder", 9036, { exported: true }),
     previewProject("ios-module-exports", 8140),
     previewProject("ios-module-exports", 8141, { exported: true }),
     previewProject("ios-dispatch", 8145),

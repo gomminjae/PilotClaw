@@ -296,6 +296,7 @@ package enum Control {
     case slider(@MainActor (SliderEvent) -> Void)
     case scroll(@MainActor (UInt32, CGPoint, Bool) -> Bool)
     case gesture(@MainActor (GestureEvent) -> Void)
+    case drop(@MainActor (Any?) -> Bool, @MainActor (Bool) -> Void, @MainActor (Any, CGPoint) -> Bool)
     case web(@MainActor (WebEvent) -> Void)
 }
 
@@ -379,23 +380,26 @@ package enum GesturePriority: String, Encodable {
 }
 
 package enum GestureSpec: Encodable {
-    case drag(minimumDistance: Double)
+    case drag(minimumDistance: Double, dropGroup: UInt32? = nil)
+    case dropTarget(group: UInt32)
     case tap(count: Int)
     case swipe(directions: UInt8)
     case rowSwipe(scrollID: UInt32, left: Bool, right: Bool)
     case pullToRefresh(scrollID: UInt32)
-    case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool, reportsMovement: Bool? = nil)
+    case longPress(minimumDuration: Double, maximumDistance: Double, reportsPressing: Bool,
+                   reportsMovement: Bool? = nil, dropGroup: UInt32? = nil)
     case magnify(minimumScaleDelta: Double)
     case rotate(minimumAngleDelta: Double)
 
     var isValid: Bool {
         func nonnegative(_ value: Double) -> Bool { value.isFinite && value >= 0 }
         switch self {
-        case .drag(let distance): return nonnegative(distance)
+        case .drag(let distance, _): return nonnegative(distance)
+        case .dropTarget: return true
         case .tap(let count): return count > 0 && count <= Int(Int32.max)
         case .swipe(let directions): return (1...15).contains(directions)
         case .rowSwipe, .pullToRefresh: return true
-        case .longPress(let duration, let distance, _, _): return nonnegative(duration) && nonnegative(distance)
+        case .longPress(let duration, let distance, _, _, _): return nonnegative(duration) && nonnegative(distance)
         case .magnify(let delta), .rotate(let delta): return nonnegative(delta)
         }
     }
@@ -421,6 +425,14 @@ package struct GestureEvent: Decodable {
     package let scale: Double
     package let rotation: Double
     package let scalarVelocity: Double
+    package let dropTarget: DropTarget?
+
+    package struct DropTarget: Decodable {
+        package let id: UInt32
+        package let x: Double
+        package let y: Double
+        package let belowMidline: Bool
+    }
 
     package var startLocation: CGPoint { CGPoint(x: startX - left, y: startY - top) }
     package var location: CGPoint { CGPoint(x: x - left, y: y - top) }
@@ -795,6 +807,47 @@ package enum Preview {
     private static var render: (@MainActor (CGSize) throws -> Screen)?
     fileprivate static var viewport = CGSize.zero
     fileprivate static var controls: [UInt32: Control] = [:]
+    private static var dragSource: UInt32?
+    private static var dragValue: Any?
+    private static var hoveredDrop: UInt32?
+
+    package static func receiveLocalDrop(_ event: GestureEvent, source: UInt32, value: () -> Any) {
+        if event.phase == .cancelled {
+            if dragSource == source { resetLocalDrop() }
+            return
+        }
+        guard event.phase == .recognized || event.phase == .changed || event.phase == .released || event.phase == .ended else { return }
+        if dragSource != source {
+            guard event.phase == .recognized || event.phase == .changed else { return }
+            resetLocalDrop()
+            dragSource = source
+            dragValue = value()
+        }
+        guard let dragValue else { return }
+        let hit = event.dropTarget.flatMap { target -> GestureEvent.DropTarget? in
+            guard case .drop(let accepts, _, _) = controls[target.id], accepts(dragValue) else { return nil }
+            return target
+        }
+        if hoveredDrop != hit?.id {
+            if let hoveredDrop, case .drop(_, let changed, _) = controls[hoveredDrop] { changed(false) }
+            hoveredDrop = hit?.id
+            if let hit, case .drop(_, let changed, _) = controls[hit.id] { changed(true) }
+        }
+        if event.phase == .released || event.phase == .ended {
+            if let hit, case .drop(_, _, let apply) = controls[hit.id] {
+                _ = apply(dragValue, CGPoint(x: hit.x, y: hit.y))
+            }
+            resetLocalDrop()
+        }
+    }
+
+    private static func resetLocalDrop() {
+        let target = hoveredDrop
+        hoveredDrop = nil
+        dragSource = nil
+        dragValue = nil
+        if let target, case .drop(_, let changed, _) = controls[target] { changed(false) }
+    }
     fileprivate static var focusedInput: (id: UInt32, update: @MainActor (Bool) -> Void)?
     private static var lastPublished: Data?
     private static let encoder: JSONEncoder = {
@@ -804,6 +857,7 @@ package enum Preview {
     }()
 
     package static func open(_ render: @escaping @MainActor (CGSize) throws -> Screen) {
+        resetLocalDrop()
         for content in embedded.values { content.didUnmount() }
         embedded = [:]
         self.render = render
@@ -825,6 +879,10 @@ package enum Preview {
             PreviewRemoteImages.beginFrame()
             PreviewBitmaps.beginFrame()
             let screen = try render(viewport)
+            if let dragSource, screen.controls[dragSource] == nil {
+                resetLocalDrop()
+                return publish(onlyIfChanged: onlyIfChanged)
+            }
             let bitmaps = PreviewBitmaps.finishFrame()
             var frame = Frame(title: screen.title, root: screen.root, navigationPages: screen.navigationPages,
                               presentationOverlay: screen.presentationOverlay)

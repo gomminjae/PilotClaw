@@ -52,11 +52,16 @@ export function installGestures(device, canvas, width, height, findRegions, disp
 
   function send(candidate, phase, start, current, metrics = {}) {
     const { id, left, top, width, height } = candidate;
+    const group = candidate.spec.drag?.dropGroup ?? candidate.spec.longPress?.dropGroup;
+    const target = group === undefined || phase === "cancelled" ? undefined
+      : findRegions(current.x, current.y).find(({ spec }) => spec.dropTarget?.group === group);
+    const dropTarget = target && { id: target.id, x: current.x - target.left, y: current.y - target.top,
+      belowMidline: current.y > target.top + target.height / 2 };
     dispatch(id, {
       phase, left, top, width, height, startX: start.x, startY: start.y,
       x: current.x, y: current.y, time: (performance.timeOrigin + current.timestamp) / 1000,
       velocityX: metrics.velocityX ?? 0, velocityY: metrics.velocityY ?? 0,
-      scale: metrics.scale ?? 1, rotation: metrics.rotation ?? 0, scalarVelocity: metrics.scalarVelocity ?? 0,
+      scale: metrics.scale ?? 1, rotation: metrics.rotation ?? 0, scalarVelocity: metrics.scalarVelocity ?? 0, dropTarget,
     });
   }
 
@@ -234,6 +239,7 @@ export function installGestures(device, canvas, width, height, findRegions, disp
     }
     if (!event.isPrimary) return;
     const candidates = findRegions(start.x, start.y)
+      .filter(({ spec }) => !spec.dropTarget)
       .filter((candidate) => !candidate.contextMenu || event.pointerType === "touch")
       .filter(({ spec }) => listGestureAllowed(spec, event))
       .sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"));

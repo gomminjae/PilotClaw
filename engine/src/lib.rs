@@ -110,6 +110,11 @@ enum AccessibilityGrouping {
 enum GestureSpec {
     Drag {
         minimum_distance: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drop_group: Option<u32>,
+    },
+    DropTarget {
+        group: u32,
     },
     Tap {
         count: u32,
@@ -133,6 +138,8 @@ enum GestureSpec {
         reports_pressing: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reports_movement: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drop_group: Option<u32>,
     },
     Magnify {
         minimum_scale_delta: f64,

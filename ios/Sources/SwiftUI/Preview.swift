@@ -958,6 +958,30 @@ private struct Render {
         case let style as any PreviewFontModifier:
             return try render(style.fontContent, at: childPath, enabled: enabled,
                               typography: style.fontContext(typography))
+        case let source as any PreviewDraggable:
+            let child = try render(source.dragContent, at: childPath, enabled: enabled, typography: typography)
+            guard enabled, !measuring else { return child }
+            let id = id(for: identity)
+            let environment = getCurrentEnvironment()
+            controls[id] = .gesture { event in
+                Preview.receiveLocalDrop(event, source: id) {
+                    withPreviewEnvironment(environment) { source.dragValue() }
+                }
+            }
+            let lift = GestureSpec.longPress(minimumDuration: 0.35, maximumDistance: 10,
+                                             reportsPressing: true, reportsMovement: true, dropGroup: 0)
+            return .gesture(id: id, spec: lift, priority: .high, child: child)
+        case let target as any PreviewDropDestination:
+            let child = try render(target.dropContent, at: childPath, enabled: enabled, typography: typography)
+            guard enabled, !measuring else { return child }
+            let id = id(for: identity)
+            let environment = getCurrentEnvironment()
+            controls[id] = .drop(target.acceptsDrop, { targeted in
+                withPreviewEnvironment(environment) { target.dropTargetChanged(targeted) }
+            }, { value, point in
+                withPreviewEnvironment(environment) { target.performDrop(value, at: point) }
+            })
+            return .gesture(id: id, spec: .dropTarget(group: 0), priority: .passive, child: child)
         case let modifier as any PreviewCustomModifier:
             restoreState(of: modifier.previewModifierState, identity: identity)
             return try render(modifier.previewModifiedBody, at: childPath, enabled: enabled, typography: typography)
@@ -1940,6 +1964,8 @@ private struct Render {
             case .gesture(let action): controls[id] = .gesture { event in
                 withPreviewEnvironment(environment) { action(event) }
             }
+            case .drop:
+                controls[id] = action
             }
         }
         return tree
@@ -2488,7 +2514,13 @@ private struct Render {
         func append(_ children: [(path: ViewPath, view: any View)], at path: ViewPath) throws {
             for (relativePath, child) in children {
                 let childPath = path + relativePath
-                if let nested = stackElements(of: child) {
+                if let movable = child as? any PreviewMovableRows, let nested = stackElements(of: movable.moveContent) {
+                    if let move = movable.moveRows, enabled, !measuring, nested.count > 1 {
+                        try appendMovable(nested, at: childPath, move: move)
+                    } else {
+                        try append(nested, at: childPath)
+                    }
+                } else if let nested = stackElements(of: child) {
                     guard childPath.components.count < 64 else {
                         throw UnsupportedView(name: "view tree exceeds 64 levels")
                     }
@@ -2506,6 +2538,53 @@ private struct Render {
                     elements.append(markScrollChild(element, view: child, at: childPath,
                                                     in: containerPath, forBinding: forBinding))
                 }
+            }
+        }
+
+        func appendMovable(_ children: [(path: ViewPath, view: any View)], at path: ViewPath,
+                           move: @escaping (IndexSet, Int) -> Void) throws {
+            let group = id(for: ViewIdentity(path: path, type: PreviewMovableRows.self))
+            let targets = children.map {
+                id(for: ViewIdentity(path: path + $0.path, type: PreviewDropDestination.self))
+            }
+            let indices = Dictionary(targets.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { _, last in last })
+            let environment = getCurrentEnvironment()
+            for (index, row) in children.enumerated() {
+                let rowPath = path + row.path
+                let child: Element
+                if let list {
+                    child = try renderListRow(row.view, at: rowPath, list: list, enabled: enabled, typography: typography)
+                } else {
+                    child = try render(row.view, at: rowPath, enabled: enabled, typography: typography)
+                }
+                let grip = id(for: ViewIdentity(path: rowPath, type: PreviewMovableRows.self))
+                controls[grip] = .gesture { event in
+                    guard event.phase == .ended, let target = event.dropTarget, let slot = indices[target.id] else { return }
+                    let insert = slot + (target.belowMidline ? 1 : 0)
+                    guard insert != index, insert != index + 1 else { return }
+                    withPreviewEnvironment(environment) { move(IndexSet(integer: index), insert) }
+                }
+                var arrows: [Element] = []
+                for (ordinal, direction) in [-1, 1].enumerated() {
+                    let action = id(for: ViewIdentity(path: rowPath.appending(.child(ordinal)), type: PreviewMovableRows.self))
+                    let available = (0..<children.count).contains(index + direction)
+                    if available {
+                        let offset = direction < 0 ? index - 1 : index + 2
+                        registerTap(action) { move(IndexSet(integer: index), offset) }
+                    }
+                    let title = "Move row \(index + 1) \(direction < 0 ? "earlier" : "later")"
+                    arrows.append(.frame(spec: FrameSpec(horizontal: .init(fixed: 44), vertical: .init(fixed: 22),
+                                                         horizontalAlignment: "center", verticalAlignment: "center"),
+                                         child: .button(id: action, label: direction < 0 ? "↑" : "↓",
+                                                        enabled: available, accessibilityLabel: title, plain: true)))
+                }
+                let handle = Element.gesture(id: grip, spec: .drag(minimumDistance: 5, dropGroup: group),
+                                             priority: .high, blocksTouchScroll: true,
+                                             child: .stack(axis: "vertical", alignment: "center", spacing: 0, children: arrows))
+                let rowElement = Element.stack(axis: "horizontal", alignment: "center", spacing: 8,
+                                               children: [.frame(spec: formWidth, child: child), handle])
+                let target = Element.gesture(id: targets[index], spec: .dropTarget(group: group), priority: .passive, child: rowElement)
+                elements.append(markScrollChild(target, view: row.view, at: rowPath, in: containerPath, forBinding: forBinding))
             }
         }
 
