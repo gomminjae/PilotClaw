@@ -96,6 +96,7 @@ finally:
         app: SwiftModule,
         target_name: Option<String>,
         libraries: Vec<SwiftModule>,
+        browser_modules: BTreeSet<BrowserModule>,
         #[cfg(target_os = "macos")]
         host_tools: Vec<xcode::HostTool>,
         #[cfg(target_os = "macos")]
@@ -104,6 +105,7 @@ finally:
         font_paths: Option<Vec<PathBuf>>,
         #[cfg(target_os = "macos")]
         skipped_sdk_links: Vec<String>,
+        api_info_plist: Option<Vec<u8>>,
         privacy_manifests: BTreeMap<PathBuf, PathBuf>,
         bundle_files: BTreeMap<PathBuf, PathBuf>,
     }
@@ -115,6 +117,40 @@ finally:
         language_mode: SwiftLanguageMode,
         #[cfg(target_os = "macos")]
         macro_plugins: Vec<xcode::MacroPlugin>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum BrowserModule {
+        Kingfisher,
+        #[cfg(target_os = "macos")]
+        UIKitNavigationShim,
+    }
+
+    impl BrowserModule {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Kingfisher => "Kingfisher",
+                #[cfg(target_os = "macos")]
+                Self::UIKitNavigationShim => "UIKitNavigationShim",
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        fn for_name(name: &str) -> Option<Self> {
+            match name {
+                "Kingfisher" => Some(Self::Kingfisher),
+                "UIKitNavigationShim" => Some(Self::UIKitNavigationShim),
+                _ => None,
+            }
+        }
+
+        fn runtime(self) -> (&'static str, &'static str) {
+            match self {
+                Self::Kingfisher => ("Kingfisher", "PilotClawStaticKingfisher"),
+                #[cfg(target_os = "macos")]
+                Self::UIKitNavigationShim => ("UIKit", "UIKit"),
+            }
+        }
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -655,6 +691,7 @@ finally:
                 app: SwiftModule::standalone(vec![path]),
                 target_name: None,
                 libraries: Vec::new(),
+                browser_modules: BTreeSet::new(),
                 #[cfg(target_os = "macos")]
                 host_tools: Vec::new(),
                 #[cfg(target_os = "macos")]
@@ -663,6 +700,7 @@ finally:
                 font_paths: None,
                 #[cfg(target_os = "macos")]
                 skipped_sdk_links: Vec::new(),
+                api_info_plist: None,
                 privacy_manifests: BTreeMap::new(),
                 bundle_files: BTreeMap::new(),
             });
@@ -730,6 +768,7 @@ finally:
             app: SwiftModule::standalone(paths),
             target_name,
             libraries: Vec::new(),
+            browser_modules: BTreeSet::new(),
             #[cfg(target_os = "macos")]
             host_tools: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -738,6 +777,7 @@ finally:
             font_paths: None,
             #[cfg(target_os = "macos")]
             skipped_sdk_links: Vec::new(),
+            api_info_plist: None,
             privacy_manifests: BTreeMap::new(),
             bundle_files: BTreeMap::new(),
         })
@@ -953,7 +993,7 @@ finally:
         workspace: &Path,
         scratch: &Path,
         sources: &Sources,
-        static_kingfisher: bool,
+        add_kingfisher_to_app: bool,
     ) -> Result<PathBuf> {
         let swift_scratch = Scratch::in_directory(scratch)?;
         let package = &swift_scratch.0;
@@ -972,18 +1012,23 @@ finally:
             .iter()
             .all(|(module, _, _)| module.name != "Network");
         let mut declarations = Vec::new();
-        if static_kingfisher {
+        let mut browser_modules = sources.browser_modules.clone();
+        if add_kingfisher_to_app {
+            browser_modules.insert(BrowserModule::Kingfisher);
+        }
+        for browser_module in browser_modules {
             // The facade preserves both imports and module-qualified lookups.
-            let facade = package.join("Modules/Kingfisher");
+            let name = browser_module.name();
+            let (runtime_product, runtime_module) = browser_module.runtime();
+            let facade = package.join("Modules").join(name);
             fs::create_dir_all(&facade)?;
             fs::write(
                 facade.join("Exports.swift"),
-                "@_exported import PilotClawStaticKingfisher\n",
+                format!("@_exported import {runtime_module}\n"),
             )?;
-            declarations.push(
-                r#".target(name: "Kingfisher", dependencies: [.product(name: "Kingfisher", package: "ios")], path: "Modules/Kingfisher")"#
-                    .to_owned(),
-            );
+            declarations.push(format!(
+                r#".target(name: "{name}", dependencies: [.product(name: "{runtime_product}", package: "ios")], path: "Modules/{name}")"#
+            ));
         }
         let mut staged_sources = Vec::new();
         for (module, relative, executable) in &modules {
@@ -1012,7 +1057,7 @@ finally:
             if use_network_shim {
                 dependencies.push(r#".product(name: "Network", package: "network")"#.to_owned());
             }
-            if static_kingfisher
+            if add_kingfisher_to_app
                 && *executable
                 && !module.dependencies.iter().any(|name| name == "Kingfisher")
             {
@@ -1524,7 +1569,16 @@ let package = Package(
                 fs::create_dir_all(bundle.join(directory))?;
             }
         }
-        stage_resource_files(&sources.root, &sources.bundle_files, bundle)
+        let mut files = stage_resource_files(&sources.root, &sources.bundle_files, bundle)?;
+        if let Some(plist) = &sources.api_info_plist {
+            let name = PathBuf::from("Info.plist");
+            if sources.bundle_files.contains_key(&name) {
+                return Err("The app includes Info.plist in Copy Bundle Resources. Use the target's INFOPLIST_FILE for API_BASE_URL.".into());
+            }
+            fs::write(bundle.join(&name), plist)?;
+            files.push(name);
+        }
+        Ok(files)
     }
 
     fn stage_resource_files(

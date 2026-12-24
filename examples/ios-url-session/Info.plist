@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>API_BASE_URL</key>
+    <string>$(API_BASE_URL)</string>
+    <key>PreviewPrivateSetting</key>
+    <string>excluded-from-browser</string>
+</dict>
+</plist>

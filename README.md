@@ -365,11 +365,15 @@ Wasm previews support `Network.NWPathMonitor` with an initial `NWPath.status` up
 
 SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage(data:scale:)` or with an ImageIO thumbnail and `UIImage(cgImage:scale:orientation:)`. The bitmap keeps its logical point size and display orientation when drawn with `Image(uiImage:)` or `UIImageView`. See [the ImageIO preview](examples/ios-imageio/ImageIOApp.swift).
 
-Pass `--static-kingfisher` to run, export, or check SwiftUI views that use the Kingfisher still-image API. Inlay supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. This module covers still PNG and JPEG images. Native Kingfisher APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
+Inlay connects its browser Kingfisher module automatically when an Xcode target links `Kingfisher.framework`, `Kingfisher.xcframework`, or the `Kingfisher` Swift package product. For standalone Swift sources, pass `--static-kingfisher` to `run`, `export`, or `compat`. The module supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. It covers still PNG and JPEG images. Native APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
+
+Xcode targets that link `UIKitNavigationShim` use Inlay's browser implementation of the controller callbacks for first appearance, removal from a parent, and modal dismissal. Other native frameworks require browser implementations of the APIs used by the app.
 
 ### Foundation HTTP requests
 
 Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.
+
+When an Xcode app declares `API_BASE_URL` in its `INFOPLIST_FILE`, the browser preview exposes the resolved address through `Bundle.main.object(forInfoDictionaryKey:)`. Inlay uses the selected target's default build configuration and asks Xcode to resolve its build setting references and xcconfig includes. The preview's generated plist contains the API address, which is public when the preview is hosted.
 
 HTTP responses include the final URL, status, and browser-visible headers, including on non-2xx requests. Use `value(forHTTPHeaderField:)` for case-insensitive lookup. Fetch applies browser CORS and credential rules. The default session uses same-origin browser credentials and the browser cache. An ephemeral session uses Fetch's `omit` credentials and `no-store` cache settings.
 

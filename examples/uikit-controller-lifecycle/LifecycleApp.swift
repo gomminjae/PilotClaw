@@ -1,4 +1,7 @@
 import UIKit
+#if canImport(UIKitNavigationShim)
+import UIKitNavigationShim
+#endif
 
 @main
 final class LifecycleApp: UIResponder, UIApplicationDelegate {
@@ -85,11 +88,20 @@ private final class LifecycleController: TrackedController {
     let status = UILabel()
     var modal: TrackedController?
     var completionPassed = false
+    #if os(WASI)
+    private var firstAppearanceCallbacks = 0
+    private var childDismissals = 0
+    private var modalDismissals = 0
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
         status.frame = CGRect(x: 24, y: 76, width: 300, height: 32)
         view.addSubview(status)
+        #if os(WASI)
+        child._UIKitNavigation_onViewAppear.append { [weak self] in self?.firstAppearanceCallbacks += 1 }
+        child._UIKitNavigation_onDismiss = { [weak self] in self?.childDismissals += 1 }
+        #endif
         install(child)
         addChild(unmounted)
         unmounted.didMove(toParent: self)
@@ -117,6 +129,9 @@ private final class LifecycleController: TrackedController {
         precondition(child.events.prefix(3).elementsEqual(["will add", "load", "did add"]))
         precondition(child.count("will appear") == child.count("did appear"))
         precondition(child.count("load") == 1)
+        #if os(WASI)
+        precondition(child._UIKitNavigation_hasViewAppeared && firstAppearanceCallbacks == 1)
+        #endif
         status.text = "Child appearances \(child.count("did appear"))"
     }
 
@@ -125,6 +140,9 @@ private final class LifecycleController: TrackedController {
         child.view.removeFromSuperview()
         child.removeFromParent()
         precondition(child.parent == nil && !children.contains(child) && child.view.window == nil)
+        #if os(WASI)
+        precondition(childDismissals == 1 && child._UIKitNavigation_onDismiss == nil)
+        #endif
         status.text = "Child removed"
     }
 
@@ -138,6 +156,13 @@ private final class LifecycleController: TrackedController {
         let controller = TrackedController()
         controller.modalPresentationStyle = style
         controller.loadViewIfNeeded()
+        #if os(WASI)
+        let previousDismissals = modalDismissals
+        controller._UIKitNavigation_onViewAppear.append { [weak controller] in
+            precondition(controller?._UIKitNavigation_hasViewAppeared == true)
+        }
+        controller._UIKitNavigation_onDismiss = { [weak self] in self?.modalDismissals += 1 }
+        #endif
         addButton("Dismiss modal", to: controller.view, y: 90) { [weak self] in self?.dismissModal() }
         let prepared = controller.presentationController
         completionPassed = false
@@ -151,6 +176,9 @@ private final class LifecycleController: TrackedController {
             precondition(prepared?.containerView != nil)
             precondition(controller.events.suffix(2).elementsEqual(["will appear", "did appear"]))
             precondition(!controller.isBeingPresented)
+            #if os(WASI)
+            precondition(controller._UIKitNavigation_hasViewAppeared && self.modalDismissals == previousDismissals)
+            #endif
             if style == .fullScreen {
                 precondition(self.events.suffix(2).elementsEqual(["will disappear", "did disappear"]))
             } else {
@@ -163,12 +191,18 @@ private final class LifecycleController: TrackedController {
     func dismissModal() {
         guard let controller = modal else { return }
         precondition(completionPassed)
+        #if os(WASI)
+        let previousDismissals = modalDismissals
+        #endif
         controller.dismiss(animated: false) { [weak self, weak controller] in
             guard let self, let controller else { return }
             precondition(self.presentedViewController == nil && self.child.presentedViewController == nil)
             precondition(controller.presentingViewController == nil && controller.activePresentationController == nil)
             precondition(controller.events.suffix(2).elementsEqual(["will disappear", "did disappear"]))
             precondition(controller.view.window == nil && !controller.isBeingDismissed)
+            #if os(WASI)
+            precondition(self.modalDismissals == previousDismissals + 1 && controller._UIKitNavigation_onDismiss == nil)
+            #endif
             self.modal = nil
             self.status.text = "Modal dismissed"
         }

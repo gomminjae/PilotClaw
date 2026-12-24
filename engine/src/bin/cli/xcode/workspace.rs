@@ -266,6 +266,24 @@ impl<'a> Importer<'a> {
         Err(format!("Ambiguous built product {:?} is declared by {projects}. Use an explicit Xcode product reference.", file.label(reference.id)).into())
     }
 
+    fn browser_target(&self, dependency: TargetRef<'a>) -> Result<Option<BrowserModule>> {
+        let project = &self.projects[dependency.project].model;
+        let target = project.object(dependency.id)?;
+        let Some(product) = target.product_reference.as_deref() else {
+            return Ok(None);
+        };
+        let Some(module) = project.object(product)?.browser_framework() else {
+            return Ok(None);
+        };
+        if !target.is_swift_library_product() {
+            return Ok(None);
+        }
+        let settings = project.build_settings(target)?;
+        Ok(Project::swift_module_name(target, &settings)
+            .is_ok_and(|name| name == module.name())
+            .then_some(module))
+    }
+
     pub(super) fn dependency_graph(
         &self,
         app: TargetRef<'a>,
@@ -303,7 +321,11 @@ impl<'a> Importer<'a> {
             // through this target. Resolve those declarations after walking the graph.
             let mut dependencies = Vec::new();
             for dependency in inputs.dependencies.drain(..) {
-                if let Some(product) = self.host_tool_product(dependency)? {
+                if !target.is_resource_bundle()
+                    && let Some(module) = self.browser_target(dependency)?
+                {
+                    inputs.browser_modules.insert(module);
+                } else if let Some(product) = self.host_tool_product(dependency)? {
                     inputs.host_tools.push((dependency, product));
                 } else {
                     dependencies.push(dependency);
@@ -370,6 +392,12 @@ impl<'a> Importer<'a> {
         }
         for id in &target.package_product_dependencies {
             let product = project.object(id)?;
+            if platform == "ios"
+                && let Some(module) = product.browser_package_product()
+            {
+                inputs.browser_modules.insert(module);
+                continue;
+            }
             let label = product.product_name.as_deref().unwrap_or(id);
             inputs.issues.push(format!(
                 "Target {name:?} has an unsupported Swift package product {label:?}."
@@ -516,6 +544,14 @@ impl<'a> Importer<'a> {
                                 continue;
                             }
                         }
+                        if platform == "ios"
+                            && let Some(module) = file
+                                .browser_package_product()
+                                .or_else(|| file.browser_framework())
+                        {
+                            inputs.browser_modules.insert(module);
+                            continue;
+                        }
                         if linking && let Some((root, path)) = file.native_sdk_link() {
                             inputs.skipped_sdk_links.push(format!(
                                 "Xcode target {name:?}: skipping native SDK link declaration {root}/{} for Wasm.",
@@ -548,7 +584,11 @@ impl<'a> Importer<'a> {
                 }
             }
         }
-        if is_bundle && !(inputs.sources.is_empty() && inputs.dependencies.is_empty()) {
+        if is_bundle
+            && !(inputs.sources.is_empty()
+                && inputs.dependencies.is_empty()
+                && inputs.browser_modules.is_empty())
+        {
             inputs.issues.push(format!(
                 "Resource bundle {name:?} must contain only resources."
             ));

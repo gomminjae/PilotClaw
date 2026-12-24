@@ -57,7 +57,12 @@ export default defineConfig({
     previewProject("ios-imageio", 8055),
     previewProject("ios-imageio", 8056, { exported: true }),
     previewProject("ios-static-kingfisher", 8058, { staticKingfisher: true }),
-    previewProject("ios-static-kingfisher", 8059, { exported: true, staticKingfisher: true }),
+    previewProject("ios-static-kingfisher", 8059, {
+      exported: true,
+      ...(process.platform === "darwin"
+        ? { target: "StaticKingfisherPreview" }
+        : { staticKingfisher: true }),
+    }),
     previewProject("ios-shapes", 8018),
     previewProject("ios-canvas", 8953),
     previewProject("ios-canvas", 8954, { exported: true }),
@@ -199,7 +204,10 @@ export default defineConfig({
     previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
     previewProject("ios-affine-transform", 8916, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
     previewProject("ios-url-session", 8720),
-    previewProject("ios-url-session", 8721, { exported: true }),
+    previewProject("ios-url-session", 8721, {
+      exported: true,
+      ...(process.platform === "darwin" ? { target: "NetworkingPreview" } : {}),
+    }),
     previewProject("ios-url-session-delegates", 8722),
     previewProject("ios-url-session-delegates", 8723, { exported: true }),
     previewProject("ios-notifications", 8724),
