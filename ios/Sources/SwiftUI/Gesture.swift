@@ -145,9 +145,9 @@ extension GestureStateGesture: PreviewRecognizer {
         }
         let child = try recognizer.previewHandler()
         let spec: GestureSpec
-        if case .longPress(let duration, let distance, _, let movement) = child.spec {
+        if case .longPress(let duration, let distance, _, let movement, let dropGroup) = child.spec {
             spec = .longPress(minimumDuration: duration, maximumDistance: distance, reportsPressing: true,
-                              reportsMovement: movement)
+                              reportsMovement: movement, dropGroup: dropGroup)
         } else {
             spec = child.spec
         }
