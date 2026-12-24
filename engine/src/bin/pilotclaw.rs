@@ -43,7 +43,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
@@ -124,6 +124,8 @@ finally:
         Kingfisher,
         #[cfg(target_os = "macos")]
         UIKitNavigationShim,
+        #[cfg(target_os = "macos")]
+        DisabledFirebaseAnalytics,
     }
 
     impl BrowserModule {
@@ -132,6 +134,8 @@ finally:
                 Self::Kingfisher => "Kingfisher",
                 #[cfg(target_os = "macos")]
                 Self::UIKitNavigationShim => "UIKitNavigationShim",
+                #[cfg(target_os = "macos")]
+                Self::DisabledFirebaseAnalytics => "FirebaseAnalytics",
             }
         }
 
@@ -144,11 +148,19 @@ finally:
             }
         }
 
-        fn runtime(self) -> (&'static str, &'static str) {
+        fn facade(self) -> (Option<&'static str>, &'static str) {
             match self {
-                Self::Kingfisher => ("Kingfisher", "PilotClawStaticKingfisher"),
+                Self::Kingfisher => (
+                    Some("Kingfisher"),
+                    "@_exported import PilotClawStaticKingfisher\n",
+                ),
                 #[cfg(target_os = "macos")]
-                Self::UIKitNavigationShim => ("UIKit", "UIKit"),
+                Self::UIKitNavigationShim => (Some("UIKit"), "@_exported import UIKit\n"),
+                #[cfg(target_os = "macos")]
+                Self::DisabledFirebaseAnalytics => (
+                    None,
+                    include_str!("cli/xcode/DisabledFirebaseAnalytics.swift"),
+                ),
             }
         }
     }
@@ -382,6 +394,7 @@ finally:
         };
         let mut target = None;
         let mut static_kingfisher = false;
+        let mut without_firebase_analytics = false;
         while let Some(argument) = arguments.next() {
             if argument == "--target" {
                 if target.is_some() {
@@ -396,11 +409,14 @@ finally:
                                 && name != "--json"
                                 && name != "--target"
                                 && name != "--static-kingfisher"
+                                && name != "--without-firebase-analytics"
                         })
                         .ok_or("Pass the Xcode target name after --target.")?,
                 );
             } else if argument == "--static-kingfisher" {
                 static_kingfisher = true;
+            } else if argument == "--without-firebase-analytics" {
+                without_firebase_analytics = true;
             } else if option.replace(argument).is_some() {
                 return Err(USAGE.into());
             }
@@ -435,7 +451,12 @@ finally:
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
             let input = source.canonicalize()?;
-            let mut sources = sources(&input, target.as_deref(), &scratch.0)?;
+            let mut sources = sources(
+                &input,
+                target.as_deref(),
+                &scratch.0,
+                without_firebase_analytics,
+            )?;
             #[cfg(target_os = "macos")]
             for link in &sources.skipped_sdk_links {
                 eprintln!("{link}");
@@ -659,7 +680,12 @@ finally:
         format!("{:x}", hash.finalize())
     }
 
-    fn sources(input: &Path, target: Option<&str>, scratch: &Path) -> Result<Sources> {
+    fn sources(
+        input: &Path,
+        target: Option<&str>,
+        scratch: &Path,
+        without_firebase_analytics: bool,
+    ) -> Result<Sources> {
         if input
             .extension()
             .is_some_and(|extension| extension == "xcodeproj" || extension == "xcworkspace")
@@ -668,7 +694,7 @@ finally:
                 "Pass --target <name> to select an application target in the Xcode input.",
             )?;
             #[cfg(target_os = "macos")]
-            return xcode::sources(input, target);
+            return xcode::sources(input, target, without_firebase_analytics);
             #[cfg(not(target_os = "macos"))]
             return Err(
                 format!("Open the Xcode project on macOS to preview target {target:?}.").into(),
@@ -676,6 +702,11 @@ finally:
         }
         if target.is_some() {
             return Err("--target requires an .xcodeproj or .xcworkspace input.".into());
+        }
+        if without_firebase_analytics {
+            return Err(
+                "--without-firebase-analytics requires an .xcodeproj or .xcworkspace input.".into(),
+            );
         }
         if input.is_file() {
             if !is_swift(input) {
@@ -1019,15 +1050,15 @@ finally:
         for browser_module in browser_modules {
             // The facade preserves both imports and module-qualified lookups.
             let name = browser_module.name();
-            let (runtime_product, runtime_module) = browser_module.runtime();
+            let (product, source) = browser_module.facade();
             let facade = package.join("Modules").join(name);
             fs::create_dir_all(&facade)?;
-            fs::write(
-                facade.join("Exports.swift"),
-                format!("@_exported import {runtime_module}\n"),
-            )?;
+            fs::write(facade.join("Exports.swift"), source)?;
+            let dependencies = product
+                .map(|product| format!(r#".product(name: "{product}", package: "ios")"#))
+                .unwrap_or_default();
             declarations.push(format!(
-                r#".target(name: "{name}", dependencies: [.product(name: "{runtime_product}", package: "ios")], path: "Modules/{name}")"#
+                r#".target(name: "{name}", dependencies: [{dependencies}], path: "Modules/{name}")"#
             ));
         }
         let mut staged_sources = Vec::new();
