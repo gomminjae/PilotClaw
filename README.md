@@ -369,6 +369,8 @@ Inlay connects its browser Kingfisher module automatically when an Xcode target 
 
 Xcode targets that link `UIKitNavigationShim` use Inlay's browser implementation of the controller callbacks for first appearance, removal from a parent, and modal dismissal. Other native frameworks require browser implementations of the APIs used by the app.
 
+For an Xcode preview with Firebase Analytics collection disabled, pass `--without-firebase-analytics` to `run`, `export`, or `compat`. Inlay excludes the native analytics and measurement libraries and provides `Analytics.logEvent` and `Analytics.setAnalyticsCollectionEnabled` as inactive calls. Other Firebase products keep their own compatibility requirements.
+
 ### Foundation HTTP requests
 
 Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.

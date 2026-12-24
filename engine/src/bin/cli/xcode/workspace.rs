@@ -25,6 +25,27 @@ pub(super) struct Importer<'a> {
     targets: HashSet<TargetRef<'a>>,
     products: HashMap<TargetRef<'a>, TargetRef<'a>>,
     product_paths: HashMap<&'a Path, Vec<TargetRef<'a>>>,
+    pub(super) without_firebase_analytics: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BrowserLink {
+    Native,
+    Omit,
+    Replace(BrowserModule),
+}
+
+impl BrowserLink {
+    fn apply(self, modules: &mut BTreeSet<BrowserModule>) -> bool {
+        match self {
+            Self::Native => false,
+            Self::Omit => true,
+            Self::Replace(module) => {
+                modules.insert(module);
+                true
+            }
+        }
+    }
 }
 
 const WORKSPACE_PROJECTS: &str = r#"
@@ -101,6 +122,7 @@ impl<'a> Importer<'a> {
             targets: HashSet::new(),
             products: HashMap::new(),
             product_paths: HashMap::new(),
+            without_firebase_analytics: false,
         };
         for (index, input) in projects.iter().enumerate() {
             let project = &input.model;
@@ -266,22 +288,46 @@ impl<'a> Importer<'a> {
         Err(format!("Ambiguous built product {:?} is declared by {projects}. Use an explicit Xcode product reference.", file.label(reference.id)).into())
     }
 
-    fn browser_target(&self, dependency: TargetRef<'a>) -> Result<Option<BrowserModule>> {
+    fn browser_link(&self, name: &str) -> BrowserLink {
+        if self.without_firebase_analytics {
+            match name {
+                "FirebaseAnalytics" | "FirebaseAnalyticsTarget" | "FirebaseAnalyticsWrapper" => {
+                    return BrowserLink::Replace(BrowserModule::DisabledFirebaseAnalytics);
+                }
+                "GoogleAppMeasurement"
+                | "GoogleAppMeasurementIdentitySupport"
+                | "GoogleAppMeasurementTarget"
+                | "GoogleAdsOnDeviceConversion"
+                | "GoogleAdsOnDeviceConversionTarget" => return BrowserLink::Omit,
+                _ => {}
+            }
+        }
+        BrowserModule::for_name(name)
+            .map(BrowserLink::Replace)
+            .unwrap_or(BrowserLink::Native)
+    }
+
+    fn browser_target(&self, dependency: TargetRef<'a>) -> Result<BrowserLink> {
         let project = &self.projects[dependency.project].model;
         let target = project.object(dependency.id)?;
         let Some(product) = target.product_reference.as_deref() else {
-            return Ok(None);
+            return Ok(BrowserLink::Native);
         };
-        let Some(module) = project.object(product)?.browser_framework() else {
-            return Ok(None);
+        let Some(name) = project.object(product)?.framework_name() else {
+            return Ok(BrowserLink::Native);
         };
-        if !target.is_swift_library_product() {
-            return Ok(None);
+        let link = self.browser_link(name);
+        if link == BrowserLink::Native || !target.is_swift_library_product() {
+            return Ok(BrowserLink::Native);
         }
         let settings = project.build_settings(target)?;
-        Ok(Project::swift_module_name(target, &settings)
-            .is_ok_and(|name| name == module.name())
-            .then_some(module))
+        if Project::swift_module_name(target, &settings)
+            .is_ok_and(|module| self.browser_link(&module) == link)
+        {
+            Ok(link)
+        } else {
+            Ok(BrowserLink::Native)
+        }
     }
 
     pub(super) fn dependency_graph(
@@ -322,9 +368,11 @@ impl<'a> Importer<'a> {
             let mut dependencies = Vec::new();
             for dependency in inputs.dependencies.drain(..) {
                 if !target.is_resource_bundle()
-                    && let Some(module) = self.browser_target(dependency)?
+                    && self
+                        .browser_target(dependency)?
+                        .apply(&mut inputs.browser_modules)
                 {
-                    inputs.browser_modules.insert(module);
+                    continue;
                 } else if let Some(product) = self.host_tool_product(dependency)? {
                     inputs.host_tools.push((dependency, product));
                 } else {
@@ -393,9 +441,12 @@ impl<'a> Importer<'a> {
         for id in &target.package_product_dependencies {
             let product = project.object(id)?;
             if platform == "ios"
-                && let Some(module) = product.browser_package_product()
+                && !is_bundle
+                && let Some(product) = product.package_product_name()
+                && self
+                    .browser_link(product)
+                    .apply(&mut inputs.browser_modules)
             {
-                inputs.browser_modules.insert(module);
                 continue;
             }
             let label = product.product_name.as_deref().unwrap_or(id);
@@ -545,11 +596,14 @@ impl<'a> Importer<'a> {
                             }
                         }
                         if platform == "ios"
-                            && let Some(module) = file
-                                .browser_package_product()
-                                .or_else(|| file.browser_framework())
+                            && !is_bundle
+                            && let Some(product) = file
+                                .package_product_name()
+                                .or_else(|| file.framework_name())
+                            && self
+                                .browser_link(product)
+                                .apply(&mut inputs.browser_modules)
                         {
-                            inputs.browser_modules.insert(module);
                             continue;
                         }
                         if linking && let Some((root, path)) = file.native_sdk_link() {

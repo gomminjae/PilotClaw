@@ -116,8 +116,12 @@ struct BuildInputs<'a> {
     issues: Vec<String>,
 }
 
-pub(super) fn sources(project: &Path, name: &str) -> Result<Sources> {
-    read_sources(project, name).map_err(|error| {
+pub(super) fn sources(
+    project: &Path,
+    name: &str,
+    without_firebase_analytics: bool,
+) -> Result<Sources> {
+    read_sources(project, name, without_firebase_analytics).map_err(|error| {
         format!(
             "Could not stage Xcode target {name:?} from {}. {error}",
             project.display()
@@ -137,7 +141,7 @@ fn read_project(bundle: &Path) -> Result<Project> {
     )?)?)
 }
 
-fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
+fn read_sources(bundle: &Path, name: &str, without_firebase_analytics: bool) -> Result<Sources> {
     let workspace = bundle
         .extension()
         .is_some_and(|extension| extension == "xcworkspace");
@@ -192,7 +196,8 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     } else {
         &projects.first().ok_or("Missing Xcode project.")?.root
     };
-    let importer = Importer::new(&projects, scope)?;
+    let mut importer = Importer::new(&projects, scope)?;
+    importer.without_firebase_analytics = without_firebase_analytics;
     let app_id = importer.application_target(name)?;
     let graph = importer.dependency_graph(app_id)?;
     let mut names = HashMap::new();
@@ -732,14 +737,14 @@ impl Project {
 }
 
 impl Object {
-    fn browser_package_product(&self) -> Option<BrowserModule> {
+    fn package_product_name(&self) -> Option<&str> {
         if self.isa != "XCSwiftPackageProductDependency" {
             return None;
         }
-        BrowserModule::for_name(self.product_name.as_deref()?)
+        self.product_name.as_deref()
     }
 
-    fn browser_framework(&self) -> Option<BrowserModule> {
+    fn framework_name(&self) -> Option<&str> {
         if !matches!(self.isa.as_str(), "PBXFileReference" | "PBXReferenceProxy")
             || matches!(
                 self.source_tree.as_deref(),
@@ -750,8 +755,8 @@ impl Object {
         }
         let path = self.path.as_deref()?;
         match path.extension()?.to_str()? {
-            "framework" | "xcframework" => BrowserModule::for_name(path.file_stem()?.to_str()?),
-            "a" => BrowserModule::for_name(path.file_stem()?.to_str()?.strip_prefix("lib")?),
+            "framework" | "xcframework" => path.file_stem()?.to_str(),
+            "a" => path.file_stem()?.to_str()?.strip_prefix("lib"),
             _ => None,
         }
     }
@@ -893,6 +898,10 @@ fn identifier(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sources(project: &Path, target: &str) -> Result<Sources> {
+        super::sources(project, target, false)
+    }
 
     use super::super::Scratch;
     use std::fs;
@@ -1680,6 +1689,63 @@ mod tests {
         let input = sources(&bundle, "App").unwrap();
         assert!(input.browser_modules.contains(&BrowserModule::Kingfisher));
         assert_eq!(input.libraries[0].dependencies, ["Kingfisher"]);
+    }
+
+    #[test]
+    fn excludes_only_analytics_dependencies_when_collection_is_explicitly_disabled() {
+        use serde_json::json;
+
+        let root = super::super::Scratch::new().unwrap();
+        let bundle = root.0.join("Preview.xcodeproj");
+        fs::create_dir(&bundle).unwrap();
+        fs::write(root.0.join("App.swift"), "import FirebaseAnalytics").unwrap();
+        let mut project = json!({
+            "rootObject": "Project",
+            "objects": {
+                "Project": {"isa":"PBXProject","mainGroup":"Root","targets":["App","FirebaseAnalyticsTarget"]},
+                "Root": {"isa":"PBXGroup","sourceTree":"<group>"},
+                "App": {"isa":"PBXNativeTarget","name":"App","productType":"com.apple.product-type.application",
+                        "buildPhases":["Sources","Link","Embed"],"dependencies":["AnalyticsDependency"],
+                        "packageProductDependencies":["AnalyticsProduct"]},
+                "Sources": {"isa":"PBXSourcesBuildPhase","files":["AppBuild"]},
+                "AppBuild": {"isa":"PBXBuildFile","fileRef":"AppSource"},
+                "AppSource": {"isa":"PBXFileReference","path":"App.swift","sourceTree":"SOURCE_ROOT"},
+                "AnalyticsDependency": {"isa":"PBXTargetDependency","target":"FirebaseAnalyticsTarget"},
+                "FirebaseAnalyticsTarget": {"isa":"PBXNativeTarget","name":"FirebaseAnalyticsTarget",
+                        "productType":"com.apple.product-type.framework","productReference":"AnalyticsFramework",
+                        "buildPhases":["NativeHeaders"]},
+                "NativeHeaders": {"isa":"PBXHeadersBuildPhase","files":["AnalyticsHeader"]},
+                "AnalyticsFramework": {"isa":"PBXFileReference","path":"FirebaseAnalyticsTarget.framework","sourceTree":"BUILT_PRODUCTS_DIR"},
+                "AnalyticsProduct": {"isa":"XCSwiftPackageProductDependency","productName":"FirebaseAnalytics"},
+                "Link": {"isa":"PBXFrameworksBuildPhase","files":["LinkAnalytics","LinkMeasurement"]},
+                "Embed": {"isa":"PBXCopyFilesBuildPhase","files":["LinkMeasurement"]},
+                "LinkAnalytics": {"isa":"PBXBuildFile","productRef":"AnalyticsProduct"},
+                "LinkMeasurement": {"isa":"PBXBuildFile","fileRef":"Measurement"},
+                "Measurement": {"isa":"PBXFileReference","path":"GoogleAppMeasurement.xcframework","sourceTree":"SOURCE_ROOT"}
+            }
+        });
+        let pbxproj = bundle.join("project.pbxproj");
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let default_error = sources(&bundle, "App").err().unwrap().to_string();
+        assert!(default_error.contains("GoogleAppMeasurement.xcframework"));
+        assert!(default_error.contains("unsupported Swift package product \"FirebaseAnalytics\""));
+
+        let input = super::sources(&bundle, "App", true).unwrap();
+        assert_eq!(input.app.dependencies, ["FirebaseAnalytics"]);
+        assert!(input.libraries.is_empty());
+        assert!(
+            input
+                .browser_modules
+                .contains(&BrowserModule::DisabledFirebaseAnalytics)
+        );
+
+        project["objects"]["Measurement"]["path"] = json!("FirebaseCrashlytics.xcframework");
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let error = super::sources(&bundle, "App", true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("FirebaseCrashlytics.xcframework"));
     }
 
     #[test]
