@@ -96,7 +96,7 @@ finally:
         app: SwiftModule,
         target_name: Option<String>,
         libraries: Vec<SwiftModule>,
-        static_kingfisher: bool,
+        browser_modules: BTreeSet<BrowserModule>,
         #[cfg(target_os = "macos")]
         host_tools: Vec<xcode::HostTool>,
         #[cfg(target_os = "macos")]
@@ -116,6 +116,40 @@ finally:
         language_mode: SwiftLanguageMode,
         #[cfg(target_os = "macos")]
         macro_plugins: Vec<xcode::MacroPlugin>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum BrowserModule {
+        Kingfisher,
+        #[cfg(target_os = "macos")]
+        UIKitNavigationShim,
+    }
+
+    impl BrowserModule {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Kingfisher => "Kingfisher",
+                #[cfg(target_os = "macos")]
+                Self::UIKitNavigationShim => "UIKitNavigationShim",
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        fn for_name(name: &str) -> Option<Self> {
+            match name {
+                "Kingfisher" => Some(Self::Kingfisher),
+                "UIKitNavigationShim" => Some(Self::UIKitNavigationShim),
+                _ => None,
+            }
+        }
+
+        fn runtime(self) -> (&'static str, &'static str) {
+            match self {
+                Self::Kingfisher => ("Kingfisher", "PilotClawStaticKingfisher"),
+                #[cfg(target_os = "macos")]
+                Self::UIKitNavigationShim => ("UIKit", "UIKit"),
+            }
+        }
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -656,7 +690,7 @@ finally:
                 app: SwiftModule::standalone(vec![path]),
                 target_name: None,
                 libraries: Vec::new(),
-                static_kingfisher: false,
+                browser_modules: BTreeSet::new(),
                 #[cfg(target_os = "macos")]
                 host_tools: Vec::new(),
                 #[cfg(target_os = "macos")]
@@ -732,7 +766,7 @@ finally:
             app: SwiftModule::standalone(paths),
             target_name,
             libraries: Vec::new(),
-            static_kingfisher: false,
+            browser_modules: BTreeSet::new(),
             #[cfg(target_os = "macos")]
             host_tools: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -975,18 +1009,23 @@ finally:
             .iter()
             .all(|(module, _, _)| module.name != "Network");
         let mut declarations = Vec::new();
-        if sources.static_kingfisher || add_kingfisher_to_app {
+        let mut browser_modules = sources.browser_modules.clone();
+        if add_kingfisher_to_app {
+            browser_modules.insert(BrowserModule::Kingfisher);
+        }
+        for browser_module in browser_modules {
             // The facade preserves both imports and module-qualified lookups.
-            let facade = package.join("Modules/Kingfisher");
+            let name = browser_module.name();
+            let (runtime_product, runtime_module) = browser_module.runtime();
+            let facade = package.join("Modules").join(name);
             fs::create_dir_all(&facade)?;
             fs::write(
                 facade.join("Exports.swift"),
-                "@_exported import PilotClawStaticKingfisher\n",
+                format!("@_exported import {runtime_module}\n"),
             )?;
-            declarations.push(
-                r#".target(name: "Kingfisher", dependencies: [.product(name: "Kingfisher", package: "ios")], path: "Modules/Kingfisher")"#
-                    .to_owned(),
-            );
+            declarations.push(format!(
+                r#".target(name: "{name}", dependencies: [.product(name: "{runtime_product}", package: "ios")], path: "Modules/{name}")"#
+            ));
         }
         let mut staged_sources = Vec::new();
         for (module, relative, executable) in &modules {

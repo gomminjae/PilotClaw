@@ -108,6 +108,7 @@ open class UIViewController: UIResponder, Hashable {
         self.parent = nil
         didMove(toParent: nil)
         isMovingFromParent = false
+        notifyNavigationDismissal()
     }
 
     open func willMove(toParent parent: UIViewController?) {}
@@ -118,6 +119,12 @@ open class UIViewController: UIResponder, Hashable {
     }
 
     open var shouldAutomaticallyForwardAppearanceMethods: Bool { true }
+
+    // The UIKitNavigationShim module uses these callbacks to drive presentation
+    // from Swift state. The browser runtime owns the corresponding transitions.
+    public var _UIKitNavigation_hasViewAppeared = false
+    public var _UIKitNavigation_onViewAppear: [() -> Void] = []
+    public var _UIKitNavigation_onDismiss: (() -> Void)?
 
     private struct AppearanceTransition {
         let appearing: Bool
@@ -161,10 +168,23 @@ open class UIViewController: UIResponder, Hashable {
         hasAppeared = transition.appearing
         if transition.appearing {
             viewDidAppear(transition.animated)
+            if !_UIKitNavigation_hasViewAppeared {
+                _UIKitNavigation_hasViewAppeared = true
+                let callbacks = _UIKitNavigation_onViewAppear
+                _UIKitNavigation_onViewAppear.removeAll()
+                for callback in callbacks { callback() }
+            }
         } else {
             viewDidDisappear(transition.animated)
+            if isBeingDismissed { notifyNavigationDismissal() }
         }
         for child in children { child.endAppearanceTransition() }
+    }
+
+    private func notifyNavigationDismissal() {
+        let callback = _UIKitNavigation_onDismiss
+        _UIKitNavigation_onDismiss = nil
+        callback?()
     }
 
     @discardableResult

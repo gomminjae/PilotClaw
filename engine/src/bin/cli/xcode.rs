@@ -3,12 +3,12 @@ mod macros;
 mod synchronized;
 mod workspace;
 
-use super::{Result, Sources, SwiftLanguageMode, SwiftModule, checked};
+use super::{BrowserModule, Result, Sources, SwiftLanguageMode, SwiftModule, checked};
 pub(super) use host_tools::{HostTool, build_host_tools};
 pub(super) use macros::{MacroPlugin, plugin_setting};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use workspace::{Importer, InputProject, ProjectPaths, TargetRef, workspace_projects};
@@ -106,7 +106,7 @@ struct BuildInputs<'a> {
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
     dependencies: Vec<TargetRef<'a>>,
-    static_kingfisher: bool,
+    browser_modules: BTreeSet<BrowserModule>,
     skipped_sdk_links: Vec<String>,
     scripts: Vec<&'a Object>,
     host_tools: Vec<(TargetRef<'a>, &'a str)>,
@@ -204,7 +204,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     let mut privacy_manifests = BTreeMap::new();
     let mut bundle_files = BTreeMap::new();
     let mut skipped_sdk_links = Vec::new();
-    let mut static_kingfisher = false;
+    let mut browser_modules = BTreeSet::new();
     for (id, inputs) in graph {
         skipped_sdk_links.extend(inputs.skipped_sdk_links);
         let project = &projects[id.project].model;
@@ -315,10 +315,13 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
                 )
             })?);
         }
-        if inputs.static_kingfisher {
-            dependencies.push("Kingfisher".into());
-            static_kingfisher = true;
-        }
+        dependencies.extend(
+            inputs
+                .browser_modules
+                .iter()
+                .map(|module| module.name().into()),
+        );
+        browser_modules.extend(inputs.browser_modules);
         names.insert(id, name.clone());
         let module = SwiftModule {
             name,
@@ -345,7 +348,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         app: app.ok_or("Missing imported Xcode application module.")?,
         target_name: Some(name.to_owned()),
         libraries,
-        static_kingfisher,
+        browser_modules,
         host_tools,
         catalogs: Some(catalogs),
         font_paths: Some(fonts),
@@ -723,24 +726,28 @@ impl Project {
 }
 
 impl Object {
-    fn is_kingfisher_package_product(&self) -> bool {
-        self.isa == "XCSwiftPackageProductDependency"
-            && self.product_name.as_deref() == Some("Kingfisher")
+    fn browser_package_product(&self) -> Option<BrowserModule> {
+        if self.isa != "XCSwiftPackageProductDependency" {
+            return None;
+        }
+        BrowserModule::for_name(self.product_name.as_deref()?)
     }
 
-    fn is_kingfisher_framework(&self) -> bool {
-        matches!(self.isa.as_str(), "PBXFileReference" | "PBXReferenceProxy")
-            && !matches!(
+    fn browser_framework(&self) -> Option<BrowserModule> {
+        if !matches!(self.isa.as_str(), "PBXFileReference" | "PBXReferenceProxy")
+            || matches!(
                 self.source_tree.as_deref(),
                 Some("SDKROOT" | "DEVELOPER_DIR")
             )
-            && self
-                .path
-                .as_deref()
-                .and_then(Path::file_name)
-                .is_some_and(|name| {
-                    name == "Kingfisher.framework" || name == "Kingfisher.xcframework"
-                })
+        {
+            return None;
+        }
+        let path = self.path.as_deref()?;
+        match path.extension()?.to_str()? {
+            "framework" | "xcframework" => BrowserModule::for_name(path.file_stem()?.to_str()?),
+            "a" => BrowserModule::for_name(path.file_stem()?.to_str()?.strip_prefix("lib")?),
+            _ => None,
+        }
     }
 
     fn can_bundle_files(&self, is_app: bool) -> bool {
@@ -1603,7 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn attaches_kingfisher_to_the_importing_xcode_module_without_staging_its_native_target() {
+    fn attaches_browser_modules_to_the_importing_xcode_target_without_staging_native_code() {
         use serde_json::json;
 
         let root = super::super::Scratch::new().unwrap();
@@ -1640,18 +1647,32 @@ mod tests {
         let pbxproj = bundle.join("project.pbxproj");
         fs::write(&pbxproj, project.to_string()).unwrap();
         let input = sources(&bundle, "App").unwrap();
-        assert!(input.static_kingfisher);
+        assert!(input.browser_modules.contains(&BrowserModule::Kingfisher));
         assert_eq!(input.app.dependencies, ["Images"]);
         assert_eq!(input.libraries.len(), 1);
         assert_eq!(input.libraries[0].dependencies, ["Kingfisher"]);
+
+        project["objects"]["Kingfisher"]["name"] = json!("UIKitNavigationShim");
+        project["objects"]["KingfisherProduct"]["path"] = json!("UIKitNavigationShim.framework");
+        fs::write(root.0.join("Images.swift"), "import UIKitNavigationShim").unwrap();
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let input = sources(&bundle, "App").unwrap();
+        assert!(
+            input
+                .browser_modules
+                .contains(&BrowserModule::UIKitNavigationShim)
+        );
+        assert_eq!(input.libraries.len(), 1);
+        assert_eq!(input.libraries[0].dependencies, ["UIKitNavigationShim"]);
 
         project["objects"]["Project"]["targets"] = json!(["App", "Images"]);
         project["objects"]["Images"]["dependencies"] = json!([]);
         project["objects"]["KingfisherProduct"]["path"] = json!("Vendor/Kingfisher.xcframework");
         project["objects"]["KingfisherProduct"]["sourceTree"] = json!("SOURCE_ROOT");
+        fs::write(root.0.join("Images.swift"), "import Kingfisher").unwrap();
         fs::write(&pbxproj, project.to_string()).unwrap();
         let input = sources(&bundle, "App").unwrap();
-        assert!(input.static_kingfisher);
+        assert!(input.browser_modules.contains(&BrowserModule::Kingfisher));
         assert_eq!(input.libraries[0].dependencies, ["Kingfisher"]);
     }
 

@@ -367,6 +367,8 @@ SwiftUI previews can display in-memory PNG and JPEG images created with `UIImage
 
 Inlay connects its browser Kingfisher module automatically when an Xcode target links `Kingfisher.framework`, `Kingfisher.xcframework`, or the `Kingfisher` Swift package product. For standalone Swift sources, pass `--static-kingfisher` to `run`, `export`, or `compat`. The module supplies `KFImage` with browser HTTP fetching, image data providers, placeholders, downsampling, display scale, and a processed-image memory cache. It covers still PNG and JPEG images. Native APIs such as Live Photos, disk caching, and UIKit image-view extensions remain outside its scope. [Kingfisher image APIs](https://github.com/onevcat/Kingfisher/wiki/Cheat-Sheet)
 
+Xcode targets that link `UIKitNavigationShim` use Inlay's browser implementation of the controller callbacks for first appearance, removal from a parent, and modal dismissal. Other native frameworks require browser implementations of the APIs used by the app.
+
 ### Foundation HTTP requests
 
 Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.

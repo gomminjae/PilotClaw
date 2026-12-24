@@ -266,18 +266,22 @@ impl<'a> Importer<'a> {
         Err(format!("Ambiguous built product {:?} is declared by {projects}. Use an explicit Xcode product reference.", file.label(reference.id)).into())
     }
 
-    fn is_static_kingfisher_target(&self, dependency: TargetRef<'a>) -> Result<bool> {
+    fn browser_target(&self, dependency: TargetRef<'a>) -> Result<Option<BrowserModule>> {
         let project = &self.projects[dependency.project].model;
         let target = project.object(dependency.id)?;
         let Some(product) = target.product_reference.as_deref() else {
-            return Ok(false);
+            return Ok(None);
         };
-        if !target.is_swift_library_product() || !project.object(product)?.is_kingfisher_framework()
-        {
-            return Ok(false);
+        let Some(module) = project.object(product)?.browser_framework() else {
+            return Ok(None);
+        };
+        if !target.is_swift_library_product() {
+            return Ok(None);
         }
         let settings = project.build_settings(target)?;
-        Ok(Project::swift_module_name(target, &settings).is_ok_and(|name| name == "Kingfisher"))
+        Ok(Project::swift_module_name(target, &settings)
+            .is_ok_and(|name| name == module.name())
+            .then_some(module))
     }
 
     pub(super) fn dependency_graph(
@@ -317,8 +321,10 @@ impl<'a> Importer<'a> {
             // through this target. Resolve those declarations after walking the graph.
             let mut dependencies = Vec::new();
             for dependency in inputs.dependencies.drain(..) {
-                if !target.is_resource_bundle() && self.is_static_kingfisher_target(dependency)? {
-                    inputs.static_kingfisher = true;
+                if !target.is_resource_bundle()
+                    && let Some(module) = self.browser_target(dependency)?
+                {
+                    inputs.browser_modules.insert(module);
                 } else if let Some(product) = self.host_tool_product(dependency)? {
                     inputs.host_tools.push((dependency, product));
                 } else {
@@ -386,8 +392,10 @@ impl<'a> Importer<'a> {
         }
         for id in &target.package_product_dependencies {
             let product = project.object(id)?;
-            if platform == "ios" && product.is_kingfisher_package_product() {
-                inputs.static_kingfisher = true;
+            if platform == "ios"
+                && let Some(module) = product.browser_package_product()
+            {
+                inputs.browser_modules.insert(module);
                 continue;
             }
             let label = product.product_name.as_deref().unwrap_or(id);
@@ -537,10 +545,11 @@ impl<'a> Importer<'a> {
                             }
                         }
                         if platform == "ios"
-                            && (file.is_kingfisher_package_product()
-                                || file.is_kingfisher_framework())
+                            && let Some(module) = file
+                                .browser_package_product()
+                                .or_else(|| file.browser_framework())
                         {
-                            inputs.static_kingfisher = true;
+                            inputs.browser_modules.insert(module);
                             continue;
                         }
                         if linking && let Some((root, path)) = file.native_sdk_link() {
@@ -578,7 +587,7 @@ impl<'a> Importer<'a> {
         if is_bundle
             && !(inputs.sources.is_empty()
                 && inputs.dependencies.is_empty()
-                && !inputs.static_kingfisher)
+                && inputs.browser_modules.is_empty())
         {
             inputs.issues.push(format!(
                 "Resource bundle {name:?} must contain only resources."
