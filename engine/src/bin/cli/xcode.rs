@@ -106,6 +106,7 @@ struct BuildInputs<'a> {
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
     dependencies: Vec<TargetRef<'a>>,
+    static_kingfisher: bool,
     skipped_sdk_links: Vec<String>,
     scripts: Vec<&'a Object>,
     host_tools: Vec<(TargetRef<'a>, &'a str)>,
@@ -203,6 +204,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
     let mut privacy_manifests = BTreeMap::new();
     let mut bundle_files = BTreeMap::new();
     let mut skipped_sdk_links = Vec::new();
+    let mut static_kingfisher = false;
     for (id, inputs) in graph {
         skipped_sdk_links.extend(inputs.skipped_sdk_links);
         let project = &projects[id.project].model;
@@ -313,6 +315,10 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
                 )
             })?);
         }
+        if inputs.static_kingfisher {
+            dependencies.push("Kingfisher".into());
+            static_kingfisher = true;
+        }
         names.insert(id, name.clone());
         let module = SwiftModule {
             name,
@@ -339,6 +345,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         app: app.ok_or("Missing imported Xcode application module.")?,
         target_name: Some(name.to_owned()),
         libraries,
+        static_kingfisher,
         host_tools,
         catalogs: Some(catalogs),
         font_paths: Some(fonts),
@@ -519,22 +526,7 @@ impl Project {
                 return Err(format!("Target {name:?} has unsupported platform-specific Swift setting {key} ({value:?}).").into());
             }
         }
-        let product = setting("PRODUCT_NAME")
-            .or(target.product_name.as_deref())
-            .unwrap_or(name);
-        let product = product
-            .replace("$(TARGET_NAME)", name)
-            .replace("${TARGET_NAME}", name);
-        let module = setting("PRODUCT_MODULE_NAME")
-            .filter(|value| !value.is_empty() && *value != "$(inherited)")
-            .unwrap_or("$(PRODUCT_NAME:c99extidentifier)");
-        let module = module
-            .replace("$(PRODUCT_NAME:c99extidentifier)", &identifier(&product))
-            .replace("$(PRODUCT_NAME)", &product)
-            .replace("$(TARGET_NAME)", name);
-        if product.contains('$') || module.is_empty() || identifier(&module) != module {
-            return Err(format!("Target {name:?} has an unsupported PRODUCT_MODULE_NAME {module:?}. Set it to a literal Swift module identifier.").into());
-        }
+        let module = Self::swift_module_name(target, &settings)?;
         let language_mode = match setting("SWIFT_VERSION")
             .filter(|value| !value.is_empty() && *value != "$(inherited)")
         {
@@ -551,6 +543,31 @@ impl Project {
             }
         };
         Ok((module, language_mode))
+    }
+
+    fn swift_module_name(target: &Object, settings: &macros::BuildSettings<'_>) -> Result<String> {
+        let name = target
+            .name
+            .as_deref()
+            .ok_or("A local Xcode target has no name.")?;
+        let setting = |key: &str| settings.string(key);
+        let product = setting("PRODUCT_NAME")
+            .or(target.product_name.as_deref())
+            .unwrap_or(name);
+        let product = product
+            .replace("$(TARGET_NAME)", name)
+            .replace("${TARGET_NAME}", name);
+        let module = setting("PRODUCT_MODULE_NAME")
+            .filter(|value| !value.is_empty() && *value != "$(inherited)")
+            .unwrap_or("$(PRODUCT_NAME:c99extidentifier)");
+        let module = module
+            .replace("$(PRODUCT_NAME:c99extidentifier)", &identifier(&product))
+            .replace("$(PRODUCT_NAME)", &product)
+            .replace("$(TARGET_NAME)", name);
+        if product.contains('$') || module.is_empty() || identifier(&module) != module {
+            return Err(format!("Target {name:?} has an unsupported PRODUCT_MODULE_NAME {module:?}. Set it to a literal Swift module identifier.").into());
+        }
+        Ok(module)
     }
 
     fn source_path(&self, entry: &str, paths: &ProjectPaths<'_>) -> Result<Option<PathBuf>> {
@@ -706,6 +723,26 @@ impl Project {
 }
 
 impl Object {
+    fn is_kingfisher_package_product(&self) -> bool {
+        self.isa == "XCSwiftPackageProductDependency"
+            && self.product_name.as_deref() == Some("Kingfisher")
+    }
+
+    fn is_kingfisher_framework(&self) -> bool {
+        matches!(self.isa.as_str(), "PBXFileReference" | "PBXReferenceProxy")
+            && !matches!(
+                self.source_tree.as_deref(),
+                Some("SDKROOT" | "DEVELOPER_DIR")
+            )
+            && self
+                .path
+                .as_deref()
+                .and_then(Path::file_name)
+                .is_some_and(|name| {
+                    name == "Kingfisher.framework" || name == "Kingfisher.xcframework"
+                })
+    }
+
     fn can_bundle_files(&self, is_app: bool) -> bool {
         is_app
             || self.is_resource_bundle()
@@ -1563,6 +1600,59 @@ mod tests {
             .unwrap();
             assert_eq!(file.native_sdk_link().is_some(), native, "{root}/{path}");
         }
+    }
+
+    #[test]
+    fn attaches_kingfisher_to_the_importing_xcode_module_without_staging_its_native_target() {
+        use serde_json::json;
+
+        let root = super::super::Scratch::new().unwrap();
+        let bundle = root.0.join("Preview.xcodeproj");
+        fs::create_dir(&bundle).unwrap();
+        fs::write(root.0.join("App.swift"), "import Images").unwrap();
+        fs::write(root.0.join("Images.swift"), "import Kingfisher").unwrap();
+        let mut project = json!({
+            "rootObject": "Project",
+            "objects": {
+                "Project": {"isa":"PBXProject","mainGroup":"Root","targets":["App","Images","Kingfisher"]},
+                "Root": {"isa":"PBXGroup","sourceTree":"<group>"},
+                "App": {"isa":"PBXNativeTarget","name":"App","productType":"com.apple.product-type.application",
+                        "buildPhases":["AppSources"],"dependencies":["ImagesDependency"]},
+                "ImagesDependency": {"isa":"PBXTargetDependency","target":"Images"},
+                "AppSources": {"isa":"PBXSourcesBuildPhase","files":["AppBuild"]},
+                "AppBuild": {"isa":"PBXBuildFile","fileRef":"AppSource"},
+                "AppSource": {"isa":"PBXFileReference","path":"App.swift","sourceTree":"SOURCE_ROOT"},
+                "Images": {"isa":"PBXNativeTarget","name":"Images","productType":"com.apple.product-type.framework",
+                           "buildPhases":["ImagesSources","Link","Embed"],"dependencies":["KingfisherDependency"]},
+                "ImagesSources": {"isa":"PBXSourcesBuildPhase","files":["ImagesBuild"]},
+                "ImagesBuild": {"isa":"PBXBuildFile","fileRef":"ImagesSource"},
+                "ImagesSource": {"isa":"PBXFileReference","path":"Images.swift","sourceTree":"SOURCE_ROOT"},
+                "KingfisherDependency": {"isa":"PBXTargetDependency","target":"Kingfisher"},
+                "Kingfisher": {"isa":"PBXNativeTarget","name":"Kingfisher","productType":"com.apple.product-type.framework",
+                               "productReference":"KingfisherProduct","buildPhases":["Headers"]},
+                "Headers": {"isa":"PBXHeadersBuildPhase","files":["NativeHeader"]},
+                "Link": {"isa":"PBXFrameworksBuildPhase","files":["LinkKingfisher"]},
+                "Embed": {"isa":"PBXCopyFilesBuildPhase","files":["LinkKingfisher"]},
+                "LinkKingfisher": {"isa":"PBXBuildFile","fileRef":"KingfisherProduct"},
+                "KingfisherProduct": {"isa":"PBXFileReference","path":"Kingfisher.framework","sourceTree":"BUILT_PRODUCTS_DIR"}
+            }
+        });
+        let pbxproj = bundle.join("project.pbxproj");
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let input = sources(&bundle, "App").unwrap();
+        assert!(input.static_kingfisher);
+        assert_eq!(input.app.dependencies, ["Images"]);
+        assert_eq!(input.libraries.len(), 1);
+        assert_eq!(input.libraries[0].dependencies, ["Kingfisher"]);
+
+        project["objects"]["Project"]["targets"] = json!(["App", "Images"]);
+        project["objects"]["Images"]["dependencies"] = json!([]);
+        project["objects"]["KingfisherProduct"]["path"] = json!("Vendor/Kingfisher.xcframework");
+        project["objects"]["KingfisherProduct"]["sourceTree"] = json!("SOURCE_ROOT");
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let input = sources(&bundle, "App").unwrap();
+        assert!(input.static_kingfisher);
+        assert_eq!(input.libraries[0].dependencies, ["Kingfisher"]);
     }
 
     #[test]

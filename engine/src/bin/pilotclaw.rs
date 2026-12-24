@@ -96,6 +96,7 @@ finally:
         app: SwiftModule,
         target_name: Option<String>,
         libraries: Vec<SwiftModule>,
+        static_kingfisher: bool,
         #[cfg(target_os = "macos")]
         host_tools: Vec<xcode::HostTool>,
         #[cfg(target_os = "macos")]
@@ -655,6 +656,7 @@ finally:
                 app: SwiftModule::standalone(vec![path]),
                 target_name: None,
                 libraries: Vec::new(),
+                static_kingfisher: false,
                 #[cfg(target_os = "macos")]
                 host_tools: Vec::new(),
                 #[cfg(target_os = "macos")]
@@ -730,6 +732,7 @@ finally:
             app: SwiftModule::standalone(paths),
             target_name,
             libraries: Vec::new(),
+            static_kingfisher: false,
             #[cfg(target_os = "macos")]
             host_tools: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -953,7 +956,7 @@ finally:
         workspace: &Path,
         scratch: &Path,
         sources: &Sources,
-        static_kingfisher: bool,
+        add_kingfisher_to_app: bool,
     ) -> Result<PathBuf> {
         let swift_scratch = Scratch::in_directory(scratch)?;
         let package = &swift_scratch.0;
@@ -972,7 +975,7 @@ finally:
             .iter()
             .all(|(module, _, _)| module.name != "Network");
         let mut declarations = Vec::new();
-        if static_kingfisher {
+        if sources.static_kingfisher || add_kingfisher_to_app {
             // The facade preserves both imports and module-qualified lookups.
             let facade = package.join("Modules/Kingfisher");
             fs::create_dir_all(&facade)?;
@@ -1012,7 +1015,7 @@ finally:
             if use_network_shim {
                 dependencies.push(r#".product(name: "Network", package: "network")"#.to_owned());
             }
-            if static_kingfisher
+            if add_kingfisher_to_app
                 && *executable
                 && !module.dependencies.iter().any(|name| name == "Kingfisher")
             {

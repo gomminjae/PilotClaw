@@ -266,6 +266,20 @@ impl<'a> Importer<'a> {
         Err(format!("Ambiguous built product {:?} is declared by {projects}. Use an explicit Xcode product reference.", file.label(reference.id)).into())
     }
 
+    fn is_static_kingfisher_target(&self, dependency: TargetRef<'a>) -> Result<bool> {
+        let project = &self.projects[dependency.project].model;
+        let target = project.object(dependency.id)?;
+        let Some(product) = target.product_reference.as_deref() else {
+            return Ok(false);
+        };
+        if !target.is_swift_library_product() || !project.object(product)?.is_kingfisher_framework()
+        {
+            return Ok(false);
+        }
+        let settings = project.build_settings(target)?;
+        Ok(Project::swift_module_name(target, &settings).is_ok_and(|name| name == "Kingfisher"))
+    }
+
     pub(super) fn dependency_graph(
         &self,
         app: TargetRef<'a>,
@@ -303,7 +317,9 @@ impl<'a> Importer<'a> {
             // through this target. Resolve those declarations after walking the graph.
             let mut dependencies = Vec::new();
             for dependency in inputs.dependencies.drain(..) {
-                if let Some(product) = self.host_tool_product(dependency)? {
+                if !target.is_resource_bundle() && self.is_static_kingfisher_target(dependency)? {
+                    inputs.static_kingfisher = true;
+                } else if let Some(product) = self.host_tool_product(dependency)? {
                     inputs.host_tools.push((dependency, product));
                 } else {
                     dependencies.push(dependency);
@@ -370,6 +386,10 @@ impl<'a> Importer<'a> {
         }
         for id in &target.package_product_dependencies {
             let product = project.object(id)?;
+            if platform == "ios" && product.is_kingfisher_package_product() {
+                inputs.static_kingfisher = true;
+                continue;
+            }
             let label = product.product_name.as_deref().unwrap_or(id);
             inputs.issues.push(format!(
                 "Target {name:?} has an unsupported Swift package product {label:?}."
@@ -516,6 +536,13 @@ impl<'a> Importer<'a> {
                                 continue;
                             }
                         }
+                        if platform == "ios"
+                            && (file.is_kingfisher_package_product()
+                                || file.is_kingfisher_framework())
+                        {
+                            inputs.static_kingfisher = true;
+                            continue;
+                        }
                         if linking && let Some((root, path)) = file.native_sdk_link() {
                             inputs.skipped_sdk_links.push(format!(
                                 "Xcode target {name:?}: skipping native SDK link declaration {root}/{} for Wasm.",
@@ -548,7 +575,11 @@ impl<'a> Importer<'a> {
                 }
             }
         }
-        if is_bundle && !(inputs.sources.is_empty() && inputs.dependencies.is_empty()) {
+        if is_bundle
+            && !(inputs.sources.is_empty()
+                && inputs.dependencies.is_empty()
+                && !inputs.static_kingfisher)
+        {
             inputs.issues.push(format!(
                 "Resource bundle {name:?} must contain only resources."
             ));
