@@ -377,6 +377,17 @@ open class UITableView: UIScrollView {
 
     private var sectionRows: [Int]?
     private var reloadRevision: UInt = 0
+    var previewListRevision: UInt { reloadRevision }
+    private lazy var listDragDrop = ListDragDrop()
+    open weak var dragDelegate: (any UITableViewDragDelegate)? { didSet { updateListDragDrop() } }
+    open weak var dropDelegate: (any UITableViewDropDelegate)? { didSet { updateListDragDrop() } }
+    open var dragInteractionEnabled = true { didSet { updateListDragDrop() } }
+    open var hasActiveDrag: Bool { listDragDrop.hasActiveDrag }
+    open var hasActiveDrop: Bool { listDragDrop.hasActiveDrop }
+
+    private func updateListDragDrop() {
+        listDragDrop.update(self, dragEnabled: dragInteractionEnabled && dragDelegate != nil, dropEnabled: dropDelegate != nil)
+    }
     private var batch = ListBatch()
     let listMotion = ListUpdateMotion()
 
@@ -668,6 +679,21 @@ open class UITableView: UIScrollView {
     open func indexPathForRow(at point: CGPoint) -> IndexPath? {
         rowGeometry.visibleRows(in: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
             .first { $0.frame.contains(point) }?.path
+    }
+
+    func previewDropDestination(at point: CGPoint) -> IndexPath? {
+        if let path = indexPathForRow(at: point) { return path }
+        guard bounds.contains(point) else { return nil }
+        let geometry = rowGeometry
+        let counts = sections
+        for (section, count) in counts.enumerated().reversed() where count > 0 {
+            let last = geometry.frame(for: IndexPath(row: count - 1, section: section))
+            if point.y >= last.maxY, last.maxY <= bounds.maxY,
+               geometry.sectionFrame(at: section).maxY > point.y || section == counts.count - 1 {
+                return IndexPath(row: count, section: section)
+            }
+        }
+        return nil
     }
 
     open func scrollToRow(at indexPath: IndexPath, at scrollPosition: ScrollPosition, animated: Bool) {

@@ -324,6 +324,17 @@ open class UICollectionView: UIScrollView {
     private var counts: [Int]?
     private var selected: IndexPath?
     private var reloadRevision: UInt = 0
+    var previewListRevision: UInt { reloadRevision }
+    private lazy var listDragDrop = ListDragDrop()
+    open weak var dragDelegate: (any UICollectionViewDragDelegate)? { didSet { updateListDragDrop() } }
+    open weak var dropDelegate: (any UICollectionViewDropDelegate)? { didSet { updateListDragDrop() } }
+    open var dragInteractionEnabled = true { didSet { updateListDragDrop() } }
+    open var hasActiveDrag: Bool { listDragDrop.hasActiveDrag }
+    open var hasActiveDrop: Bool { listDragDrop.hasActiveDrop }
+
+    private func updateListDragDrop() {
+        listDragDrop.update(self, dragEnabled: dragInteractionEnabled && dragDelegate != nil, dropEnabled: dropDelegate != nil)
+    }
     private var batch = ListBatch()
     let listMotion = ListUpdateMotion()
     fileprivate var measuredItemHeights: [IndexPath: CGFloat] = [:]
