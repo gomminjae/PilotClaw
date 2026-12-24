@@ -1,0 +1,2 @@
+#include "Endpoint.xcconfig"
+API_BASE_URL = $(PREVIEW_ENDPOINT)

@@ -1,3 +1,4 @@
+mod app_info;
 mod host_tools;
 mod macros;
 mod synchronized;
@@ -55,6 +56,7 @@ struct Object {
     remote_global_id_string: Option<String>,
     container_portal: Option<String>,
     build_configuration_list: Option<String>,
+    base_configuration_reference: Option<String>,
     default_configuration_name: Option<String>,
     build_settings: Option<Value>,
     settings: Option<Value>,
@@ -343,6 +345,9 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         .collect::<Vec<_>>();
     fonts.sort();
     fonts.dedup();
+    let app_project = &projects[app_id.project];
+    let api_info_plist =
+        app_info::api_plist(app_project, app_project.model.object(app_id.id)?, scope)?;
     Ok(Sources {
         root: scope.to_owned(),
         app: app.ok_or("Missing imported Xcode application module.")?,
@@ -353,6 +358,7 @@ fn read_sources(bundle: &Path, name: &str) -> Result<Sources> {
         catalogs: Some(catalogs),
         font_paths: Some(fonts),
         skipped_sdk_links,
+        api_info_plist,
         privacy_manifests,
         bundle_files,
     })

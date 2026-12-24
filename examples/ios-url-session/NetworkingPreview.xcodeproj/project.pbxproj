@@ -1,0 +1,148 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		2BED3087BE509A4BD4DC5E40 /* NetworkingApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 230FC55E532DD15DFA761FAE /* NetworkingApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		230FC55E532DD15DFA761FAE /* NetworkingApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkingApp.swift; sourceTree = "<group>"; };
+		6F9917A7EF3CC088D794FE15 /* NetworkingPreview.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NetworkingPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		81F942ABFD49B1999C16416A /* Networking.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Networking.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		938CE3E47E9B5ECA665877F5 = {
+			isa = PBXGroup;
+			children = (
+				230FC55E532DD15DFA761FAE /* NetworkingApp.swift */,
+				E946904CC9EF41C3DE9212BE /* ios-url-session */,
+				A25F8599F04FF5CFEF658C63 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A25F8599F04FF5CFEF658C63 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6F9917A7EF3CC088D794FE15 /* NetworkingPreview.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E946904CC9EF41C3DE9212BE /* ios-url-session */ = {
+			isa = PBXGroup;
+			children = (
+				81F942ABFD49B1999C16416A /* Networking.xcconfig */,
+			);
+			name = "ios-url-session";
+			path = .;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		42C39A6BE7CFC5CC7CC58D2B /* NetworkingPreview */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 449C596A1C5B6E9E494A54D9 /* Build configuration list for PBXNativeTarget "NetworkingPreview" */;
+			buildPhases = (
+				00EA6670A8094D0B5ADBF8F2 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NetworkingPreview;
+			packageProductDependencies = (
+			);
+			productName = NetworkingPreview;
+			productReference = 6F9917A7EF3CC088D794FE15 /* NetworkingPreview.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1DBFB2F06BDAAF0C327BA486 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 2BF581F2ACCB555028E48D36 /* Build configuration list for PBXProject "NetworkingPreview" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 938CE3E47E9B5ECA665877F5;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A25F8599F04FF5CFEF658C63 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				42C39A6BE7CFC5CC7CC58D2B /* NetworkingPreview */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		00EA6670A8094D0B5ADBF8F2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2BED3087BE509A4BD4DC5E40 /* NetworkingApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		4777A4CAFB5F56F246B087DA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+			};
+			name = Debug;
+		};
+		BA12F8C02418976FFB194F3D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 81F942ABFD49B1999C16416A /* Networking.xcconfig */;
+			buildSettings = {
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = org.inlay.NetworkingPreview;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2BF581F2ACCB555028E48D36 /* Build configuration list for PBXProject "NetworkingPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4777A4CAFB5F56F246B087DA /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		449C596A1C5B6E9E494A54D9 /* Build configuration list for PBXNativeTarget "NetworkingPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA12F8C02418976FFB194F3D /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1DBFB2F06BDAAF0C327BA486 /* Project object */;
+}

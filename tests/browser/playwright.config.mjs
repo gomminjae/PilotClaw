@@ -204,7 +204,10 @@ export default defineConfig({
     previewProject("ios-affine-transform", 8121, { input: "examples/apple-framework-compat/affine-transform" }),
     previewProject("ios-affine-transform", 8916, { input: "examples/apple-framework-compat/affine-transform", exported: true }),
     previewProject("ios-url-session", 8720),
-    previewProject("ios-url-session", 8721, { exported: true }),
+    previewProject("ios-url-session", 8721, {
+      exported: true,
+      ...(process.platform === "darwin" ? { target: "NetworkingPreview" } : {}),
+    }),
     previewProject("ios-url-session-delegates", 8722),
     previewProject("ios-url-session-delegates", 8723, { exported: true }),
     previewProject("ios-notifications", 8724),

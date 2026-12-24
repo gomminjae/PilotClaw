@@ -373,6 +373,8 @@ Xcode targets that link `UIKitNavigationShim` use Inlay's browser implementation
 
 Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.
 
+When an Xcode app declares `API_BASE_URL` in its `INFOPLIST_FILE`, the browser preview exposes the resolved address through `Bundle.main.object(forInfoDictionaryKey:)`. Inlay uses the selected target's default build configuration and asks Xcode to resolve its build setting references and xcconfig includes. The preview's generated plist contains the API address, which is public when the preview is hosted.
+
 HTTP responses include the final URL, status, and browser-visible headers, including on non-2xx requests. Use `value(forHTTPHeaderField:)` for case-insensitive lookup. Fetch applies browser CORS and credential rules. The default session uses same-origin browser credentials and the browser cache. An ephemeral session uses Fetch's `omit` credentials and `no-store` cache settings.
 
 The request idle timeout restarts on response headers and each received chunk. The resource timeout covers the whole fetch, including the body. Fetch provides no upload progress to restart the idle timer. Previews limit uploaded bodies to 4 MiB and downloaded bodies to 32 MiB. The [URLSession fixture](examples/ios-url-session/NetworkingApp.swift) exercises this subset against a local server in Chrome.

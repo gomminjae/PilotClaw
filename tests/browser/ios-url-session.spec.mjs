@@ -6,7 +6,9 @@ import { openPreview } from "./preview.mjs";
 
 const binary = Buffer.from([0, 1, 255, 2]);
 
-test("uses native-source URLSession APIs with browser fetch and completes each task once", async ({ page, context }) => {
+test("uses native-source URLSession APIs with browser fetch and completes each task once", async ({ page, context }, info) => {
+  const xcode = process.platform === "darwin" && info.project.name.endsWith("-export");
+  const apiPort = xcode ? 8124 : 8122;
   const requests = [];
   const aborted = [];
   const server = createServer(async (req, res) => {
@@ -84,12 +86,19 @@ test("uses native-source URLSession APIs with browser fetch and completes each t
         res.writeHead(404).end();
     }
   });
-  server.listen(8122, "127.0.0.1");
+  server.listen(apiPort, "127.0.0.1");
   await once(server, "listening");
 
   const control = (name) => page.getByRole("button", { name, exact: true });
   try {
-    await context.addCookies([{ name: "preview", value: "cookie", url: "http://127.0.0.1:8122/" }]);
+    if (xcode) {
+      const response = await page.request.get("/pkg/ios/App.app/Info.plist");
+      expect(response.ok()).toBe(true);
+      const plist = await response.text();
+      expect(plist).toContain(`http://127.0.0.1:${apiPort}`);
+      expect(plist).not.toContain("excluded-from-browser");
+    }
+    await context.addCookies([{ name: "preview", value: "cookie", url: `http://127.0.0.1:${apiPort}/` }]);
     await openPreview(page, control("Run data requests"), "/?app=ios&width=420&height=500");
     await control("Run data requests").click();
     await expect(page.getByText("POST, redirect and empty response passed")).toBeVisible();

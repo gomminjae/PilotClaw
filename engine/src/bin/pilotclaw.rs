@@ -105,6 +105,7 @@ finally:
         font_paths: Option<Vec<PathBuf>>,
         #[cfg(target_os = "macos")]
         skipped_sdk_links: Vec<String>,
+        api_info_plist: Option<Vec<u8>>,
         privacy_manifests: BTreeMap<PathBuf, PathBuf>,
         bundle_files: BTreeMap<PathBuf, PathBuf>,
     }
@@ -699,6 +700,7 @@ finally:
                 font_paths: None,
                 #[cfg(target_os = "macos")]
                 skipped_sdk_links: Vec::new(),
+                api_info_plist: None,
                 privacy_manifests: BTreeMap::new(),
                 bundle_files: BTreeMap::new(),
             });
@@ -775,6 +777,7 @@ finally:
             font_paths: None,
             #[cfg(target_os = "macos")]
             skipped_sdk_links: Vec::new(),
+            api_info_plist: None,
             privacy_manifests: BTreeMap::new(),
             bundle_files: BTreeMap::new(),
         })
@@ -1566,7 +1569,16 @@ let package = Package(
                 fs::create_dir_all(bundle.join(directory))?;
             }
         }
-        stage_resource_files(&sources.root, &sources.bundle_files, bundle)
+        let mut files = stage_resource_files(&sources.root, &sources.bundle_files, bundle)?;
+        if let Some(plist) = &sources.api_info_plist {
+            let name = PathBuf::from("Info.plist");
+            if sources.bundle_files.contains_key(&name) {
+                return Err("The app includes Info.plist in Copy Bundle Resources. Use the target's INFOPLIST_FILE for API_BASE_URL.".into());
+            }
+            fs::write(bundle.join(&name), plist)?;
+            files.push(name);
+        }
+        Ok(files)
     }
 
     fn stage_resource_files(

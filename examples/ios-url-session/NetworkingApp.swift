@@ -47,7 +47,9 @@ private final class NetworkingChecks: ObservableObject {
     private var asyncTask: Task<Void, Never>?
 
     private static func endpoint(_ path: String) -> URL {
-        URL(string: "http://127.0.0.1:8122/\(path)")!
+        let base = Bundle.main.object(forInfoDictionaryKey: "API_BASE_URL") as? String
+            ?? "http://127.0.0.1:8122"
+        return URL(string: base)!.appendingPathComponent(path)
     }
 
     func runDataRequests() async {
