@@ -521,6 +521,8 @@ Assign `UIListContentConfiguration` for text, secondary text, and images, or use
 
 Attach `UIDragInteraction` and `UIDropInteraction` to UIKit views to copy or move items within the same preview hierarchy. Hold the source, then drag to a view whose delegate accepts the session. The local item provider can carry text, URLs, registered data representations, and an item's `localObject`. Try `inlay run examples/uikit-view-drop` for copy, move, and rejected destinations. The transfer stays inside the running app preview.
 
+Set `dragDelegate` and `dropDelegate` on a table or collection view to use UIKit's list-specific drag and drop callbacks. The drop coordinator exposes the proposed destination and the source path for items from the same list. For an existing table or collection app, make the data and view updates in its `performDropWith` callback. Try `inlay run examples/uikit-list-drag-drop` for transfers between the two list types. This subset supports drops into existing rows and items and insertion through batch updates. UIKit placeholder contexts and native drag-preview animations remain outside this subset.
+
 Auto Layout supports position and dimension anchors, equalities and inequalities, multipliers, priorities, and intrinsic sizes for the supported controls. Set `translatesAutoresizingMaskIntoConstraints` to `false` on views placed by constraints. The preview preserves explicit frames on other views. Its safe area matches the viewport. Required conflicts report the constraint's `identifier` when present. [Apple NSLayoutAnchor](https://developer.apple.com/documentation/uikit/nslayoutanchor) · [Apple constraint priorities](https://developer.apple.com/documentation/uikit/nslayoutconstraint/priority)
 
 ```sh

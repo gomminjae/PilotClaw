@@ -226,7 +226,8 @@ open class UIDragInteraction: NSObject, UIInteraction {
 }
 
 @MainActor
-private final class ViewDragSession: NSObject, UIDragSession, UIDropSession {
+final class ViewDragSession: NSObject, UIDragSession, UIDropSession {
+    var listOrigins: [ObjectIdentifier: ListDragOrigin] = [:]
     weak var root: UIView?
     var items: [UIDragItem] = []
     var allowsMoveOperation = true
