@@ -498,7 +498,13 @@ mod tests {
 
     #[test]
     fn imports_a_shared_host_tool_and_keeps_flags_on_their_consumers() {
-        let sources = sources(&fixture(), "MacroPreview", XcodePreviewOptions::default()).unwrap();
+        let sources = sources(
+            &fixture(),
+            "MacroPreview",
+            None,
+            XcodePreviewOptions::default(),
+        )
+        .unwrap();
         assert_eq!(sources.app.dependencies, ["PreviewCaption"]);
         assert_eq!(sources.libraries.len(), 1);
         assert!(sources.libraries[0].dependencies.is_empty());
@@ -566,7 +572,7 @@ mod tests {
             model,
         }];
         let importer = Importer::new(&projects, &root).unwrap();
-        let app = importer.application_target("MacroPreview").unwrap();
+        let app = importer.application_target("MacroPreview", None).unwrap();
         let error = importer.dependency_graph(app).err().unwrap().to_string();
         assert!(
             error.contains("unsupported build script \"Copy Swift Macro"),
@@ -595,7 +601,7 @@ mod tests {
             model,
         }];
         let importer = Importer::new(&projects, &root).unwrap();
-        let app = importer.application_target("MacroPreview").unwrap();
+        let app = importer.application_target("MacroPreview", None).unwrap();
         let error = importer.dependency_graph(app).err().unwrap().to_string();
         assert!(
             error.contains("without a declared macOS tool dependency"),

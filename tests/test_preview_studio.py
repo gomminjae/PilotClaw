@@ -1,6 +1,7 @@
 from argparse import ArgumentTypeError
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from scripts.preview_studio import (
     PreviewError,
     PagesSite,
     expo_project,
+    export_ios,
     export_expo,
     export_github_expo,
     github_raw_url,
@@ -18,10 +20,33 @@ from scripts.preview_studio import (
     https_base,
     publish_to_pages,
     stage_source,
+    xcode_targets,
 )
 
 
 class PreviewSourceTests(unittest.TestCase):
+    def test_lists_targets_through_the_local_xcode_bundle(self):
+        with TemporaryDirectory() as directory:
+            project = Path(directory).resolve() / "Two app targets.xcworkspace"
+            project.mkdir()
+            targets = [{"name": "Preview", "project": str(project.parent / "App.xcodeproj")}]
+            with patch("scripts.preview_studio.sys.platform", "darwin"):
+                with patch("scripts.preview_studio.subprocess.run", return_value=CompletedProcess([], 0, json.dumps(targets), "")) as run:
+                    self.assertEqual(xcode_targets("inlay", str(project)), targets)
+                self.assertEqual(run.call_args.args[0], ["inlay", "targets", project])
+
+    def test_ios_export_reports_the_failed_stage_without_a_second_build(self):
+        report = {"passed": False, "phase": "swift-build", "diagnostics": ["Unsupported API"]}
+        with patch("scripts.preview_studio.subprocess.run", return_value=CompletedProcess([], 1, json.dumps(report), "")) as run:
+            with self.assertRaisesRegex(PreviewError, "Unsupported API") as error:
+                export_ios("inlay", "Demo.xcworkspace", "preview", target="App", target_project="App.xcodeproj")
+        run.assert_called_once()
+        self.assertEqual(error.exception.phase, "swift-build")
+        self.assertEqual(run.call_args.args[0], [
+            "inlay", "export", "Demo.xcworkspace", "preview", "--json",
+            "--target", "App", "--target-project", "App.xcodeproj",
+        ])
+
     def test_github_file_links_use_the_raw_host(self):
         link = "https://github.com/example/project/blob/deadbeef/Examples/My%20App.swift?plain=1#L5"
         raw = "https://raw.githubusercontent.com/example/project/deadbeef/Examples/My%20App.swift"

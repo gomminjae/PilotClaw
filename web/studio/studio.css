@@ -28,21 +28,24 @@ h1 {
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(300px, .85fr);
-  gap: 26px;
+  grid-template-areas: "build preview" "share preview";
+  grid-template-rows: auto 1fr;
+  gap: 18px 26px;
+  align-items: start;
   max-width: 1240px;
   margin: 0 auto;
   padding: 0 28px 32px;
 }
 
-.author { min-width: 0; }
 #build, #share, .preview {
   border: 1px solid var(--line);
   border-radius: 18px;
   background: #232820;
 }
 
-#build, #share { padding: 20px; }
-#share { margin-top: 18px; }
+#build, #share { padding: 20px; min-width: 0; }
+#build { grid-area: build; }
+#share { grid-area: share; }
 
 .field-heading, .actions {
   display: flex;
@@ -57,7 +60,11 @@ h1 {
 }
 
 label { font-weight: 600; }
-#embed-label { display: inline-block; margin-bottom: 10px; }
+#share-heading { margin: 0 0 16px; font-size: 1.15rem; }
+.embed-heading { margin-top: 16px; }
+#preview-link { margin-top: 0; }
+#xcode-target-field { margin: 14px 0 16px; }
+#xcode-target { display: block; margin-top: 8px; width: 100%; }
 
 textarea, pre, input[type="text"], select {
   width: 100%;
@@ -118,6 +125,7 @@ a { color: var(--accent); }
 }
 
 .preview {
+  grid-area: preview;
   min-height: 600px;
   display: grid;
   place-items: center;
@@ -137,7 +145,14 @@ iframe {
 
 @media (max-width: 800px) {
   .page-header { padding: 24px 16px 18px; }
-  .workspace { grid-template-columns: 1fr; gap: 16px; padding: 0 16px 24px; }
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "build" "preview" "share";
+    grid-template-rows: auto;
+    gap: 16px;
+    padding: 0 16px 24px;
+  }
+  #xcode-project, #xcode-target { font-size: 1rem; }
   .preview { min-height: 300px; }
   .preview:has(iframe:not([hidden])) { min-height: 0; }
 }

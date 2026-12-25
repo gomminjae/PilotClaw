@@ -149,6 +149,18 @@ export default defineConfig({
     previewProject("ios-fonts", 8028, process.platform === "darwin" ? { target: "FontPreview" } : {}),
     previewProject("ios-fonts", 8029, { exported: true }),
     ...(process.platform === "darwin" ? [
+      {
+        name: "studio-xcode",
+        testMatch: "**/studio-xcode.spec.mjs",
+        timeout: 340_000,
+        use: { baseURL: "http://127.0.0.1:8786" },
+        webServer: {
+          command: 'TMPDIR="$PILOTCLAW_SMOKE_TMPDIR" cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio --no-open --port 8786 --output "$PILOTCLAW_SMOKE_TMPDIR/studio"',
+          cwd: workspace,
+          url: "http://127.0.0.1:8786/",
+          timeout: 90_000,
+        },
+      },
       previewProject("xcode-preview", 8020, { target: "TargetPreview" }),
       previewProject("xcode-fixture-entry", 8986, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj" }),
       previewProject("xcode-fixture-entry", 8987, { target: "FixturePreview", input: "examples/xcode-preview/TargetPreview.xcodeproj", exported: true }),

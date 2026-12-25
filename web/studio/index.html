@@ -12,51 +12,67 @@
     <h1>Inlay</h1>
   </header>
   <main class="workspace">
-    <div class="author">
-      <form id="build">
-        <div class="project-type">
-          <label for="kind">Project type</label>
-          <select id="kind" name="kind">
-            <option value="swift">Swift / iOS</option>
-            <option value="expo">React Native / Expo</option>
-          </select>
+    <form id="build">
+      <div class="project-type">
+        <label for="kind">Project type</label>
+        <select id="kind" name="kind">
+          <option value="swift">Swift source</option>
+          <option value="xcode">Xcode project</option>
+          <option value="expo">React Native / Expo</option>
+        </select>
+      </div>
+      <div id="swift-fields">
+        <div class="field-heading">
+          <label for="source">Swift code or GitHub file URL</label>
+          <button class="quiet" type="button" id="sample">Load example</button>
         </div>
-        <div id="swift-fields">
-          <div class="field-heading">
-            <label for="source">Swift code or GitHub file URL</label>
-            <button class="quiet" type="button" id="sample">Load example</button>
-          </div>
-          <textarea id="source" name="source" required spellcheck="false" autocapitalize="off" aria-describedby="source-help"></textarea>
-          <p id="source-help" class="hint">Use a SwiftUI <code>ContentView</code>, a Swift app entry point, or a public GitHub <code>.swift</code> file.</p>
+        <textarea id="source" name="source" required spellcheck="false" autocapitalize="off" aria-describedby="source-help"></textarea>
+        <p id="source-help" class="hint">Use a SwiftUI <code>ContentView</code>, a Swift app entry point, or a public GitHub <code>.swift</code> file.</p>
+      </div>
+      <div id="xcode-fields" hidden>
+        <label for="xcode-project">Local Xcode project or workspace</label>
+        <input id="xcode-project" required disabled type="text" placeholder="~/Projects/MyApp/MyApp.xcworkspace" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="xcode-help">
+        <p id="xcode-help" class="hint">Paste a <code>.xcodeproj</code> or <code>.xcworkspace</code> path from this Mac. Use the workspace when your app depends on other projects.</p>
+        <div id="xcode-target-field" hidden>
+          <label for="xcode-target">App target</label>
+          <select id="xcode-target" required disabled></select>
         </div>
-        <div id="expo-fields" hidden>
-          <label for="project">Local Expo project folder or GitHub repository URL</label>
-          <input id="project" name="project" required disabled type="text" placeholder="~/projects/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="project-help">
-          <p id="project-help" class="hint">Use a local app with dependencies installed, or a public GitHub repository with an npm lockfile. Build projects you trust, since Expo runs project code on this computer.</p>
-        </div>
-        <div class="actions">
-          <button id="submit" type="submit">Build preview</button>
-          <span id="status" role="status"></span>
-        </div>
-        <pre id="error" role="alert" hidden></pre>
-      </form>
-      <section id="share" aria-labelledby="embed-label" hidden>
-        <label id="embed-label" for="embed">Embed code</label>
-        <textarea id="embed" readonly spellcheck="false" rows="4"></textarea>
-        <p id="hosting" class="hint" role="status"></p>
-        <p id="folder" class="hint"></p>
-        <div class="actions">
-          <button id="copy" type="button">Copy embed code</button>
-          <button id="publish" type="button" hidden>Publish to GitHub Pages</button>
-          <a id="open" target="_blank" rel="noopener">Open preview</a>
-          <a id="published" target="_blank" rel="noopener" hidden>Open public preview</a>
-          <span id="copy-status" role="status"></span>
-        </div>
-      </section>
-    </div>
+      </div>
+      <div id="expo-fields" hidden>
+        <label for="project">Local Expo project folder or GitHub repository URL</label>
+        <input id="project" name="project" required disabled type="text" placeholder="~/projects/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="project-help">
+        <p id="project-help" class="hint">Use a local app with dependencies installed, or a public GitHub repository with an npm lockfile. Build projects you trust, since Expo runs project code on this computer.</p>
+      </div>
+      <div class="actions">
+        <button id="submit" type="submit">Build preview</button>
+        <span id="status" role="status"></span>
+      </div>
+      <pre id="error" role="alert" hidden></pre>
+    </form>
     <section class="preview" aria-label="Interactive preview">
       <p id="empty">Build a preview to try your app here.</p>
       <iframe id="preview" title="Interactive app preview" hidden></iframe>
+    </section>
+    <section id="share" aria-labelledby="share-heading" hidden>
+      <h2 id="share-heading">Share preview</h2>
+      <div class="field-heading">
+        <label for="preview-link">Preview link</label>
+        <button class="quiet" id="copy-link" type="button">Copy link</button>
+      </div>
+      <input id="preview-link" type="text" readonly spellcheck="false">
+      <div class="field-heading embed-heading">
+        <label for="embed">Embed code</label>
+        <button class="quiet" id="copy" type="button">Copy embed code</button>
+      </div>
+      <textarea id="embed" readonly spellcheck="false" rows="4"></textarea>
+      <p id="hosting" class="hint" role="status"></p>
+      <p id="folder" class="hint"></p>
+      <div class="actions">
+        <button id="publish" type="button" hidden>Publish to GitHub Pages</button>
+        <a id="open" target="_blank" rel="noopener">Open preview</a>
+        <a id="published" target="_blank" rel="noopener" hidden>Open public preview</a>
+        <span id="copy-status" role="status"></span>
+      </div>
     </section>
   </main>
 </body>

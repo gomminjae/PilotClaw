@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Interactive SwiftUI, UIKit, and Expo previews for the web.</strong></p>
 
-Use Swift code, a public GitHub Swift file URL, or an Expo project from your computer or GitHub. Try the app in your browser and embed it in a blog post or documentation page.
+Use a local Xcode project, Swift code, a public GitHub Swift file URL, or an Expo project from your computer or GitHub. Try the app in your browser and embed it in a blog post or documentation page.
 
 ![Inlay studio with Swift source on the left and a running trail card on the right](docs/images/inlay-studio.png)
 
@@ -36,9 +36,9 @@ cd inlay
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- studio
 ```
 
-1. **Choose a project type.** For Swift, paste a SwiftUI `ContentView`, a Swift file with an app entry point, or a public GitHub `.swift` file URL. For Expo, enter a local folder or a public GitHub repository URL.
-2. **Build preview** and try the running app. The studio writes each standalone build to its own folder in `dist/previews` and serves previews on a separate local port from the editor.
-3. **Copy embed code** to insert the preview in an HTML page. For a public embed, set the HTTPS URL where you will host the exports, then upload the entire output directory.
+1. **Choose a project type.** For Xcode, paste a local `.xcodeproj` or `.xcworkspace` path, choose **Find app targets**, and select an app target. For Swift source, paste a SwiftUI `ContentView`, a Swift app entry point, or a public GitHub `.swift` file URL. For Expo, enter a local folder or a public GitHub repository URL.
+2. **Build preview** and try the running app. Inlay checks the sources, Wasm build, and first iOS render during export. The studio shows the stage and diagnostics when an iOS build fails. Each standalone build goes into its own folder in `dist/previews` and runs on a separate local port from the editor.
+3. **Copy link** or **Copy embed code** to share the preview. For access from another device, publish to GitHub Pages or set the HTTPS URL where you will host the exports and upload the entire output directory.
 
 ```sh
 inlay studio --output ./dist/previews --base-url https://previews.example.com/apps/
@@ -120,7 +120,7 @@ On macOS, Wasm previews can use Foundation's `#Predicate` and `#Expression` when
 
 ### Xcode projects
 
-On macOS, pass an `.xcodeproj` or `.xcworkspace` and `--target <application-target-name>` to `run`, `compat`, or `export`.
+On macOS, open an Xcode project or workspace in Studio or pass it with `--target <application-target-name>` to `run`, `compat`, or `export`. The `inlay targets <path>` command lists app targets and their owning projects as JSON. Use `--target-project <path-to-xcodeproj>` when workspace projects have app targets with the same name.
 
 ```sh
 cargo run --locked --manifest-path engine/Cargo.toml --bin inlay -- \

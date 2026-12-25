@@ -12,6 +12,12 @@ pub(super) struct InputProject {
     pub(super) model: Project,
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct ApplicationTarget<'a> {
+    name: &'a str,
+    project: &'a Path,
+}
+
 pub(super) struct ProjectPaths<'a> {
     pub(super) root: &'a Path,
     pub(super) scope: &'a Path,
@@ -167,11 +173,43 @@ impl<'a> Importer<'a> {
         Ok(importer)
     }
 
-    pub(super) fn application_target(&self, name: &str) -> Result<TargetRef<'a>> {
+    pub(super) fn application_targets(&self) -> Result<Vec<ApplicationTarget<'a>>> {
+        let mut applications = Vec::new();
+        for input in self.projects {
+            let root = input.model.object(&input.model.root_object)?;
+            for id in &root.targets {
+                let target = input.model.object(id)?;
+                if target.is_application()
+                    && let Some(name) = target.name.as_deref()
+                {
+                    applications.push(ApplicationTarget {
+                        name,
+                        project: &input.bundle,
+                    });
+                }
+            }
+        }
+        applications.sort_by(|a, b| a.name.cmp(b.name).then_with(|| a.project.cmp(b.project)));
+        Ok(applications)
+    }
+
+    pub(super) fn application_target(
+        &self,
+        name: &str,
+        target_project: Option<&Path>,
+    ) -> Result<TargetRef<'a>> {
+        if let Some(project) = target_project
+            && !self.projects.iter().any(|input| input.bundle == project)
+        {
+            return Err("The selected target project is outside the Xcode input.".into());
+        }
         let mut candidates = Vec::new();
         let mut names = Vec::new();
         let mut non_application_match = false;
         for (index, input) in self.projects.iter().enumerate() {
+            if target_project.is_some_and(|project| input.bundle != project) {
+                continue;
+            }
             let project = &input.model;
             let settings = project.object(&project.root_object)?;
             for id in &settings.targets {
@@ -179,8 +217,7 @@ impl<'a> Importer<'a> {
                 let Some(label) = target.name.as_deref() else {
                     continue;
                 };
-                let is_app = target.isa == "PBXNativeTarget"
-                    && target.product_type.as_deref() == Some("com.apple.product-type.application");
+                let is_app = target.is_application();
                 if label == name {
                     if is_app {
                         candidates.push(TargetRef { project: index, id });

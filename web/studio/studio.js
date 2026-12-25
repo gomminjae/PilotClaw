@@ -17,13 +17,18 @@ struct ContentView: View {
 
 const form = document.getElementById("build");
 const kind = document.getElementById("kind");
+const sample = document.getElementById("sample");
 const source = document.getElementById("source");
 const project = document.getElementById("project");
+const xcodeProject = document.getElementById("xcode-project");
+const xcodeTarget = document.getElementById("xcode-target");
+const xcodeTargetField = document.getElementById("xcode-target-field");
 const submit = document.getElementById("submit");
 const status = document.getElementById("status");
 const error = document.getElementById("error");
 const share = document.getElementById("share");
 const embed = document.getElementById("embed");
+const previewLink = document.getElementById("preview-link");
 const publish = document.getElementById("publish");
 const published = document.getElementById("published");
 const open = document.getElementById("open");
@@ -32,27 +37,82 @@ const empty = document.getElementById("empty");
 const hosting = document.getElementById("hosting");
 const folder = document.getElementById("folder");
 const copyStatus = document.getElementById("copy-status");
+let working = false;
 
 function loadExample() {
   source.value = example;
 }
 
 loadExample();
-document.getElementById("sample").addEventListener("click", () => {
+sample.addEventListener("click", () => {
   loadExample();
   source.focus();
 });
 
 function updateProjectFields() {
   const isExpo = kind.value === "expo";
-  document.getElementById("swift-fields").hidden = isExpo;
+  const isXcode = kind.value === "xcode";
+  const targetsLoaded = xcodeTarget.options.length > 0;
+  document.getElementById("swift-fields").hidden = kind.value !== "swift";
   document.getElementById("expo-fields").hidden = !isExpo;
-  source.disabled = isExpo;
-  project.disabled = !isExpo;
+  document.getElementById("xcode-fields").hidden = !isXcode;
+  xcodeTargetField.hidden = !targetsLoaded;
+  source.disabled = working || kind.value !== "swift";
+  sample.disabled = working;
+  project.disabled = working || !isExpo;
+  xcodeProject.disabled = working || !isXcode;
+  xcodeTarget.disabled = working || !isXcode || !targetsLoaded;
+  submit.textContent = isXcode && !targetsLoaded ? "Find app targets" : "Build preview";
+  submit.disabled = working || (isXcode && targetsLoaded && !xcodeTarget.value);
+  kind.disabled = working;
+  publish.disabled = working;
 }
 
-kind.addEventListener("change", updateProjectFields);
+function clearStatus() {
+  error.hidden = true;
+  status.textContent = "";
+}
+
+kind.addEventListener("change", () => {
+  clearStatus();
+  updateProjectFields();
+});
+xcodeProject.addEventListener("input", () => {
+  xcodeTarget.replaceChildren();
+  clearStatus();
+  updateProjectFields();
+});
+xcodeTarget.addEventListener("change", () => {
+  clearStatus();
+  updateProjectFields();
+});
 updateProjectFields();
+
+function setWorking(value) {
+  working = value;
+  updateProjectFields();
+}
+
+function showTargets(targets) {
+  const duplicates = new Set();
+  const names = new Set();
+  for (const { name } of targets) {
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+  }
+  xcodeTarget.replaceChildren();
+  if (targets.length > 1) {
+    const placeholder = new Option("Choose an app target", "", true, true);
+    placeholder.disabled = true;
+    xcodeTarget.add(placeholder);
+  }
+  for (const {name, project} of targets) {
+    const label = duplicates.has(name) ? `${name} · ${project}` : name;
+    const option = new Option(label, name);
+    option.dataset.project = project;
+    xcodeTarget.add(option);
+  }
+}
 
 const width = 390;
 const height = 560;
@@ -67,8 +127,9 @@ function previewURL(path, isExpo) {
 }
 
 function setEmbed(url, isExpo) {
+  previewLink.value = previewURL(url, isExpo);
   const iframe = document.createElement("iframe");
-  iframe.setAttribute("src", previewURL(url, isExpo));
+  iframe.setAttribute("src", previewLink.value);
   iframe.setAttribute("title", "Interactive app preview");
   iframe.setAttribute("width", width);
   iframe.setAttribute("height", height);
@@ -79,8 +140,8 @@ function setEmbed(url, isExpo) {
 }
 
 async function publishPreview(url, isExpo) {
-  publish.disabled = true;
-  submit.disabled = true;
+  if (working) return;
+  setWorking(true);
   error.hidden = true;
   hosting.textContent = "Pushing this preview to GitHub Pages…";
   try {
@@ -101,8 +162,7 @@ async function publishPreview(url, isExpo) {
     error.textContent = failure.message;
     error.hidden = false;
   } finally {
-    publish.disabled = false;
-    submit.disabled = false;
+    setWorking(false);
   }
 }
 
@@ -129,41 +189,68 @@ function showPreview(result, isExpo) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (working) return;
   const isExpo = kind.value === "expo";
-  const value = isExpo ? project.value : source.value;
-  kind.disabled = true;
-  submit.disabled = true;
-  publish.disabled = true;
+  const isXcode = kind.value === "xcode";
+  const discovery = isXcode && xcodeTarget.options.length === 0;
+  const value = isXcode ? xcodeProject.value : isExpo ? project.value : source.value;
+  const payload = { kind: kind.value, source: value };
+  if (isXcode && !discovery) {
+    const selected = xcodeTarget.selectedOptions[0];
+    if (!selected?.value) return;
+    payload.target = selected.value;
+    payload.targetProject = selected.dataset.project;
+  }
+  setWorking(true);
   error.hidden = true;
-  status.textContent = "Building preview…";
+  status.textContent = discovery ? "Reading app targets…" : "Building and checking preview…";
+  let focusTarget = false;
+  let failureStatus = discovery ? "Could not read app targets" : "Build failed";
   try {
-    const response = await fetch("/api/previews", {
+    const response = await fetch(discovery ? "/api/xcode/targets" : "/api/previews", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: kind.value, source: value }),
+      body: JSON.stringify(payload),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    showPreview(result, isExpo);
-    status.textContent = "Preview ready";
+    if (!response.ok) {
+      const failures = {
+        "source": "Source import failed",
+        "swift-build": "WebAssembly build failed",
+        "first-screen": "First screen failed to render",
+        "export": "Could not save the preview",
+      };
+      failureStatus = failures[result.phase] ?? failureStatus;
+      throw new Error(result.error);
+    }
+    if (discovery) {
+      showTargets(result.targets);
+      status.textContent = result.targets.length > 1 ? "Choose an app target" : "";
+      focusTarget = true;
+    } else {
+      showPreview(result, isExpo);
+      status.textContent = "Preview built";
+    }
   } catch (failure) {
-    status.textContent = "Build failed";
+    status.textContent = failureStatus;
     error.textContent = failure.message;
     error.hidden = false;
   } finally {
-    kind.disabled = false;
-    submit.disabled = false;
-    publish.disabled = false;
+    setWorking(false);
+    if (focusTarget) xcodeTarget.focus();
   }
 });
 
-document.getElementById("copy").addEventListener("click", async () => {
+async function copyField(field, label) {
   try {
-    await navigator.clipboard.writeText(embed.value);
-    copyStatus.textContent = "Copied";
+    await navigator.clipboard.writeText(field.value);
+    copyStatus.textContent = `${label} copied`;
   } catch {
-    embed.focus();
-    embed.select();
-    copyStatus.textContent = "Embed code selected";
+    field.focus();
+    field.select();
+    copyStatus.textContent = `${label} selected`;
   }
-});
+}
+
+document.getElementById("copy").addEventListener("click", () => copyField(embed, "Embed code"));
+document.getElementById("copy-link").addEventListener("click", () => copyField(previewLink, "Preview link"));
