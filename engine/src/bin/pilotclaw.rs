@@ -43,7 +43,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nUse --without-firebase-crashlytics to disable Firebase Crashlytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
@@ -126,6 +126,14 @@ finally:
         UIKitNavigationShim,
         #[cfg(target_os = "macos")]
         DisabledFirebaseAnalytics,
+        #[cfg(target_os = "macos")]
+        DisabledFirebaseCrashlytics,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct XcodePreviewOptions {
+        without_firebase_analytics: bool,
+        without_firebase_crashlytics: bool,
     }
 
     impl BrowserModule {
@@ -136,6 +144,8 @@ finally:
                 Self::UIKitNavigationShim => "UIKitNavigationShim",
                 #[cfg(target_os = "macos")]
                 Self::DisabledFirebaseAnalytics => "FirebaseAnalytics",
+                #[cfg(target_os = "macos")]
+                Self::DisabledFirebaseCrashlytics => "FirebaseCrashlytics",
             }
         }
 
@@ -160,6 +170,11 @@ finally:
                 Self::DisabledFirebaseAnalytics => (
                     None,
                     include_str!("cli/xcode/DisabledFirebaseAnalytics.swift"),
+                ),
+                #[cfg(target_os = "macos")]
+                Self::DisabledFirebaseCrashlytics => (
+                    None,
+                    include_str!("cli/xcode/DisabledFirebaseCrashlytics.swift"),
                 ),
             }
         }
@@ -394,7 +409,7 @@ finally:
         };
         let mut target = None;
         let mut static_kingfisher = false;
-        let mut without_firebase_analytics = false;
+        let mut xcode_options = XcodePreviewOptions::default();
         while let Some(argument) = arguments.next() {
             if argument == "--target" {
                 if target.is_some() {
@@ -410,13 +425,16 @@ finally:
                                 && name != "--target"
                                 && name != "--static-kingfisher"
                                 && name != "--without-firebase-analytics"
+                                && name != "--without-firebase-crashlytics"
                         })
                         .ok_or("Pass the Xcode target name after --target.")?,
                 );
             } else if argument == "--static-kingfisher" {
                 static_kingfisher = true;
             } else if argument == "--without-firebase-analytics" {
-                without_firebase_analytics = true;
+                xcode_options.without_firebase_analytics = true;
+            } else if argument == "--without-firebase-crashlytics" {
+                xcode_options.without_firebase_crashlytics = true;
             } else if option.replace(argument).is_some() {
                 return Err(USAGE.into());
             }
@@ -451,12 +469,7 @@ finally:
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
             let input = source.canonicalize()?;
-            let mut sources = sources(
-                &input,
-                target.as_deref(),
-                &scratch.0,
-                without_firebase_analytics,
-            )?;
+            let mut sources = sources(&input, target.as_deref(), &scratch.0, xcode_options)?;
             #[cfg(target_os = "macos")]
             for link in &sources.skipped_sdk_links {
                 eprintln!("{link}");
@@ -684,7 +697,7 @@ finally:
         input: &Path,
         target: Option<&str>,
         scratch: &Path,
-        without_firebase_analytics: bool,
+        xcode_options: XcodePreviewOptions,
     ) -> Result<Sources> {
         if input
             .extension()
@@ -694,7 +707,7 @@ finally:
                 "Pass --target <name> to select an application target in the Xcode input.",
             )?;
             #[cfg(target_os = "macos")]
-            return xcode::sources(input, target, without_firebase_analytics);
+            return xcode::sources(input, target, xcode_options);
             #[cfg(not(target_os = "macos"))]
             return Err(
                 format!("Open the Xcode project on macOS to preview target {target:?}.").into(),
@@ -703,9 +716,15 @@ finally:
         if target.is_some() {
             return Err("--target requires an .xcodeproj or .xcworkspace input.".into());
         }
-        if without_firebase_analytics {
+        if xcode_options.without_firebase_analytics {
             return Err(
                 "--without-firebase-analytics requires an .xcodeproj or .xcworkspace input.".into(),
+            );
+        }
+        if xcode_options.without_firebase_crashlytics {
+            return Err(
+                "--without-firebase-crashlytics requires an .xcodeproj or .xcworkspace input."
+                    .into(),
             );
         }
         if input.is_file() {

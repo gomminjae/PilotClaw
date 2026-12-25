@@ -371,6 +371,8 @@ Xcode targets that link `UIKitNavigationShim` use Inlay's browser implementation
 
 For an Xcode preview with Firebase Analytics collection disabled, pass `--without-firebase-analytics` to `run`, `export`, or `compat`. Inlay excludes the native analytics and measurement libraries and provides `Analytics.logEvent` and `Analytics.setAnalyticsCollectionEnabled` as inactive calls. Other Firebase products keep their own compatibility requirements.
 
+Pass `--without-firebase-crashlytics` to disable Crashlytics reporting in an Xcode preview. Inlay excludes the iOS Crashlytics and Firebase Sessions libraries and provides inactive `Crashlytics.crashlytics().setCustomValue` and `record(error:)` calls. This option can be combined with `--without-firebase-analytics`.
+
 ### Foundation HTTP requests
 
 Browser previews support HTTP and HTTPS data requests through `URLSession.shared` and sessions created from `.default` or `.ephemeral`. Use `data(from:)`, `data(for:)`, or a completion-handler data task. Requests can carry a method, headers, and a binary `Data` body where Fetch permits one. The session copies its configuration at initialization. Request headers override configured headers with the same name, regardless of case.

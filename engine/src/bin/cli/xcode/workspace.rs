@@ -25,7 +25,7 @@ pub(super) struct Importer<'a> {
     targets: HashSet<TargetRef<'a>>,
     products: HashMap<TargetRef<'a>, TargetRef<'a>>,
     product_paths: HashMap<&'a Path, Vec<TargetRef<'a>>>,
-    pub(super) without_firebase_analytics: bool,
+    pub(super) options: XcodePreviewOptions,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -122,7 +122,7 @@ impl<'a> Importer<'a> {
             targets: HashSet::new(),
             products: HashMap::new(),
             product_paths: HashMap::new(),
-            without_firebase_analytics: false,
+            options: XcodePreviewOptions::default(),
         };
         for (index, input) in projects.iter().enumerate() {
             let project = &input.model;
@@ -289,7 +289,7 @@ impl<'a> Importer<'a> {
     }
 
     fn browser_link(&self, name: &str) -> BrowserLink {
-        if self.without_firebase_analytics {
+        if self.options.without_firebase_analytics {
             match name {
                 "FirebaseAnalytics" | "FirebaseAnalyticsTarget" | "FirebaseAnalyticsWrapper" => {
                     return BrowserLink::Replace(BrowserModule::DisabledFirebaseAnalytics);
@@ -299,6 +299,18 @@ impl<'a> Importer<'a> {
                 | "GoogleAppMeasurementTarget"
                 | "GoogleAdsOnDeviceConversion"
                 | "GoogleAdsOnDeviceConversionTarget" => return BrowserLink::Omit,
+                _ => {}
+            }
+        }
+        if self.options.without_firebase_crashlytics {
+            match name {
+                "FirebaseCrashlytics" => {
+                    return BrowserLink::Replace(BrowserModule::DisabledFirebaseCrashlytics);
+                }
+                "FirebaseCrashlyticsSwift"
+                | "FirebaseSessions"
+                | "FirebaseSessionsObjC"
+                | "FirebaseCoreExtension" => return BrowserLink::Omit,
                 _ => {}
             }
         }
