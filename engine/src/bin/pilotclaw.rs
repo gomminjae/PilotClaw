@@ -96,6 +96,8 @@ finally:
         app: SwiftModule,
         target_name: Option<String>,
         libraries: Vec<SwiftModule>,
+        #[cfg(target_os = "macos")]
+        c_libraries: Vec<xcode::CLibrary>,
         browser_modules: BTreeSet<BrowserModule>,
         #[cfg(target_os = "macos")]
         host_tools: Vec<xcode::HostTool>,
@@ -741,6 +743,8 @@ finally:
                 app: SwiftModule::standalone(vec![path]),
                 target_name: None,
                 libraries: Vec::new(),
+                #[cfg(target_os = "macos")]
+                c_libraries: Vec::new(),
                 browser_modules: BTreeSet::new(),
                 #[cfg(target_os = "macos")]
                 host_tools: Vec::new(),
@@ -818,6 +822,8 @@ finally:
             app: SwiftModule::standalone(paths),
             target_name,
             libraries: Vec::new(),
+            #[cfg(target_os = "macos")]
+            c_libraries: Vec::new(),
             browser_modules: BTreeSet::new(),
             #[cfg(target_os = "macos")]
             host_tools: Vec::new(),
@@ -1062,6 +1068,10 @@ finally:
             .iter()
             .all(|(module, _, _)| module.name != "Network");
         let mut declarations = Vec::new();
+        #[cfg(target_os = "macos")]
+        for library in &sources.c_libraries {
+            declarations.push(xcode::stage_c_library(&sources.root, package, library)?);
+        }
         let mut browser_modules = sources.browser_modules.clone();
         if add_kingfisher_to_app {
             browser_modules.insert(BrowserModule::Kingfisher);

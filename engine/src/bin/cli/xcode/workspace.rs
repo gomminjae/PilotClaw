@@ -421,6 +421,8 @@ impl<'a> Importer<'a> {
         let name = target.name.as_deref().unwrap_or("<unnamed>");
         let is_bundle = target.is_resource_bundle();
         let can_bundle_files = target.can_bundle_files(is_app);
+        let can_import_c = platform == "ios" && !is_app && target.is_swift_library_product();
+        let mut header_phases = Vec::new();
         let mut inputs = BuildInputs::default();
         for id in &target.dependencies {
             let dependency = project.object(id)?;
@@ -477,8 +479,20 @@ impl<'a> Importer<'a> {
             match phase.isa.as_str() {
                 "PBXSourcesBuildPhase" => {
                     for id in &phase.files {
-                        if project.object(id)?.applies_to(platform) {
+                        let entry = project.object(id)?;
+                        if entry.applies_to(platform) {
                             inputs.sources.push(id);
+                            if can_import_c
+                                && let Some(reference) = entry.file_ref.as_deref()
+                                && project
+                                    .object(reference)?
+                                    .path
+                                    .as_deref()
+                                    .and_then(Path::extension)
+                                    .is_some_and(|extension| extension == "c")
+                            {
+                                inputs.is_c_library = true;
+                            }
                         }
                     }
                 }
@@ -639,6 +653,9 @@ impl<'a> Importer<'a> {
                     }
                 }
                 "PBXHeadersBuildPhase" if phase.files.is_empty() => {}
+                "PBXHeadersBuildPhase" if can_import_c => {
+                    header_phases.push(phase);
+                }
                 "PBXShellScriptBuildPhase" => {
                     inputs.scripts.push(phase);
                 }
@@ -648,6 +665,20 @@ impl<'a> Importer<'a> {
                         "Target {name:?} has unsupported build phase {label:?}."
                     ));
                 }
+            }
+        }
+        for phase in header_phases {
+            if inputs.is_c_library {
+                for id in &phase.files {
+                    if project.object(id)?.applies_to(platform) {
+                        inputs.headers.push(id);
+                    }
+                }
+            } else {
+                let phase = phase.name.as_deref().unwrap_or(&phase.isa);
+                inputs.issues.push(format!(
+                    "Target {name:?} has unsupported build phase {phase:?}."
+                ));
             }
         }
         if is_bundle
