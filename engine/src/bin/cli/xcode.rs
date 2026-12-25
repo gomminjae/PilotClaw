@@ -122,8 +122,13 @@ struct BuildInputs<'a> {
     issues: Vec<String>,
 }
 
-pub(super) fn sources(project: &Path, name: &str, options: XcodePreviewOptions) -> Result<Sources> {
-    read_sources(project, name, options).map_err(|error| {
+pub(super) fn sources(
+    project: &Path,
+    name: &str,
+    target_project: Option<&Path>,
+    options: XcodePreviewOptions,
+) -> Result<Sources> {
+    read_sources(project, name, target_project, options).map_err(|error| {
         format!(
             "Could not stage Xcode target {name:?} from {}. {error}",
             project.display()
@@ -143,7 +148,7 @@ fn read_project(bundle: &Path) -> Result<Project> {
     )?)?)
 }
 
-fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Result<Sources> {
+fn project_inputs(bundle: &Path) -> Result<(Vec<InputProject>, PathBuf)> {
     let workspace = bundle
         .extension()
         .is_some_and(|extension| extension == "xcworkspace");
@@ -194,13 +199,38 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
         })
         .collect::<Result<Vec<_>>>()?;
     let scope = if workspace {
-        workspace_root
+        workspace_root.to_owned()
     } else {
-        &projects.first().ok_or("Missing Xcode project.")?.root
+        projects
+            .first()
+            .ok_or("Missing Xcode project.")?
+            .root
+            .clone()
     };
+    Ok((projects, scope))
+}
+
+pub(super) fn application_targets(bundle: &Path) -> Result<Value> {
+    let (projects, scope) = project_inputs(bundle)?;
+    let importer = Importer::new(&projects, &scope)?;
+    Ok(serde_json::to_value(importer.application_targets()?)?)
+}
+
+fn read_sources(
+    bundle: &Path,
+    name: &str,
+    target_project: Option<&Path>,
+    options: XcodePreviewOptions,
+) -> Result<Sources> {
+    let workspace = bundle.extension().is_some_and(|ext| ext == "xcworkspace");
+    let parent = bundle
+        .parent()
+        .ok_or("The Xcode input needs a parent directory.")?;
+    let (projects, scope) = project_inputs(bundle)?;
+    let scope = scope.as_path();
     let mut importer = Importer::new(&projects, scope)?;
     importer.options = options;
-    let app_id = importer.application_target(name)?;
+    let app_id = importer.application_target(name, target_project)?;
     let graph = importer.dependency_graph(app_id)?;
     let mut names = HashMap::new();
     let mut owners = HashMap::new();
@@ -763,6 +793,11 @@ impl Project {
 }
 
 impl Object {
+    fn is_application(&self) -> bool {
+        self.isa == "PBXNativeTarget"
+            && self.product_type.as_deref() == Some("com.apple.product-type.application")
+    }
+
     fn package_product_name(&self) -> Option<&str> {
         if self.isa != "XCSwiftPackageProductDependency" {
             return None;
@@ -926,7 +961,60 @@ mod tests {
     use super::*;
 
     fn sources(project: &Path, target: &str) -> Result<Sources> {
-        super::sources(project, target, XcodePreviewOptions::default())
+        super::sources(project, target, None, XcodePreviewOptions::default())
+    }
+
+    #[test]
+    fn studio_selects_the_owning_project_when_app_target_names_match() {
+        let scratch = super::super::Scratch::new().unwrap();
+        let workspace = scratch.0.join("Preview.xcworkspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("contents.xcworkspacedata"),
+            r#"<Workspace><FileRef location="group:First/App.xcodeproj"/><FileRef location="group:Second/App.xcodeproj"/></Workspace>"#,
+        ).unwrap();
+        for directory in ["First", "Second"] {
+            let project = scratch.0.join(directory).join("App.xcodeproj");
+            fs::create_dir_all(&project).unwrap();
+            fs::write(
+                project.parent().unwrap().join("App.swift"),
+                "import SwiftUI",
+            )
+            .unwrap();
+            fs::write(project.join("project.pbxproj"), serde_json::json!({
+                "rootObject": "Project",
+                "objects": {
+                    "Project": {"isa":"PBXProject","mainGroup":"Root","targets":["App","Library"]},
+                    "Root": {"isa":"PBXGroup","sourceTree":"<group>"},
+                    "App": {"isa":"PBXNativeTarget","name":"Preview","productType":"com.apple.product-type.application","buildPhases":["Compile"]},
+                    "Library": {"isa":"PBXNativeTarget","name":"Model","productType":"com.apple.product-type.framework"},
+                    "Compile": {"isa":"PBXSourcesBuildPhase","files":["SourceEntry"]},
+                    "SourceEntry": {"isa":"PBXBuildFile","fileRef":"Source"},
+                    "Source": {"isa":"PBXFileReference","path":"App.swift","sourceTree":"SOURCE_ROOT"}
+                }
+            }).to_string()).unwrap();
+        }
+        let targets = application_targets(&workspace).unwrap();
+        assert_eq!(targets.as_array().unwrap().len(), 2);
+        assert_eq!(targets[0]["name"], "Preview");
+        assert_eq!(targets[1]["name"], "Preview");
+        assert_ne!(targets[0]["project"], targets[1]["project"]);
+        assert!(
+            sources(&workspace, "Preview")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("ambiguous")
+        );
+        let second = Path::new(targets[1]["project"].as_str().unwrap());
+        let selected = super::sources(
+            &workspace,
+            "Preview",
+            Some(second),
+            XcodePreviewOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(selected.app.paths, [PathBuf::from("Second/App.swift")]);
     }
 
     use super::super::Scratch;
@@ -1407,7 +1495,9 @@ mod tests {
             },
         ];
         let importer = Importer::new(&projects, scope).unwrap();
-        let root = importer.application_target("WorkspacePreview").unwrap();
+        let root = importer
+            .application_target("WorkspacePreview", None)
+            .unwrap();
         let graph = importer.dependency_graph(root).unwrap();
         let widgets = TargetRef {
             project: 1,
@@ -1453,7 +1543,9 @@ mod tests {
             },
         ];
         let importer = Importer::new(&projects, scope).unwrap();
-        let app = importer.application_target("WorkspacePreview").unwrap();
+        let app = importer
+            .application_target("WorkspacePreview", None)
+            .unwrap();
         let error = importer.dependency_graph(app).err().unwrap().to_string();
         assert!(
             error.contains("Ambiguous built product")
@@ -1831,7 +1923,7 @@ mod tests {
             without_firebase_analytics: true,
             ..Default::default()
         };
-        let input = super::sources(&bundle, "App", analytics_disabled).unwrap();
+        let input = super::sources(&bundle, "App", None, analytics_disabled).unwrap();
         assert_eq!(input.app.dependencies, ["FirebaseAnalytics"]);
         assert!(input.libraries.is_empty());
         assert!(
@@ -1870,7 +1962,7 @@ mod tests {
             );
         }
         fs::write(&pbxproj, project.to_string()).unwrap();
-        let error = super::sources(&bundle, "App", analytics_disabled)
+        let error = super::sources(&bundle, "App", None, analytics_disabled)
             .err()
             .unwrap()
             .to_string();
@@ -1881,7 +1973,7 @@ mod tests {
             without_firebase_crashlytics: true,
             ..Default::default()
         };
-        let error = super::sources(&bundle, "App", crashlytics_disabled)
+        let error = super::sources(&bundle, "App", None, crashlytics_disabled)
             .err()
             .unwrap()
             .to_string();
@@ -1891,7 +1983,7 @@ mod tests {
             without_firebase_analytics: true,
             without_firebase_crashlytics: true,
         };
-        let input = super::sources(&bundle, "App", telemetry_disabled).unwrap();
+        let input = super::sources(&bundle, "App", None, telemetry_disabled).unwrap();
         assert_eq!(
             input.app.dependencies,
             ["FirebaseAnalytics", "FirebaseCrashlytics"]
@@ -1900,7 +1992,7 @@ mod tests {
 
         project["objects"]["CoreExtension"]["path"] = json!("FirebaseCore.framework");
         fs::write(&pbxproj, project.to_string()).unwrap();
-        let error = super::sources(&bundle, "App", telemetry_disabled)
+        let error = super::sources(&bundle, "App", None, telemetry_disabled)
             .err()
             .unwrap()
             .to_string();
@@ -1996,7 +2088,9 @@ mod tests {
             model: project,
         }];
         let importer = Importer::new(&projects, &directory).unwrap();
-        let target = importer.application_target("DependencyPreview").unwrap();
+        let target = importer
+            .application_target("DependencyPreview", None)
+            .unwrap();
         let error = importer.dependency_graph(target).err().unwrap().to_string();
         assert!(
             error.contains(r#"Target "Widgets" has unsupported build script "Generate Settings""#),
@@ -2061,7 +2155,9 @@ mod tests {
             model: project,
         }];
         let importer = Importer::new(&projects, &directory).unwrap();
-        let target = importer.application_target("DependencyPreview").unwrap();
+        let target = importer
+            .application_target("DependencyPreview", None)
+            .unwrap();
         let error = importer.dependency_graph(target).err().unwrap().to_string();
         assert!(
             error.contains(r#"dependency cycle includes target "DependencyPreview""#),

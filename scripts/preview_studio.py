@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -42,6 +43,10 @@ struct StudioPreview: App {
 
 class PreviewError(Exception):
     """An error that can be displayed beside the source."""
+
+    def __init__(self, message, *, phase=None):
+        super().__init__(message)
+        self.phase = phase
 
 
 def github_raw_url(link):
@@ -125,25 +130,65 @@ def stage_source(source, directory):
     (directory / "Source.swift").write_text(source, encoding="utf-8")
 
 
+def run_inlay_json(command, *, timeout, description):
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, errors="replace",
+            timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise PreviewError(f"{description} timed out. Try again.") from None
+    except OSError as error:
+        raise PreviewError(f"Could not start Inlay. {error}") from error
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        report = None
+    if result.returncode:
+        if isinstance(report, dict) and isinstance(report.get("diagnostics"), list):
+            diagnostics = "\n".join(str(line) for line in report["diagnostics"])
+            raise PreviewError(diagnostics[-10000:] or f"{description} failed.", phase=report.get("phase"))
+        logs = (result.stderr + result.stdout).strip()
+        raise PreviewError(logs[-10000:] or f"{description} failed.")
+    if report is None:
+        raise PreviewError(f"{description} returned an unreadable result.")
+    return report
+
+
+def export_ios(executable, project, destination, *, target=None, target_project=None):
+    command = [executable, "export", project, destination, "--json"]
+    if target is not None:
+        command += ["--target", target]
+    if target_project is not None:
+        command += ["--target-project", target_project]
+    run_inlay_json(command, timeout=300, description="The preview build")
+
+
 def export_source(executable, source, destination):
     with tempfile.TemporaryDirectory(prefix="preview-source-") as scratch:
         stage_source(source, Path(scratch))
-        try:
-            result = subprocess.run(
-                [executable, "export", scratch, destination],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                timeout=300,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            raise PreviewError("The build timed out. Try building again.") from None
-        except OSError as error:
-            raise PreviewError(f"Could not start the preview exporter. {error}") from error
-    if result.returncode:
-        raise PreviewError(result.stdout.strip()[-10000:] or "The preview exporter closed without producing a build.")
+        export_ios(executable, scratch, destination)
+
+
+def xcode_input(value, *, suffixes=(".xcodeproj", ".xcworkspace")):
+    if sys.platform != "darwin":
+        raise PreviewError("Open the studio on macOS to build Xcode projects.")
+    try:
+        if isinstance(value, str) and value.strip():
+            project = Path(value.strip()).expanduser().resolve(strict=True)
+            if project.suffix in suffixes and project.is_dir():
+                return project
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raise PreviewError("Enter the path to an existing local " + " or ".join(suffixes) + ".")
+
+
+def xcode_targets(executable, source):
+    project = xcode_input(source)
+    targets = run_inlay_json([executable, "targets", project], timeout=30, description="Reading app targets")
+    if not targets:
+        raise PreviewError("This Xcode input has no app targets. Choose a project or workspace that contains an app.")
+    return targets
 
 
 def expo_project(value):
@@ -427,7 +472,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         publish = re.fullmatch(r"/api/previews/([a-f0-9]{32})/publish", self.path)
-        if self.path != "/api/previews" and not publish:
+        if self.path not in ("/api/previews", "/api/xcode/targets") and not publish:
             self.send_error(404)
             return
         local_host = f"{HOST}:{self.server.server_port}"
@@ -450,16 +495,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if publish:
             self.publish_preview(publish.group(1))
             return
+        if self.path == "/api/xcode/targets":
+            try:
+                self.reply(200, targets=xcode_targets(self.executable, payload.get("source")))
+            except PreviewError as error:
+                self.reply(422, error=str(error))
+            return
         self.build_preview(payload)
 
     def build_preview(self, payload):
         try:
             kind = payload.get("kind", "swift")
             value = payload.get("source")
-            if kind not in ("swift", "expo") or not isinstance(value, str):
+            if kind not in ("swift", "expo", "xcode") or not isinstance(value, str):
                 raise ValueError()
         except ValueError:
-            self.reply(400, error="Enter Swift source under 256 KB, a GitHub link, or an Expo project folder.")
+            self.reply(400, error="Enter Swift source, an Xcode project, or an Expo project.")
             return
         if not self.build_lock.acquire(blocking=False):
             self.reply(409, error="Wait for the current build or publication to finish.")
@@ -479,8 +530,18 @@ class StudioHandler(SimpleHTTPRequestHandler):
             else:
                 path = f"{preview_id}/index.html"
                 preview_url = self.preview_origin + path
-                source = swift_source(value)
-                export_source(self.executable, source, destination)
+                if kind == "xcode":
+                    target = payload.get("target")
+                    if not isinstance(target, str) or not target.strip():
+                        raise PreviewError("Choose an Xcode app target.")
+                    project = xcode_input(value)
+                    target_project = (
+                        xcode_input(payload["targetProject"], suffixes=(".xcodeproj",))
+                        if "targetProject" in payload else None
+                    )
+                    export_ios(self.executable, project, destination, target=target, target_project=target_project)
+                else:
+                    export_source(self.executable, swift_source(value), destination)
             pages = {}
             if self.pages:
                 self.pages_previews[preview_id] = path
@@ -490,7 +551,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     "publish_url": f"/api/previews/{preview_id}/publish",
                 }
         except PreviewError as error:
-            self.reply(422, error=str(error))
+            self.reply(422, error=str(error), phase=error.phase)
             return
         finally:
             self.build_lock.release()

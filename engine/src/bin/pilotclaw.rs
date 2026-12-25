@@ -43,7 +43,7 @@ mod cli {
     const SDK: &str = "swift-6.4.3-RELEASE_wasm";
     const APP_BUNDLE: &str = "App.app";
     const CARGO: &str = env!("CARGO");
-    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>]\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nUse --without-firebase-crashlytics to disable Firebase Crashlytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
+    const USAGE: &str = "Usage: inlay <run|build> <source> [port] [--target <name>]\n       inlay compat <source> [--json] [--target <name>]\n       inlay export <source> <output directory> [--target <name>] [--json]\n       inlay targets <Xcode project or workspace>\n       inlay studio [--port <port>] [--output <directory>] [--base-url <https://host/path/> | --pages <owner/repo>] [--no-open]\n       inlay setup\n       inlay --version\n\nUse --static-kingfisher to select Inlay's SwiftUI still-image compatibility module.\nUse --without-firebase-analytics to disable Firebase Analytics in an Xcode preview.\nUse --without-firebase-crashlytics to disable Firebase Crashlytics in an Xcode preview.\nSource can be a Swift file, app directory, SwiftPM package, or .xcodeproj/.xcworkspace (macOS, requires --target).";
     const SERVE_PREVIEW: &str = r#"
 import os
 import runpy
@@ -404,12 +404,28 @@ finally:
             });
         }
         let source = PathBuf::from(arguments.next().ok_or(USAGE)?);
+        if operation == "targets" {
+            if arguments.next().is_some() || !is_xcode_input(&source) {
+                return Err(
+                    "Usage: inlay targets <project.xcodeproj|workspace.xcworkspace>".into(),
+                );
+            }
+            #[cfg(target_os = "macos")]
+            {
+                println!("{}", xcode::application_targets(&source.canonicalize()?)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            #[cfg(not(target_os = "macos"))]
+            return Err("Xcode projects can be opened on macOS.".into());
+        }
         let mut option = if operation == "export" {
             Some(arguments.next().ok_or(USAGE)?)
         } else {
             None
         };
         let mut target = None;
+        let mut target_project = None;
+        let mut json_report = false;
         let mut static_kingfisher = false;
         let mut xcode_options = XcodePreviewOptions::default();
         while let Some(argument) = arguments.next() {
@@ -425,12 +441,25 @@ finally:
                             !name.is_empty()
                                 && name != "--json"
                                 && name != "--target"
+                                && name != "--target-project"
                                 && name != "--static-kingfisher"
                                 && name != "--without-firebase-analytics"
                                 && name != "--without-firebase-crashlytics"
                         })
                         .ok_or("Pass the Xcode target name after --target.")?,
                 );
+            } else if argument == "--target-project" {
+                if target_project.is_some() {
+                    return Err("Pass only one --target-project per invocation.".into());
+                }
+                let project = arguments
+                    .next()
+                    .map(PathBuf::from)
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "xcodeproj"))
+                    .ok_or("Pass a .xcodeproj path after --target-project.")?;
+                target_project = Some(project);
+            } else if argument == "--json" && !json_report {
+                json_report = true;
             } else if argument == "--static-kingfisher" {
                 static_kingfisher = true;
             } else if argument == "--without-firebase-analytics" {
@@ -440,6 +469,9 @@ finally:
             } else if option.replace(argument).is_some() {
                 return Err(USAGE.into());
             }
+        }
+        if target_project.is_some() && target.is_none() {
+            return Err("--target-project requires --target.".into());
         }
         let parse_port = || -> Result<u16> {
             let port = match option.as_deref() {
@@ -451,16 +483,12 @@ finally:
             }
             Ok(port)
         };
-        let operation = if operation == "run" {
+        let operation = if operation == "run" && !json_report {
             Operation::Run(parse_port()?)
-        } else if operation == "build" {
+        } else if operation == "build" && !json_report {
             Operation::Build(parse_port()?)
-        } else if operation == "compat" {
-            match option.as_deref() {
-                None => Operation::Compat { json: false },
-                Some(value) if value == "--json" => Operation::Compat { json: true },
-                Some(_) => return Err(USAGE.into()),
-            }
+        } else if operation == "compat" && option.is_none() {
+            Operation::Compat { json: json_report }
         } else if operation == "export" {
             Operation::Export(export_destination(Path::new(&option.ok_or(USAGE)?))?)
         } else {
@@ -471,7 +499,17 @@ finally:
         let check = (|| -> Result<_> {
             let scratch = Scratch::new()?;
             let input = source.canonicalize()?;
-            let mut sources = sources(&input, target.as_deref(), &scratch.0, xcode_options)?;
+            let selected_project = target_project
+                .as_deref()
+                .map(Path::canonicalize)
+                .transpose()?;
+            let mut sources = sources(
+                &input,
+                target.as_deref(),
+                selected_project.as_deref(),
+                &scratch.0,
+                xcode_options,
+            )?;
             #[cfg(target_os = "macos")]
             for link in &sources.skipped_sdk_links {
                 eprintln!("{link}");
@@ -579,22 +617,45 @@ finally:
                 ExitCode::FAILURE
             });
         }
-        let (workspace, scratch, app, files, nodes, images, resources) = check?;
-        println!(
-            "{files} Swift file(s): Wasm build and initial iOS render passed ({nodes} nodes)."
-        );
+        let (workspace, scratch, app, files, nodes, images, resources) = match check {
+            Err(error) if json_report => {
+                return Ok(report_export_error(&source, phase, error.as_ref()));
+            }
+            result => result?,
+        };
+        if !json_report {
+            println!(
+                "{files} Swift file(s): Wasm build and initial iOS render passed ({nodes} nodes)."
+            );
+        }
 
         let web = workspace.join("web");
         let server_files;
         let (preview, port, serve) = match operation {
             Operation::Compat { .. } => return Ok(ExitCode::SUCCESS),
             Operation::Export(output) => {
-                let size =
-                    export_preview(&workspace, &app, &scratch.0, &output, &images, &resources)?;
-                println!(
-                    "Exported preview to {} ({size} bytes of app Wasm).",
-                    output.display()
-                );
+                let size = match export_preview(
+                    &workspace, &app, &scratch.0, &output, &images, &resources,
+                ) {
+                    Err(error) if json_report => {
+                        return Ok(report_export_error(&source, "export", error.as_ref()));
+                    }
+                    result => result?,
+                };
+                if json_report {
+                    println!(
+                        "{}",
+                        json!({
+                            "source": source.to_string_lossy(), "phase": "export", "passed": true,
+                            "folder": output.to_string_lossy(), "initialRenderNodes": nodes, "wasmBytes": size
+                        })
+                    );
+                } else {
+                    println!(
+                        "Exported preview to {} ({size} bytes of app Wasm).",
+                        output.display()
+                    );
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             Operation::Run(port) => {
@@ -629,6 +690,17 @@ finally:
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn report_export_error(source: &Path, phase: &str, error: &dyn Error) -> ExitCode {
+        println!(
+            "{}",
+            json!({
+                "source": source.to_string_lossy(), "passed": false, "phase": phase,
+                "diagnostics": error.to_string().lines().collect::<Vec<_>>()
+            })
+        );
+        ExitCode::FAILURE
     }
 
     fn export_destination(path: &Path) -> Result<PathBuf> {
@@ -698,24 +770,22 @@ finally:
     fn sources(
         input: &Path,
         target: Option<&str>,
+        target_project: Option<&Path>,
         scratch: &Path,
         xcode_options: XcodePreviewOptions,
     ) -> Result<Sources> {
-        if input
-            .extension()
-            .is_some_and(|extension| extension == "xcodeproj" || extension == "xcworkspace")
-        {
+        if is_xcode_input(input) {
             let target = target.ok_or(
                 "Pass --target <name> to select an application target in the Xcode input.",
             )?;
             #[cfg(target_os = "macos")]
-            return xcode::sources(input, target, xcode_options);
+            return xcode::sources(input, target, target_project, xcode_options);
             #[cfg(not(target_os = "macos"))]
             return Err(
                 format!("Open the Xcode project on macOS to preview target {target:?}.").into(),
             );
         }
-        if target.is_some() {
+        if target.is_some() || target_project.is_some() {
             return Err("--target requires an .xcodeproj or .xcworkspace input.".into());
         }
         if xcode_options.without_firebase_analytics {
@@ -839,6 +909,10 @@ finally:
         })
     }
 
+    fn is_xcode_input(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace")
+    }
     fn is_swift(path: &Path) -> bool {
         path.extension()
             .is_some_and(|extension| extension == "swift")
