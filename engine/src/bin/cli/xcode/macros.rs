@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn imports_a_shared_host_tool_and_keeps_flags_on_their_consumers() {
-        let sources = sources(&fixture(), "MacroPreview", false).unwrap();
+        let sources = sources(&fixture(), "MacroPreview", XcodePreviewOptions::default()).unwrap();
         assert_eq!(sources.app.dependencies, ["PreviewCaption"]);
         assert_eq!(sources.libraries.len(), 1);
         assert!(sources.libraries[0].dependencies.is_empty());

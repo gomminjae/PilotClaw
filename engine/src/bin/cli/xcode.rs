@@ -4,7 +4,9 @@ mod macros;
 mod synchronized;
 mod workspace;
 
-use super::{BrowserModule, Result, Sources, SwiftLanguageMode, SwiftModule, checked};
+use super::{
+    BrowserModule, Result, Sources, SwiftLanguageMode, SwiftModule, XcodePreviewOptions, checked,
+};
 pub(super) use host_tools::{HostTool, build_host_tools};
 pub(super) use macros::{MacroPlugin, plugin_setting};
 use serde::Deserialize;
@@ -116,12 +118,8 @@ struct BuildInputs<'a> {
     issues: Vec<String>,
 }
 
-pub(super) fn sources(
-    project: &Path,
-    name: &str,
-    without_firebase_analytics: bool,
-) -> Result<Sources> {
-    read_sources(project, name, without_firebase_analytics).map_err(|error| {
+pub(super) fn sources(project: &Path, name: &str, options: XcodePreviewOptions) -> Result<Sources> {
+    read_sources(project, name, options).map_err(|error| {
         format!(
             "Could not stage Xcode target {name:?} from {}. {error}",
             project.display()
@@ -141,7 +139,7 @@ fn read_project(bundle: &Path) -> Result<Project> {
     )?)?)
 }
 
-fn read_sources(bundle: &Path, name: &str, without_firebase_analytics: bool) -> Result<Sources> {
+fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Result<Sources> {
     let workspace = bundle
         .extension()
         .is_some_and(|extension| extension == "xcworkspace");
@@ -197,7 +195,7 @@ fn read_sources(bundle: &Path, name: &str, without_firebase_analytics: bool) -> 
         &projects.first().ok_or("Missing Xcode project.")?.root
     };
     let mut importer = Importer::new(&projects, scope)?;
-    importer.without_firebase_analytics = without_firebase_analytics;
+    importer.options = options;
     let app_id = importer.application_target(name)?;
     let graph = importer.dependency_graph(app_id)?;
     let mut names = HashMap::new();
@@ -900,7 +898,7 @@ mod tests {
     use super::*;
 
     fn sources(project: &Path, target: &str) -> Result<Sources> {
-        super::sources(project, target, false)
+        super::sources(project, target, XcodePreviewOptions::default())
     }
 
     use super::super::Scratch;
@@ -1692,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn excludes_only_analytics_dependencies_when_collection_is_explicitly_disabled() {
+    fn selects_each_firebase_telemetry_adapter_independently() {
         use serde_json::json;
 
         let root = super::super::Scratch::new().unwrap();
@@ -1730,7 +1728,11 @@ mod tests {
         assert!(default_error.contains("GoogleAppMeasurement.xcframework"));
         assert!(default_error.contains("unsupported Swift package product \"FirebaseAnalytics\""));
 
-        let input = super::sources(&bundle, "App", true).unwrap();
+        let analytics_disabled = XcodePreviewOptions {
+            without_firebase_analytics: true,
+            ..Default::default()
+        };
+        let input = super::sources(&bundle, "App", analytics_disabled).unwrap();
         assert_eq!(input.app.dependencies, ["FirebaseAnalytics"]);
         assert!(input.libraries.is_empty());
         assert!(
@@ -1740,12 +1742,70 @@ mod tests {
         );
 
         project["objects"]["Measurement"]["path"] = json!("FirebaseCrashlytics.xcframework");
+        let objects = project["objects"].as_object_mut().unwrap();
+        for (build_file, product, path) in [
+            ("LinkSessions", "Sessions", "FirebaseSessions.framework"),
+            (
+                "LinkCoreExtension",
+                "CoreExtension",
+                "FirebaseCoreExtension.framework",
+            ),
+        ] {
+            objects["Link"]["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(build_file));
+            objects["Embed"]["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(build_file));
+            objects.insert(
+                build_file.into(),
+                json!({"isa":"PBXBuildFile","fileRef":product}),
+            );
+            objects.insert(
+                product.into(),
+                json!({
+                    "isa":"PBXFileReference","path":path,"sourceTree":"BUILT_PRODUCTS_DIR"
+                }),
+            );
+        }
         fs::write(&pbxproj, project.to_string()).unwrap();
-        let error = super::sources(&bundle, "App", true)
+        let error = super::sources(&bundle, "App", analytics_disabled)
             .err()
             .unwrap()
             .to_string();
         assert!(error.contains("FirebaseCrashlytics.xcframework"));
+        assert!(error.contains("FirebaseSessions.framework"));
+
+        let crashlytics_disabled = XcodePreviewOptions {
+            without_firebase_crashlytics: true,
+            ..Default::default()
+        };
+        let error = super::sources(&bundle, "App", crashlytics_disabled)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("unsupported Swift package product \"FirebaseAnalytics\""));
+
+        let telemetry_disabled = XcodePreviewOptions {
+            without_firebase_analytics: true,
+            without_firebase_crashlytics: true,
+        };
+        let input = super::sources(&bundle, "App", telemetry_disabled).unwrap();
+        assert_eq!(
+            input.app.dependencies,
+            ["FirebaseAnalytics", "FirebaseCrashlytics"]
+        );
+        assert!(input.libraries.is_empty());
+
+        project["objects"]["CoreExtension"]["path"] = json!("FirebaseCore.framework");
+        fs::write(&pbxproj, project.to_string()).unwrap();
+        let error = super::sources(&bundle, "App", telemetry_disabled)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("FirebaseCore.framework"));
     }
 
     #[test]
