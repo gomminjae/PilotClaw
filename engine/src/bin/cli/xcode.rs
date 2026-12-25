@@ -1,4 +1,5 @@
 mod app_info;
+mod c_library;
 mod host_tools;
 mod macros;
 mod synchronized;
@@ -7,6 +8,7 @@ mod workspace;
 use super::{
     BrowserModule, Result, Sources, SwiftLanguageMode, SwiftModule, XcodePreviewOptions, checked,
 };
+pub(super) use c_library::{CLibrary, stage_c_library};
 pub(super) use host_tools::{HostTool, build_host_tools};
 pub(super) use macros::{MacroPlugin, plugin_setting};
 use serde::Deserialize;
@@ -106,6 +108,8 @@ struct Object {
 #[derive(Default)]
 struct BuildInputs<'a> {
     sources: Vec<&'a str>,
+    headers: Vec<&'a str>,
+    is_c_library: bool,
     catalogs: Vec<&'a str>,
     privacy_manifests: Vec<&'a str>,
     bundle_files: Vec<&'a str>,
@@ -201,6 +205,7 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
     let mut names = HashMap::new();
     let mut owners = HashMap::new();
     let mut libraries = Vec::new();
+    let mut c_libraries = Vec::new();
     let mut tool_indices = HashMap::new();
     let mut host_tools = Vec::new();
     let mut app = None;
@@ -271,7 +276,14 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
             }
             continue;
         }
-        let (name, language_mode) = project.swift_module_settings(target)?;
+        let (name, language_mode) = if inputs.is_c_library {
+            (
+                Project::swift_module_name(target, &project.build_settings(target)?)?,
+                SwiftLanguageMode::default(),
+            )
+        } else {
+            project.swift_module_settings(target)?
+        };
         if let Some(previous) = owners.insert(name.clone(), label) {
             return Err(format!(
                 "Xcode targets {previous:?} and {label:?} both declare Swift module {name:?}."
@@ -296,14 +308,6 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
         ) {
             return Err(format!("Swift module {name:?} of Xcode target {label:?} conflicts with the preview runtime.").into());
         }
-        let paths = project
-            .swift_paths(&inputs.sources, project_paths, synchronized.sources)
-            .map_err(|error| format!("Xcode target {label:?} ({name}): {error}"))?;
-        if paths.is_empty() {
-            return Err(
-                format!("Xcode target {label:?} has no Swift files in Compile Sources.").into(),
-            );
-        }
         let mut dependencies = Vec::new();
         for dependency in &inputs.dependencies {
             if projects[dependency.project]
@@ -314,10 +318,7 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
                 continue;
             }
             dependencies.push(names.get(dependency).cloned().ok_or_else(|| {
-                format!(
-                    "Missing Swift module for Xcode dependency {}.",
-                    dependency.id
-                )
+                format!("Missing module for Xcode dependency {}.", dependency.id)
             })?);
         }
         dependencies.extend(
@@ -328,6 +329,32 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
         );
         browser_modules.extend(inputs.browser_modules);
         names.insert(id, name.clone());
+        if inputs.is_c_library {
+            if !synchronized.sources.is_empty() || !macro_plugins.is_empty() {
+                return Err(format!("Xcode target {label:?} mixes a C library with Swift sources or macro plugins. Use a separate C library target.").into());
+            }
+            c_libraries.push(
+                project
+                    .c_library(
+                        name,
+                        target,
+                        project_paths,
+                        &inputs.sources,
+                        &inputs.headers,
+                        dependencies,
+                    )
+                    .map_err(|error| format!("Xcode C target {label:?}: {error}"))?,
+            );
+            continue;
+        }
+        let paths = project
+            .swift_paths(&inputs.sources, project_paths, synchronized.sources)
+            .map_err(|error| format!("Xcode target {label:?} ({name}): {error}"))?;
+        if paths.is_empty() {
+            return Err(
+                format!("Xcode target {label:?} has no Swift files in Compile Sources.").into(),
+            );
+        }
         let module = SwiftModule {
             name,
             paths,
@@ -356,6 +383,7 @@ fn read_sources(bundle: &Path, name: &str, options: XcodePreviewOptions) -> Resu
         app: app.ok_or("Missing imported Xcode application module.")?,
         target_name: Some(name.to_owned()),
         libraries,
+        c_libraries,
         browser_modules,
         host_tools,
         catalogs: Some(catalogs),
@@ -1620,6 +1648,77 @@ mod tests {
             .unwrap();
             assert_eq!(file.native_sdk_link().is_some(), native, "{root}/{path}");
         }
+    }
+
+    #[test]
+    fn stages_a_c_target_with_its_public_headers_and_preprocessor_definitions() {
+        use serde_json::json;
+
+        let sample = super::super::Scratch::new().unwrap();
+        let bundle = sample.0.join("Preview.xcodeproj");
+        fs::create_dir(&bundle).unwrap();
+        fs::create_dir_all(sample.0.join(".build/Checkout/Include")).unwrap();
+        for (path, text) in [
+            ("App.swift", "import PortableC"),
+            (".build/Checkout/Codec.c", "#include \"Codec.h\"\n"),
+            (
+                ".build/Checkout/Codec.h",
+                "unsigned int encoded_width(void);\n",
+            ),
+            (
+                ".build/Checkout/Include/Codec.h",
+                "#include \"../Codec.h\"\n",
+            ),
+        ] {
+            fs::write(sample.0.join(path), text).unwrap();
+        }
+        let project = json!({
+            "rootObject":"Project",
+            "objects":{
+                "Project":{"isa":"PBXProject","mainGroup":"Root","targets":["App","Codec"]},
+                "Root":{"isa":"PBXGroup","sourceTree":"<group>"},
+                "App":{"isa":"PBXNativeTarget","name":"App","productType":"com.apple.product-type.application",
+                       "buildPhases":["AppSources"],"dependencies":["CodecDependency"]},
+                "AppSources":{"isa":"PBXSourcesBuildPhase","files":["CompileApp"]},
+                "CompileApp":{"isa":"PBXBuildFile","fileRef":"Swift"},
+                "Swift":{"isa":"PBXFileReference","path":"App.swift","sourceTree":"SOURCE_ROOT"},
+                "CodecDependency":{"isa":"PBXTargetDependency","target":"Codec"},
+                "Codec":{"isa":"PBXNativeTarget","name":"PortableC","productType":"com.apple.product-type.framework",
+                         "buildPhases":["Headers","Sources"],"buildConfigurationList":"CodecConfigurations"},
+                "CodecConfigurations":{"isa":"XCConfigurationList","buildConfigurations":["CodecConfig"]},
+                "CodecConfig":{"isa":"XCBuildConfiguration","name":"Debug","buildSettings":{
+                    "GCC_C_LANGUAGE_STANDARD":"gnu11",
+                    "GCC_PREPROCESSOR_DEFINITIONS":["ENCODED_WIDTH=32"],
+                    "SRCROOT":".build/Checkout",
+                    "HEADER_SEARCH_PATHS":["$(SRCROOT)/Include"],
+                    "OTHER_CFLAGS":["-fmodule-name=PortableC"]
+                }},
+                "Headers":{"isa":"PBXHeadersBuildPhase","files":["ExposeCodec"]},
+                "ExposeCodec":{"isa":"PBXBuildFile","fileRef":"CodecHeader","settings":{"ATTRIBUTES":["Public"]}},
+                "CodecHeader":{"isa":"PBXFileReference","path":".build/Checkout/Include/Codec.h","sourceTree":"SOURCE_ROOT"},
+                "Sources":{"isa":"PBXSourcesBuildPhase","files":["CompileCodec"]},
+                "CompileCodec":{"isa":"PBXBuildFile","fileRef":"CodecFile"},
+                "CodecFile":{"isa":"PBXFileReference","path":".build/Checkout/Codec.c","sourceTree":"SOURCE_ROOT"}
+            }
+        });
+        fs::write(bundle.join("project.pbxproj"), project.to_string()).unwrap();
+        let input = sources(&bundle, "App").unwrap();
+        assert!(input.libraries.is_empty());
+        assert_eq!(input.app.dependencies, ["PortableC"]);
+        let [library] = input.c_libraries.as_slice() else {
+            panic!("Expected one C library");
+        };
+        let package = super::super::Scratch::new().unwrap();
+        let declaration = stage_c_library(&input.root, &package.0, library).unwrap();
+        assert!(declaration.contains(r#".define("ENCODED_WIDTH", to: "32")"#));
+        assert!(declaration.contains(r#".headerSearchPath("SourceTree/Include")"#));
+        assert!(declaration.contains(r#""-std=gnu11""#));
+        let target = package.0.join("Modules/PortableC");
+        assert!(target.join("SourceTree/Codec.h").is_file());
+        assert!(target.join("SourceTree/Include/Codec.h").is_file());
+        let public = fs::read_to_string(target.join("include/InlayPublic.h")).unwrap();
+        assert!(public.contains("#define ENCODED_WIDTH 32"));
+        assert!(public.contains(r#"#include "../SourceTree/Include/Codec.h""#));
     }
 
     #[test]

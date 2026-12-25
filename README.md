@@ -133,6 +133,8 @@ Open <http://127.0.0.1:8012/?app=ios> to see **Xcode target preview**. Both app 
 
 Use an application target with a programmatic first screen. Inlay reads explicit Compile Sources entries and automatically discovers Swift files in the target's synchronized folders. Local Swift framework and library targets build under their Xcode module names. Inlay follows Target Dependencies, explicit Xcode product references, and linked products from the projects in the selected workspace. Workspace project and source paths must stay inside the directory containing the workspace. Compatibility diagnostics identify unsupported scripts, binary frameworks, unresolved targets, and Swift package products. Copy Bundle Resources supports asset catalogs and OpenType fonts on the application target.
 
+Local library targets with portable C sources also build under their Xcode module names. Inlay exposes headers marked Public to Swift and carries C preprocessor definitions, in-project header search paths, and the C language standard into the Wasm build. Keep C sources in a separate library target.
+
 Xcode synchronized folders support nested Swift files, app asset catalogs and fonts, and target membership exclusions. Use explicit build phases for other supported resources. Inlay reports unsupported entries, build-phase exceptions, and file-specific settings during source discovery.
 
 ```sh
